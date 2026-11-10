@@ -99,6 +99,10 @@ type loading = [ `Load | trigger | `Lazy of trigger ]
     mutable depth : int;
     islands_only : bool;
     mutable queued : string list;
+    mutable id_prefix : string;
+    mutable entry : string option;
+    mutable current : string option;
+    mutable in_fill : bool;
   }
 
 let current_session : session option ref = ref None
