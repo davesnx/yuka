@@ -1,4 +1,4 @@
 {
-  "keyed_gzip": 8195,
-  "comment": "Raised from 7981 to 8195 for the scheduler fixes of pull request 12: each fix costs 4 to 35 B gzip, most of it try/catch on error paths. Lower it when the app gets smaller."
+  "keyed_gzip": 8213,
+  "comment": "Raised from 7981 to 8195 for the scheduler fixes of pull request 12: each fix costs 4 to 35 B gzip, most of it try/catch on error paths. Raised from 8195 to 8213 for issue 10: a State compares its value from before a batch with its value after it. Lower it when the app gets smaller."
 }

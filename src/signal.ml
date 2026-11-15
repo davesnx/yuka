@@ -26,18 +26,24 @@ let differs equal a b =
   | None -> not (same a b)
   | Some equal -> ( try not (equal a b) with _ -> true)
 
-let make ?equal value = { value; equal; node = Scheduler.make None Scheduler.never }
+let make ?equal value =
+  let s = { value; equal; node = Scheduler.make None Scheduler.never } and old = ref value in
+  s.node.fn <-
+    (fun () ->
+      let c = differs equal !old s.value in
+      old := s.value;
+      c);
+  s
 
 let peek s =
   Scheduler.fresh s.node;
   s.value
 
 let get s =
-  (if s.node.state <> 0 then
-     try Scheduler.fresh s.node
-     with e ->
-       Scheduler.track s.node;
-       raise e);
+  (try Scheduler.fresh s.node
+   with e ->
+     Scheduler.track s.node;
+     raise e);
   Scheduler.track s.node;
   s.value
 
