@@ -69,3 +69,15 @@ let on_visible id handler =
   | _ -> ignore
 let now () = Host.now ()
 let count_elements selector = Array.length (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll selector Web.DOM.document))
+
+let title text =
+  let before = ref None and shown = ref None in
+  Base.Effect.after (fun () ->
+      let t = text () in
+      if Option.is_none !before then before := Some (Host.title ());
+      shown := Some t;
+      Host.set_title t);
+  Base.own (fun () ->
+      match (!before, !shown) with
+      | Some b, Some s when String.equal (Host.title ()) s -> Host.set_title b
+      | _ -> ())
