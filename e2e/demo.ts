@@ -500,6 +500,15 @@ await step("3c. partial navigation", async () => {
   }));
   check("3c.3b the fills replace the skeleton in the outlet and every island there starts", filled.comments > 0 && filled.islands > 0, JSON.stringify(filled));
   check("3c.5 title changed", (await page.title()) === "YUK-3", await page.title());
+  const owned = await page.evaluate(() =>
+    Array.from(document.head.querySelectorAll("[data-yuka-head]"), (m) => `${m.getAttribute("name") ?? m.getAttribute("property")}=${m.getAttribute("content")}`).join("|"),
+  );
+  const issueTitle = (await page.locator(".issue-title").textContent())?.trim();
+  check(
+    "3c.5b the head tags with data-yuka-head are those of the new page, merged with the group defaults",
+    owned === `description=${issueTitle}|og:site_name=Yuka demo|og:title=${issueTitle}`,
+    owned,
+  );
   const focusState = () =>
     page.evaluate(() => {
       const a = document.activeElement!, outlet = document.querySelector("yuka-outlet")!;

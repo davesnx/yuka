@@ -5397,6 +5397,41 @@ let outer_waits_through how close expected finish =
               check "the end of its stream" expected (outer () ^ ", " ^ ints (calls ()));
               finish ())))
 
+let head_tags : unit -> string =
+  [%mel.raw
+    {|function () { return Array.from(document.head.querySelectorAll("meta[name=description],meta[name=other]"), function (m) { return m.getAttribute("name") + "=" + m.getAttribute("content") + (m.hasAttribute("data-yuka-head") ? "*" : ""); }).join(" ") }|}]
+
+let add_head : string -> unit = [%mel.raw "function (h) { document.head.insertAdjacentHTML('beforeend', h) }"]
+
+let head_tags_replaced finish =
+  setup (page {|<a id="l" href="/one">one</a>|});
+  add_head {|<meta name="description" content="old" data-yuka-head><meta name="other" content="kept">|};
+  plain_start ();
+  ignore (click "#l" "");
+  resolve_call 0
+    {|<!doctype html><html><head><title>One</title><meta name="other" content="not copied"><meta name="description" content="one" data-yuka-head></head><body><main>one</main></body></html>|}
+    "";
+  tick (fun () ->
+      check "document: owned tags replaced, others kept" "other=kept description=one*" (head_tags ());
+      setup "";
+      outlet_page ();
+      add_head {|<meta name="description" content="old" data-yuka-head><meta name="other" content="kept">|};
+      render ~islands:(runtime_registry [ probe_entry ]) ();
+      ignore (click "#two" "");
+      resolve_headers 0
+        {|<template data-yuka-head><meta name="description" content="two" data-yuka-head></template><p id="new">new</p>|}
+        200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "outlet: owned tags replaced, others kept" "other=kept description=two*" (head_tags ());
+          check "outlet: template removed" "0" (ints (count_selector "template"));
+          check "outlet: content" "new" (attr_text "#new");
+          ignore (click "#home" "");
+          resolve_headers 1 "<p>home</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Home"); ("yuka-build", "b1") |];
+          tick (fun () ->
+              check "outlet without a template: owned tags removed" "other=kept" (head_tags ());
+              finish ())))
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -5489,6 +5524,7 @@ let all =
     ("an outer island waits through a newer navigation (failed) and reads its answer", outer_waits_through `Failed (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
     ("an outer island waits through a newer navigation (failed), and its stream breaks", outer_waits_through `Failed (fun () -> push_error 0) "loading, 3");
     ("a navigation answer sets the attributes of <html>", html_attributes);
+    ("a navigation answer replaces the head tags with data-yuka-head", head_tags_replaced);
     ("overlay: shown over the page, Back removes it with no request, Forward shows it", overlay);
     ("overlay: Routes.current and the focus follow the overlay", route_overlay);
     ("overlay: replaced from inside, Browser.back loads the background, a background link closes it", overlay_replaced);

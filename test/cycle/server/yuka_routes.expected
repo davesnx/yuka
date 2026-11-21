@@ -602,8 +602,8 @@ let resolve (req : Yuka.Server.request) (route : [ `Page of Cycle_shared.Routes.
                 layer_0;
                 layer_2;
               ];
-            not_found = (fun path -> App.Pages.org_missing ~org ~path ());
-            error = (fun () -> error ());
+            not_found = (fun path -> Yuka.Server.Generated.with_heads [ App.Heads.org ~org (); App.Heads.x ~org () ] (App.Pages.org_missing ~org ~path ()));
+            error = (fun () -> Yuka.Server.Generated.with_heads [ App.Heads.org ~org (); App.Heads.x ~org () ] (error ()));
           };
           load =
             (fun () ->
@@ -617,8 +617,8 @@ let resolve (req : Yuka.Server.request) (route : [ `Page of Cycle_shared.Routes.
                          layer_0;
                          layer_2;
                        ];
-                     page = App.Pages.org_item ~org ~n ~org_item ();
-                     overlay = Some (App.Pages.org_dialog ~org ~n ~org_item ());
+                     page = Yuka.Server.Generated.with_heads [ App.Heads.org ~org (); App.Heads.x ~org () ] (App.Pages.org_item ~org ~n ~org_item ());
+                     overlay = Some (Yuka.Server.Generated.with_heads [ App.Heads.org ~org (); App.Heads.x ~org () ] (App.Pages.org_dialog ~org ~n ~org_item ()));
                    })));
         }
   | `Handler Cycle_shared.Routes.Feed ->
@@ -650,7 +650,7 @@ let resolve (req : Yuka.Server.request) (route : [ `Page of Cycle_shared.Routes.
         }
 
 let app =
-  Yuka.Server.Generated.app ~build:"7f6903338d943f5e346dbd787eca68c9"
+  Yuka.Server.Generated.app ~build:"2911f96f338066000875bc19b3595fb9"
     ~headers:(root_headers)
     ~prerender:[ "/plain"; "/feed.xml" ]
     ~pages:[ rules_0; rules_1; rules_2; rules_3; rules_4; rules_5; rules_6; rules_7; rules_9; rules_11; rules_12 ]

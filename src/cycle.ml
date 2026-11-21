@@ -11,14 +11,17 @@ type stop =
   | Redirect_off_site of { location : string; kind : redirect }
   | Fail of string
 
-type page = { title : string; head : string; html : string; body : unit -> node }
+type page = { head : Head.t; html : string; body : unit -> node }
 
-let page ?(title = "") ?lang ?(html_attributes = []) ?(head = "") body =
+let page ?title ?lang ?(html_attributes = []) ?(head = Head.empty) body =
   let b = Printer.Buffer.create 16 in
   List.iter
     (fun (name, value) -> Printer.add_attr b ~tag:"html" name value)
     (match lang with Some l -> ("lang", l) :: html_attributes | None -> html_attributes);
-  { title; head; html = Printer.Buffer.contents b; body }
+  { head = Head.merge head (Head.make ?title ()); html = Printer.Buffer.contents b; body }
+
+let with_heads heads (p : page) = { p with head = List.fold_right Head.merge heads p.head }
+let page_title (p : page) = Option.value p.head.title ~default:""
 
 type layer = { key : string; wrap : server Kind.element -> server Kind.element }
 
@@ -499,7 +502,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
           | Some dev, None -> dev_script ~base (dev.state ())
           | _ -> "")
         ^ extra)
-      ~head:(env.config.head ^ page.head) ~html:page.html ~import_map ~title:page.title ~styles:env.config.styles ()
+      ~head:(env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
   in
   let routed body () = Kind.to_node (Route.provide env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in
@@ -547,7 +550,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
               [
                 headers;
                 (if overlay then ("yuka-layer", "overlay") else ("yuka-outlet", outlet))
-                :: ("yuka-title", Router.encode page.title)
+                :: ("yuka-title", Router.encode (page_title page))
                 :: (if overlay || page.html = "" then [] else [ ("yuka-html", Router.encode page.html) ]);
               ]
           in
@@ -561,7 +564,9 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
                    ^ "\"> is inside an island or a list: this page renders without the values that its layouts provide");
                 routed (nest (List.filteri (fun i _ -> i >= n) layers) page.body) ()
           in
-          answer headers Fun.id ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
+          let tags = if overlay then "" else Head.to_html page.head in
+          let wrap body = if tags = "" then body else String.concat "" [ "<template data-yuka-head>"; tags; "</template>"; body ] in
+          answer headers wrap ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
   | None ->
       let close islands =
         (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"
