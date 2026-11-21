@@ -74,14 +74,14 @@ let answer_cache headers cache =
   | Some (_, v) -> Some v
   | None -> cache
 
+let mentions text part =
+  let n = String.length part in
+  let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+  at 0
+
 let shared_cache value =
   let v = String.lowercase_ascii value in
-  let has part =
-    let n = String.length part in
-    let rec at i = i + n <= String.length v && (String.sub v i n = part || at (i + 1)) in
-    at 0
-  in
-  has "public" || has "s-maxage"
+  mentions v "public" || mentions v "s-maxage"
 
 let lasting cache =
   List.exists
@@ -293,6 +293,7 @@ type config = {
   css : (string * string) list;
   head : string;
   timeout : float;
+  bots : string list;
   prerendered : string option;
   origins : string list option;
   log : (Types.log_level -> string -> unit) option;
@@ -315,6 +316,8 @@ let public_prefix (prefix, dir) =
        ^ " has no segment; it would hide every route")
   | segments -> (segments, dir)
 
+let bots = [ "bot"; "crawl"; "spider"; "slurp"; "facebookexternalhit"; "whatsapp" ]
+
 let base_char = function
   | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~' | '%' | '/' | '!' | '$' | '&' | '\'' | ',' | ';'
   | '=' | '@' ->
@@ -328,7 +331,7 @@ let valid_base base =
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
 let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
-    ?(dev = false) ?origins ?log ?csp ?on_event () =
+    ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?on_event () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
@@ -356,6 +359,7 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
         css;
     head;
     timeout;
+    bots = List.filter (fun b -> b <> "") (List.map String.lowercase_ascii bots);
     prerendered;
   }
 
@@ -432,6 +436,7 @@ type env = {
   config : config;
   sleep : float -> unit Async.t;
   head_only : bool;
+  bot : bool;
   navigate : string list option;
   overlay : bool;
   build : string;
@@ -655,7 +660,7 @@ let render_now ?(overlay = false) env ~stream_end ~status ~headers layers (page 
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
   let respond ?id_prefix ?entry ?frame ?keep build =
-    Server.page ?nonce ~stream:(not (shared_rule || Option.is_some env.config.sha256)) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
+    Server.page ?nonce ~stream:(not (env.bot || shared_rule || Option.is_some env.config.sha256)) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
       ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
   in
   let streamed first piece last rest write =
@@ -1327,6 +1332,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       config;
       sleep;
       head_only = (match r.meth with `HEAD -> true | _ -> false);
+      bot =
+        (match r.header "user-agent" with
+        | Some agent ->
+            let agent = String.lowercase_ascii agent in
+            List.exists (mentions agent) config.bots
+        | None -> false);
       navigate =
         (match r.header "yuka-navigate" with
         | Some v -> Some (List.filter (fun k -> k <> "") (String.split_on_char ' ' v))
@@ -1625,6 +1636,7 @@ let missing_page config (App a) ~sleep =
       config;
       sleep;
       head_only = false;
+      bot = false;
       navigate = None;
       overlay = false;
       build = build_id config (App a);

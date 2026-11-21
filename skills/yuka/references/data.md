@@ -687,6 +687,13 @@ first byte up to that largest limit later.
 A page whose `Cache-Control` is shared (`public` or `s-maxage`) does not
 stream: the server sends it when every `Await` has settled, whatever
 `blocking` says.
+
+A crawler that does not run JavaScript would see only `loading` in a
+streamed page. So the server also does not stream to a request whose
+`User-Agent` contains one of the `bots` of `Yuka.Server.config`, compared
+without case. The default is `Yuka.Server.bots`: `bot`, `crawl`, `spider`,
+`slurp`, `facebookexternalhit` and `whatsapp`. Give your own list with
+`~bots:[ ... ]`; `~bots:[]` turns this off.
 In a server render, `message` is the message of a
 `Yuka.Server.Action.reject`, else `"server error"`, so the HTML never has
 the detail of a failure.
