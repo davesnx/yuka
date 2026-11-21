@@ -502,6 +502,53 @@ let echo = Yuka.Action.mutation ~name:"echo" ~input:Yuka.Codec.string ~output:Yu
 let () = Yuka.Server.Action.implement echo (fun _ s -> Yuka.Async.return (String.length s))
 let quoted size = "\"" ^ String.make (size - 2) 'x' ^ "\""
 
+type upload = { caption : string; photo : Yuka.Form.file; [@max_bytes 10] } [@@deriving form]
+
+let upload = Yuka.Form.action ~name:"upload" ~fields:upload_form ~output:Yuka.Codec.string
+let uploaded = ref []
+
+let () =
+  Yuka.Server.Form.implement upload (fun _ u ->
+      uploaded := (u.caption ^ "|" ^ u.photo.filename ^ "|" ^ u.photo.content_type ^ "|" ^ u.photo.content) :: !uploaded;
+      Yuka.Async.return (Ok u.photo.filename))
+
+let file_upload () =
+  let handler = make config in
+  let post target parts =
+    uploaded := [];
+    let part (name, file, content) =
+      "--b0und\r\nContent-Disposition: form-data; name=\"" ^ name ^ "\""
+      ^ (match file with Some f -> "; filename=\"" ^ f ^ "\"\r\nContent-Type: text/plain" | None -> "")
+      ^ "\r\n\r\n" ^ content ^ "\r\n"
+    in
+    let headers = ("Content-Type", "multipart/form-data; boundary=b0und") :: same_origin in
+    let body = String.concat "" (List.map part parts) ^ "--b0und--\r\n" in
+    let r = call ~meth:"POST" ~headers ~body handler target in
+    (r.status, r.body)
+  in
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ] in
+  Alcotest.(check int) "a page post is 303" 303 status;
+  Alcotest.(check (list string)) "the function gets the file" [ "Cat|cat.txt|text/plain|meow" ] !uploaded;
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ] in
+  Alcotest.(check (pair int (list string))) "a file over the limit is 422, no call" (422, []) (status, !uploaded);
+  Alcotest.(check (pair int string))
+    "the island post answers JSON" (200, {|{"ok":{"value":"cat.txt"}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ]);
+  Alcotest.(check (pair int string))
+    "the island post of a file over the limit has the field error"
+    (200, {|{"ok":{"errors":[["photo","File is too large (at most 10 bytes)"]]}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ]);
+  Alcotest.(check int) "a body over the upload limit is 413" 413
+    (fst (post "/_yuka/action/upload" [ ("photo", Some "huge.txt", String.make (2 * 1_048_576) 'x') ]));
+  uploaded := [];
+  let r =
+    call ~meth:"POST"
+      ~headers:[ ("Content-Type", "multipart/form-data; boundary=b0und"); ("Origin", "http://evil.test"); ("Host", "app.test") ]
+      ~body:"--b0und\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a\"\r\n\r\nx\r\n--b0und--\r\n" handler
+      "/_yuka/action/upload"
+  in
+  Alcotest.(check (pair int (list string))) "a foreign origin is 403, no call" (403, []) (r.status, !uploaded)
+
 let body_limit () =
   let handler = make config in
   let post ?length ?chunks body =
@@ -1815,6 +1862,7 @@ let () =
       ( "body",
         [
           case "the body limit" body_limit;
+          case "a multipart post with a file" file_upload;
           case "Expect: 100-continue" expect_continue;
           case "a refused body is skipped by its framing" refused_body_framing;
           case "an unread body is not a next request" unread_body;
