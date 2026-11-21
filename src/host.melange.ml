@@ -199,8 +199,11 @@ external form_data_each : form_data -> (form_value -> string -> unit[@mel.uncurr
 [@@mel.send]
 external form_text : form_value -> string = "%identity"
 
+external related_target : event -> node option = "relatedTarget" [@@mel.get] [@@mel.return nullable]
+
 let form_values ev =
-  let el = target_element (Web.DOM.Event.target ev) and out = [||] in
+  let target = target_element (Web.DOM.Event.target ev) and out = [||] in
+  let el = Option.value (Web.DOM.Element.closest "form" target) ~default:target in
   form_data_each (form_data_of (default_view (owner_document el)) el) (fun v k ->
       if Js.typeof v = "string" then push out (k, form_text v));
   (match Web.DOM.SubmitEvent.submitter ev with

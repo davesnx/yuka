@@ -17,6 +17,7 @@ val set_string : node -> string -> string -> unit
 val set_bool : node -> string -> bool -> unit
 val set_prop : 'o -> string -> 'a -> unit
 val get_prop : 'o -> string -> 'a option
+val related_target : event -> node option
 val set_flag : event -> string -> bool -> unit
 val get_flag : event -> string -> bool option
 val console_error : string -> unit
