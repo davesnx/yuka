@@ -667,10 +667,25 @@ external body_node : node -> node = "body" [@@mel.get]
 
 (* Keeps the body element and replaces its children: the router follows a streamed full page into
    the body element it held before the swap. *)
+external root_element : node -> node = "documentElement" [@@mel.get]
+external attribute_names : node -> string array = "getAttributeNames" [@@mel.send]
+
+let copy_attributes from =
+  let names = attribute_names from in
+  for i = 0 to Array.length names - 1 do
+    let name = Array.unsafe_get names i in
+    Option.iter (set_attribute document_element name) (Js.Null.toOption (get_attribute_null from name))
+  done
+
 let swap_page text =
   let parsed = parse_html (dom_parser ()) text in
   set_document_title global_document (document_title parsed);
+  copy_attributes (root_element parsed);
   set_inner_html document_body (inner_html (body_node parsed))
+
+let set_html attributes =
+  let attributes = Option.value (decode_uri_component attributes) ~default:attributes in
+  copy_attributes (root_element (parse_html (dom_parser ()) ("<html" ^ attributes ^ ">")))
 
 let adopt_stylesheets () =
   if truthy document_body_null then (
