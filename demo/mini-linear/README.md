@@ -16,7 +16,8 @@ and reloads the browser on change.
 Flags: `--port` (default `$PORT`, or 8080), `--interface` (default
 `localhost`), `--js-dir` (Melange output), `--static-dir` (`style.css`),
 `--manifest`, `--metafile`, `--bundle`, `--prerender DIR` (write the
-prerendered pages to `DIR` and exit), `--prerendered DIR` (serve them),
+prerendered pages to `DIR` and exit), `--site URL` (with `--prerender`,
+also write `sitemap.xml` with this origin), `--prerendered DIR` (serve them),
 `--base PREFIX` (serve Mini Linear under `PREFIX`, the Async demo under
 `/async-feed`, the Infinite scroll demo under `/infinite-scroll`, the
 Posters demo under `/posters`, the Crate demo under `/crate` and the list

@@ -2499,6 +2499,15 @@ module Server : sig
         entities decoded, query and fragment removed, once each, in order.
         A link to another origin ([//host]) is not one. *)
 
+    val sitemap : site:string -> (string list -> string, string) result
+    (** [sitemap ~site] gives the function that writes the [sitemap.xml]
+        text of request targets ({!target}), in order: one [<url>] for each
+        target, with [<loc>] [site ^ target]. A byte that is a space, a
+        control byte or not ASCII is percent-encoded, and [&], [<], [>] and
+        the two quote marks are XML entities. [Error] when [site] is not an
+        origin: [http://] or [https://] and a host, with no path, such as
+        [https://example.com]. A slash at its end is removed. *)
+
     val file : string -> string option
     (** The file of a path, relative to the output directory: [/] gives
         [index.html], [/a/b] gives [a/b/index.html], and a last segment

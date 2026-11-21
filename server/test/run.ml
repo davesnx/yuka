@@ -291,6 +291,35 @@ let twice () =
   ignore (prerender out);
   Alcotest.(check (list (pair string string))) "same files" first (files_of out "")
 
+let sitemap () =
+  let sitemap ?site config =
+    let out = Filename.temp_dir "yuka_out" "" in
+    ignore
+      (with_stderr (fun () ->
+           match Lwt_main.run (Yuka_server.prerender ?site ~out config Yuka_routes.app) with
+           | Ok () -> ()
+           | Error m -> Alcotest.fail m));
+    List.assoc_opt "sitemap.xml" (files_of out "")
+  in
+  let expected base =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+    ^ String.concat ""
+        (List.map
+           (fun path -> "<url><loc>https://example.com" ^ base ^ path ^ "</loc></url>\n")
+           [ (if base = "" then "/" else ""); "/docs"; "/post/hello"; "/guide"; "/post/world" ])
+    ^ "</urlset>\n"
+  in
+  let site = "https://example.com" in
+  Alcotest.(check (option string)) "the HTML pages" (Some (expected "")) (sitemap ~site (site_config ()));
+  Alcotest.(check (option string)) "under a base" (Some (expected "/demo/x")) (sitemap ~site (site_config ~base:"/demo/x" ()));
+  Alcotest.(check (option string)) "no site" None (sitemap (site_config ()));
+  let out = Filename.concat (Filename.temp_dir "yuka_out" "") "site" in
+  match Lwt_main.run (Yuka_server.prerender ~site:"example.com" ~out config Yuka_routes.app) with
+  | Ok () -> Alcotest.fail "accepted"
+  | Error m ->
+      check_true "names the site" (contains m {|"example.com"|});
+      check_true "nothing written" (not (Sys.file_exists out))
+
 let prerender_dev_off () =
   Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
   let out = Filename.temp_dir "yuka_out" "" in
@@ -1837,6 +1866,7 @@ let () =
     [
       ( "prerender",
         [
+          case "~site writes sitemap.xml of the HTML pages" sitemap;
           case "seeds, crawled links, 404.html, assets" pages;
           case "twice gives the same files" twice;
           case "under a base: requests and links have it, file names do not" based;

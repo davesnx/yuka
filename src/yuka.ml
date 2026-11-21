@@ -155,6 +155,7 @@ module Server = struct
     let path = Cycle.prerender_path
     let prerenderable = Cycle.prerenderable
     let links = Cycle.links
+    let sitemap = Cycle.sitemap
     let file = Cycle.prerender_file
     let missing_page = Cycle.missing_page
     let css_files = Cycle.css_files
