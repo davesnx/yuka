@@ -200,6 +200,8 @@ external form_data_each : form_data -> (form_value -> string -> unit[@mel.uncurr
 external form_text : form_value -> string = "%identity"
 
 external related_target : event -> node option = "relatedTarget" [@@mel.get] [@@mel.return nullable]
+external detail : event -> Js.Json.t = "detail" [@@mel.get]
+let detail_json ev = match Js.Json.stringifyAny (detail ev) with text -> text | exception _ -> None
 
 let form_values ev =
   let target = target_element (Web.DOM.Event.target ev) and out = [||] in

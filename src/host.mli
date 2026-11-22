@@ -20,6 +20,7 @@ val get_prop : 'o -> string -> 'a option
 val related_target : event -> node option
 val set_flag : event -> string -> bool -> unit
 val get_flag : event -> string -> bool option
+val detail_json : event -> string option
 val console_error : string -> unit
 val console_warn : string -> unit
 val console_info : string -> unit
