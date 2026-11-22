@@ -176,7 +176,9 @@ module Pages = struct
         el "main"
           [ el "h1" [ text (Messages.hello locale ~name:"Ada") ];
             Yuka.runtime_island ~name:"Greeting" ~props:(Yuka.Codec.encode Messages.locale_codec locale) (fun () ->
-                el "p" [ text (Messages.hello locale ~name:"island") ]) ])
+                el "div"
+                  [ el "p" [ text (Messages.hello locale ~name:"island") ];
+                    el "span" [ text (Format_samples.line locale) ] ]) ])
 
   let island name =
     Yuka.runtime_island ~name ~props:`Null (fun () ->
