@@ -269,9 +269,9 @@ let dev_state () =
   in
   { state }
 
-let dev_script ~base state =
+let dev_script ?nonce ~base state =
   let json = String.concat "\\u003c" (String.split_on_char '<' state) in
-  "<script>(function(){var s=" ^ json
+  "<script" ^ Printer.nonce_attr nonce ^ ">(function(){var s=" ^ json
   ^ {|,b=s.build,p=s.page,k="yuka-dev-scroll",o=null;try{var y=sessionStorage.getItem(k);if(y!==null){sessionStorage.removeItem(k);addEventListener("load",function(){scrollTo(0,+y)})}}catch(e){}function show(t){if(!t){if(o){o.remove();o=null}return}if(!o){o=document.createElement("pre");o.id="yuka-dev-error";o.style.cssText="position:fixed;inset:0;z-index:2147483647;margin:0;padding:16px;overflow:auto;background:rgba(30,0,0,.94);color:#fdd;font:13px/1.4 monospace;white-space:pre-wrap"}o.textContent=t;(document.body||document.documentElement).appendChild(o)}var e=new EventSource(|} ^ Json.to_string (`String (base ^ "/_yuka/dev")) ^ {|);e.onmessage=function(m){var d=JSON.parse(m.data);show(d.error);if(d.error)return;if(d.session!==s.session||d.page>p){try{sessionStorage.setItem(k,String(scrollY))}catch(x){}s.session=d.session;p=d.page;location.reload();return}if(d.build>b){b=d.build;document.querySelectorAll('link[rel="stylesheet"]').forEach(function(l){if(l.hasAttribute("data-yuka-css"))return;var u=new URL(l.getAttribute("href"),location.href);if(u.origin!==location.origin)return;u.searchParams.set("v",String(b));l.href=u.href})}}})()</script>|}
 
 type config = {
@@ -288,6 +288,7 @@ type config = {
   log : (Types.log_level -> string -> unit) option;
   prerendering : bool;
   warned : string list ref;
+  csp : [ `Nonce ] option;
 }
 
 let valid_file_segment s =
@@ -315,7 +316,7 @@ let valid_base base =
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
 let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
-    ?(dev = false) ?origins ?log () =
+    ?(dev = false) ?origins ?log ?csp () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
@@ -324,6 +325,7 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
   Types.config_base := base;
   {
     base;
+    csp;
     dev = (if dev then Some (dev_state ()) else None);
     origins;
     log;
@@ -352,7 +354,7 @@ let log config = match config.log with Some f -> f | None -> fun level m -> !Typ
 let log_quietly config level m = try log config level m with _ -> ()
 let default_log sink config = match config.log with Some _ -> config | None -> { config with log = Some sink }
 
-let prerender_config config = { config with dev = None; prerendering = true }
+let prerender_config config = { config with dev = None; prerendering = true; csp = None }
 
 let css_files config = List.map (fun (file, text) -> ("_yuka/css/" ^ file, text)) config.css
 
@@ -466,12 +468,24 @@ let rec shared sent (layers : layer list) =
   | s :: sent, l :: layers when String.equal s l.key && not (String.ends_with ~suffix:"#-" s) -> 1 + shared sent layers
   | _ -> 0
 
-let speculation_rules base =
-  {|<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":|}
+let speculation_rules ?nonce base =
+  {|<script type="speculationrules"|} ^ Printer.nonce_attr nonce ^ {|>{"prefetch":[{"where":{"and":[{"href_matches":|}
   ^ Json.to_string (`String (if base = "" then "/*" else base ^ "{/*}?"))
   ^ {|},{"not":{"selector_matches":"[data-yuka-prefetch=off],[download],[target]"}}]},"eagerness":"conservative"}]}</script>|}
 
+let csp_policy nonce = "script-src 'nonce-" ^ nonce ^ "' 'strict-dynamic'; object-src 'none'; base-uri 'none'"
+
 let render ?(overlay = false) env ~status ~headers layers (page : page) =
+  match
+    match (env.config.csp, env.navigate) with
+    | Some `Nonce, None -> Option.map Option.some (Host.random_hex 16)
+    | _ -> Some None
+  with
+  | None -> Async.failed "Content-Security-Policy nonce: cannot read random bytes from /dev/urandom"
+  | Some nonce ->
+  let headers =
+    match nonce with Some n -> headers @ [ ("content-security-policy", csp_policy n) ] | None -> headers
+  in
   let assets = env.config.assets and base = env.config.base in
   let preload =
     match assets with
@@ -485,31 +499,31 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
         Some
           ("<script type=\"module\" async src=\""
           ^ Printer.escape ~quote:true (base ^ "/_yuka/app/" ^ a.entry)
-          ^ "\"></script>")
+          ^ "\"" ^ Printer.nonce_attr nonce ^ "></script>")
     | None -> None
   in
   let import_map =
     match assets with Some a -> List.map (fun (k, v) -> (k, Site.join base v)) a.import_map | None -> []
   in
   let head extra =
-    Server.head
+    Server.head ?nonce
       ~extra:
         ("<meta name=\"yuka-build\" content=\"" ^ Printer.escape ~quote:true env.build ^ "\">"
         ^ (if env.prefetch = Prefetch.default then ""
            else "<meta name=\"yuka-prefetch\" content=\"" ^ Prefetch.name env.prefetch ^ "\">")
         ^ (if base = "" then "" else "<meta name=\"yuka-base\" content=\"" ^ Printer.escape ~quote:true base ^ "\">")
         ^ (match (env.config.dev, env.navigate) with
-          | Some dev, None -> dev_script ~base (dev.state ())
+          | Some dev, None -> dev_script ?nonce ~base (dev.state ())
           | _ -> "")
         ^ extra)
-      ~head:(env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
+      ~head:(Printer.add_nonce nonce env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
   in
   let routed body () = Kind.to_node (Route.provide env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
   let respond ?id_prefix ?entry ?frame ?keep build =
-    Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
+    Server.page ?nonce ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
       ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
   in
   let streamed first piece last rest write =
@@ -569,7 +583,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
           answer headers wrap ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
   | None ->
       let close islands =
-        (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"
+        (if islands || env.prefetch = `Off then "" else speculation_rules ?nonce base) ^ "</body></html>"
       in
       let framed = ref false and kept = ref None in
       let frame ~islands =
@@ -594,8 +608,8 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
           | Server.Settled { body; islands } -> { status; headers; body = String (String.concat "" [ head ""; body; close islands ]) }
           | Server.Streamed { shell; fills; rest } ->
               let shell = taken () ^ shell in
-              let piece = function Server.Fill (id, html) -> Server.fill_chunk id html | Server.Value html -> html in
-              { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script else "") ^ shell) piece close rest) })
+              let piece = function Server.Fill (id, html) -> Server.fill_chunk ?nonce id html | Server.Value html -> html in
+              { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script_with nonce else "") ^ shell) piece close rest) })
         (respond ?entry ~frame ~keep build)
 
 let internal_error () = plain 500 "Internal Server Error" []

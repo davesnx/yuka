@@ -132,6 +132,8 @@ val nonce : unit -> string
 val fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit
 val add_stylesheet : string -> unit
 val read_file : string -> string option
+val random_hex : int -> string option
+
 (* The output buffer of the printer. *)
 module Out : sig
   type t

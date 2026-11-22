@@ -206,6 +206,10 @@ module Pages = struct
             if v = "explode" then failwith "fill secret"
             else if v = "island" then island "Late"
             else if v = "live" then live_island ()
+            else if v = "scripts" then
+              Yuka.fragment
+                [ el "script" [ text "window.a=1" ];
+                  el "script" ~attrs:[ ("type", "application/json") ] [ text "{}" ] ]
             else text v)
           ())
 

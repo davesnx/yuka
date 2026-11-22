@@ -855,6 +855,7 @@ external set_document_title : Dom.document -> string -> unit = "title" [@@mel.se
 let title () = document_title
 let set_title t = set_document_title Web.DOM.document t
 
+let random_hex (_ : int) : string option = None
 let nonce () = slice_from (js_string (random ())) 2
 
 let fetch_text url ok fail =

@@ -373,6 +373,12 @@ let fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit =
 let add_stylesheet : string -> unit = fun _ -> browser_only ()
 let read_file path = try Some (In_channel.with_open_bin path In_channel.input_all) with Sys_error _ -> None
 
+let random_hex n =
+  match In_channel.with_open_bin "/dev/urandom" (fun ic -> In_channel.really_input_string ic n) with
+  | Some bytes -> Some (String.concat "" (List.init n (fun i -> Printf.sprintf "%02x" (Char.code bytes.[i]))))
+  | None -> None
+  | exception Sys_error _ -> None
+
 external get64_out : string -> int -> int64 = "%caml_string_get64u"
 (* The word-at-a-time paths read the padding of a string block, which is 8 bytes wide
    only on 64-bit targets. *)

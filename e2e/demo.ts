@@ -52,6 +52,20 @@ const rowsBetween = (p: Page, low: number, high: number) =>
   }, [low, high]).catch(() => {});
 
 const browser = await chromium.launch({ headless: true });
+const cspViolations: string[] = [];
+const reportCsp = () =>
+  document.addEventListener("securitypolicyviolation", (e) => console.warn(`[csp] ${e.violatedDirective} ${e.blockedURI} ${e.sample}`), true);
+const newContext = browser.newContext.bind(browser);
+browser.newContext = async (options?: Parameters<typeof newContext>[0]) => {
+  const ctx = await newContext(options);
+  await ctx.addInitScript(reportCsp);
+  ctx.on("page", (p: Page) =>
+    p.on("console", (m) => {
+      if (m.text().startsWith("[csp] ") || m.text().includes("Content Security Policy")) cspViolations.push(`${p.url()} ${m.text()}`);
+    }),
+  );
+  return ctx;
+};
 const page: Page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
 const consoleErrors: string[] = [];
@@ -756,6 +770,37 @@ await step("3m. scroll positions survive a reload and a cross-document Back", as
   check("3m.2 Back from another origin (no bfcache) restores the position", back.fresh && y2 > 0 && y2 !== y1 && Math.abs(back.y - y2) <= 2 && new URL(pg.url()).pathname === "/", `before=${y2} after=${JSON.stringify(back)}`);
   const stored = await pg.evaluate(() => JSON.parse(sessionStorage.getItem("yuka-scroll") ?? "[]") as [string, number][]);
   check("3m.3 the stored table keeps at most 100 entries and the last one shown", stored.length === 100 && stored[stored.length - 1][0] === key && Math.abs(stored[stored.length - 1][1] - y2) <= 2, `${stored.length} last=${JSON.stringify(stored[stored.length - 1])} key=${key}`);
+  await ctx.close();
+});
+
+await step("3c2. Content-Security-Policy nonce", async () => {
+  const pg = await browser.newPage();
+  const nonces: string[] = [];
+  for (const path of ["/issue/YUK-2", "/issue/YUK-2", "/about"]) {
+    const res = await pg.goto(base + path, { waitUntil: "networkidle" });
+    const policy = res?.headers()["content-security-policy"] ?? "";
+    const nonce = /^script-src 'nonce-([0-9a-f]{32})' 'strict-dynamic'; object-src 'none'; base-uri 'none'$/.exec(policy)?.[1] ?? "";
+    nonces.push(nonce);
+    const scripts = await pg.evaluate(() =>
+      [...document.scripts].filter((s) => !/json/.test(s.type)).map((s) => ({ nonce: s.nonce, attribute: s.getAttribute("nonce") })),
+    );
+    check(`3c2.1 ${path} has a nonce policy, and each script that the page keeps has its nonce`,
+      nonce !== "" && scripts.length > 0 && scripts.every((s) => s.nonce === nonce && s.attribute === ""), `${policy} ${JSON.stringify(scripts)}`);
+  }
+  check("3c2.2 each request gets a new nonce", new Set(nonces).size === 3, nonces.join(" "));
+  await pg.close();
+  const ctx = await browser.newContext();
+  await ctx.route(base + "/about", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replace("</body>", "<script>window.__injected=1</script></body>") });
+  });
+  const before = cspViolations.length;
+  const injected = await ctx.newPage();
+  await injected.goto(base + "/about", { waitUntil: "networkidle" });
+  const ran = await injected.evaluate(() => (window as any).__injected === 1);
+  const reported = await until(() => cspViolations.length > before, 5000);
+  check("3c2.3 the policy holds and a violation is seen: an inline script with no nonce does not run and is reported", !ran && reported, `ran=${ran} ${cspViolations.slice(before).join(" | ")}`);
+  cspViolations.length = before;
   await ctx.close();
 });
 
@@ -3064,6 +3109,7 @@ for (const f of streamFailures) {
   else failedRequests.push(`${f.line} (stream neither complete nor aborted by the page, page ${f.at})`);
 }
 check("12 no unexpected failed requests in whole run", failedRequests.length === 0, failedRequests.join(" | "));
+check("13 no Content-Security-Policy violation in whole run", cspViolations.length === 0, cspViolations.join(" | "));
 
 await browser.close();
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);

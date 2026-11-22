@@ -189,7 +189,7 @@ let () =
           ^ base ^ {|/static/favicon.svg">|} ^ theme_script ^ Demo_shared.Code_style.head)
         ~styles:[ base ^ "/static/style.css"; base ^ "/static/markdown.css" ] ~css:Demo_app.Yuka_css.sheets
         ~dev:(!prerender = "" && Sys.getenv_opt "YUKA_DEV" = Some "1")
-        ()
+        ~csp:`Nonce ()
     with
     | config -> config
     | exception Invalid_argument message -> stop message
