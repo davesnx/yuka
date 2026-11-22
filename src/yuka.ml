@@ -95,6 +95,8 @@ module Server = struct
     let invalidate = Server.invalidate
   end
 
+  let revalidate = Server.revalidate
+
   module Form = struct
     let implement = Server.implement_form
   end

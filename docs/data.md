@@ -547,7 +547,10 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
   ```
 
   With `~input`, only the uses with that input send the query again;
-  without it, every use does. A failed action invalidates nothing.
+  without it, every use does. A failed action sends nothing to the
+  browser. The call also drops the kept pages that ran the query (see
+  "Kept pages" in [Router](router.md)), so call it after the change is
+  written.
 - `Yuka.Remote.optimistic` shows a change at once and removes it when
   the action fails. When the action succeeds, the change stays, also when
   a navigation sent before that brings an older answer.

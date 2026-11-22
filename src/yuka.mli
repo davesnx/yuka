@@ -1692,9 +1692,10 @@ module Server : sig
         ([{"ok": output, "invalidate": [[name, input]]}]), and in the
         browser the mounted {!Remote.make} uses of it send the query again,
         one request for each input. The island that calls the action does
-        not need to know which queries show the data. Call it before the
-        [Async] of the implementation is done. A failed action sends
-        nothing. *)
+        not need to know which queries show the data. It also drops the
+        {!keep} pages that ran the query, at once, so call it after the
+        change is written, and before the [Async] of the implementation is
+        done. A failed action sends nothing to the browser. *)
 
     val reject : string -> 'a Async.t
     (** A failed [Async] that refuses the input: the action call answers
@@ -2001,6 +2002,37 @@ module Server : sig
   val public : ?s_max_age:int -> max_age:int -> unit -> cache
   (** [public, max-age=N], and [, s-maxage=M] when given. *)
 
+  val keep : cache -> cache
+  (** [keep c] sends the [cache-control] of [c] and also keeps the rendered
+      page in the server process: [~cache:(keep no_cache)]. The first [GET]
+      or [HEAD] of a path and query renders the page, settled, and keeps the
+      answer; the next ones get it: their guards run, the loaders and the
+      page do not. The [Yuka-Navigate] and [Yuka-Overlay] headers and the
+      build are part of the key. On a [Router.get] handler, it is [c].
+
+      An answer is dropped by {!revalidate} of its path, and by
+      {!Action.invalidate} of a query that its render ran. It is kept only
+      when it is a 200 and is the same for every user: the cycle does not
+      keep an answer whose loaders or page read a header, a cookie or the
+      session with {!Request}, or render a {!Yuka.Live.make} (it logs one
+      [`Warn] for the path), or log an [`Error], or reach [config ~timeout].
+      The guards are not checked: a guard can read the session to refuse the
+      page. The request of the server that an adapter gives (as
+      [Yuka_server.request]) is not seen either: do not use it in a kept
+      page. With [config ~csp], each answer gets its own nonce. Nothing is
+      kept with [config ~dev] or in a prerender.
+
+      A process keeps at most [config ~keep_bytes], and drops the oldest
+      answers first. Each process has its own: on many servers, each one
+      renders the page once, and a drop reaches only the process that
+      runs it. *)
+
+  val revalidate : string -> unit
+  (** [revalidate url] drops the {!keep} answers of the path of [url], for
+      every query: [revalidate (Routes.href (Product { id }))]. The next
+      request renders the page again. An answer whose render started before
+      the call is not kept. *)
+
   type body =
     | String of string
     | Stream of ((string -> unit Async.t) -> unit Async.t)
@@ -2139,6 +2171,7 @@ module Server : sig
     ?log:(log_level -> string -> unit) ->
     ?csp:[ `Nonce | `Hash ] ->
     ?on_event:(event -> unit) ->
+    ?keep_bytes:int ->
     unit ->
     config
   (** [base] (default [""]: none) serves the app under a path prefix, as
@@ -2220,6 +2253,9 @@ module Server : sig
       of a request. Without it, the adapter may give its own log
       ({!Adapter.default_log}); else messages go to the default sink: one
       line on stderr, [yuka: LEVEL MESSAGE], without [`Debug].
+
+      [keep_bytes] (default 64 MiB) bounds the pages that {!keep} rules keep
+      in the process.
 
       [csp] (default none): with [`Nonce], each full page that the cycle
       renders gets a new random nonce, and the header

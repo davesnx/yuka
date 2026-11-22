@@ -475,6 +475,7 @@ let empty_context () : Types.context =
     backend = None;
     base = "";
     invalidated = ref [];
+    queries = ref [];
   }
 
 let current_context () =
@@ -488,7 +489,10 @@ let with_redirect j location = match j with `Assoc fields -> `Assoc (fields @ [ 
 
 let invalidate (context : Types.context) ?input query =
   let subject = (Action.name query, Option.map (Codec.encode (Action.input query)) input) in
+  Kept.invalidate subject;
   if not (List.mem subject !(context.invalidated)) then context.invalidated := !(context.invalidated) @ [ subject ]
+
+let revalidate url = Option.iter Kept.revalidate (Site.strip !Types.config_base url)
 
 let invalidate_field (context : Types.context) : (string * Json.t) list =
   let all = !(context.invalidated) in
@@ -505,12 +509,13 @@ let find_action name =
 
 type failure = Unknown | Bad of string | Refused of string | Broke of string
 
-let run context name input k =
+let run (context : Types.context) name input k =
   match find_action name with
   | None ->
       k (Error Unknown);
       ignore
   | Some handler ->
+      context.queries := (name, input) :: !(context.queries);
       let live = ref true in
       Async.on_settled (handler context input) (fun st ->
           if !live then

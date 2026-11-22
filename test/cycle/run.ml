@@ -3017,6 +3017,132 @@ module Upgrading = Server.Adapter.Make (struct
     Async.return { status = 101; headers = []; body = "" }
 end)
 
+let kept =
+  let renders f =
+    let before = !App.kept_loads in
+    let r = f () in
+    (r, !App.kept_loads - before)
+  in
+  let visit ?config ?meth ?headers target = renders (fun () -> get ?config ?meth ?headers target) in
+  let loads ?config target = snd (visit ?config target) in
+  let product n = Cycle_shared.Routes.href (Kept { n }) in
+  let fresh () = List.iter (fun n -> Server.revalidate (product n)) [ 0; 1; 2; 3 ] in
+  [
+    ( "the next request for a kept page does not run its loader",
+      fun () ->
+        fresh ();
+        let first, n = visit "/kept/1" in
+        Alcotest.(check int) "first" 1 n;
+        check_status first 200;
+        check_true "body" (contains first.body "product 1");
+        check_header first "cache-control" [ "no-cache" ];
+        let second, n = visit "/kept/1" in
+        Alcotest.(check int) "second" 0 n;
+        Alcotest.(check string) "same body" first.body second.body;
+        Alcotest.(check (list (pair string string))) "same headers" first.headers second.headers;
+        let head, n = visit ~meth:`HEAD "/kept/1" in
+        Alcotest.(check int) "HEAD" 0 n;
+        Alcotest.(check string) "HEAD body" "" head.body;
+        Alcotest.(check int) "another query" 1 (loads "/kept/1?x=1");
+        let nav = [ ("Yuka-Navigate", "root") ] in
+        let first, n = visit ~headers:nav "/kept/1" in
+        Alcotest.(check int) "a navigation" 1 n;
+        let second, n = visit ~headers:nav "/kept/1" in
+        Alcotest.(check int) "the next navigation" 0 n;
+        Alcotest.(check string) "same navigation body" first.body second.body );
+    ( "revalidate drops the answers of one path",
+      fun () ->
+        fresh ();
+        List.iter (fun target -> ignore (visit target)) [ "/kept/1"; "/kept/1?x=1"; "/kept/2" ];
+        Server.revalidate (product 1);
+        Alcotest.(check int) "another path" 0 (loads "/kept/2");
+        Alcotest.(check int) "the path" 1 (loads "/kept/1");
+        Alcotest.(check int) "with a query" 1 (loads "/kept/1?x=1") );
+    ( "an action that invalidates a query drops the pages that ran it with that input",
+      fun () ->
+        fresh ();
+        ignore (visit "/kept/1");
+        ignore (visit "/kept/2");
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "application/json"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body:"1" "/_yuka/action/restock"
+        in
+        check_status r 200;
+        Alcotest.(check int) "same input" 1 (loads "/kept/1");
+        Alcotest.(check int) "another input" 0 (loads "/kept/2") );
+    ( "a page that reads the session is sent and not kept",
+      fun () ->
+        let r, _ = visit "/kept-private" in
+        check_true "page" (contains r.body "cycle-session");
+        check_true "warning" (List.exists (fun m -> contains m "page /kept-private reads the request") !logged);
+        Alcotest.(check int) "again" 1 (loads "/kept-private") );
+    ( "an event handler that reads the request does not stop a page from being kept",
+      fun () ->
+        fresh ();
+        let config =
+          config_with ~assets:modules
+            ~on_event:(function
+              | Render_end { request; _ } -> ignore (Server.Request.header request "traceparent")
+              | _ -> ())
+            ()
+        in
+        ignore (visit ~config "/kept/1");
+        Alcotest.(check int) "kept" 0 (loads ~config "/kept/1") );
+    ( "a page with a failed query is not kept",
+      fun () ->
+        fresh ();
+        App.stock_level := Error "database down";
+        let r, _ = visit "/kept/1" in
+        App.stock_level := Ok 5;
+        check_true "sent" (contains r.body "no stock");
+        let r, n = visit "/kept/1" in
+        Alcotest.(check int) "renders again" 1 n;
+        check_true "recovered" (contains r.body "stock 5") );
+    ( "a drop during the render keeps nothing",
+      fun () ->
+        fresh ();
+        let a = call (request "/kept/0") in
+        check_true "pending" (Async.status a = Async.Pending);
+        Server.revalidate "/elsewhere";
+        List.iter (fun f -> f ()) !App.waiting;
+        (match Async.status a with Async.Done r -> check_status r 200 | _ -> Alcotest.fail "not done");
+        let _, n = renders (fun () -> call (request "/kept/0")) in
+        Alcotest.(check int) "renders again" 1 n );
+    ( "each answer of a kept page has its own nonce",
+      fun () ->
+        fresh ();
+        let config = config_with ~assets:modules ~csp:`Nonce () in
+        let nonce () =
+          let r = get ~config "/kept/1" in
+          let policy = List.hd (header r "content-security-policy") in
+          let from = index policy "'nonce-" + 7 in
+          let nonce = String.sub policy from 32 in
+          let part = {|nonce="|} in
+          check_true "the script has the nonce" (contains r.body (part ^ nonce ^ {|"|}));
+          Alcotest.(check int) "no other nonce" (count r.body part) (count r.body (part ^ nonce));
+          nonce
+        in
+        let first = nonce () in
+        let second, n = renders nonce in
+        let third, m = renders nonce in
+        Alcotest.(check int) "kept" 0 (n + m);
+        check_true "different" (first <> second && second <> third && first <> third) );
+    ( "keep_bytes drops the oldest page first",
+      fun () ->
+        fresh ();
+        let probe, _ = visit "/kept/1" in
+        fresh ();
+        let config = config_with ~assets:modules ~keep_bytes:((2 * String.length probe.body) - 1) () in
+        ignore (visit ~config "/kept/1");
+        ignore (visit ~config "/kept/2");
+        Alcotest.(check int) "newest" 0 (loads ~config "/kept/2");
+        Alcotest.(check int) "oldest" 1 (loads ~config "/kept/1");
+        let config = config_with ~assets:modules ~keep_bytes:1 () in
+        ignore (visit ~config "/kept/3");
+        Alcotest.(check int) "too large" 1 (loads ~config "/kept/3") );
+  ]
+
 let events =
   let seen = ref [] in
   let on_event e = seen := e :: !seen in
@@ -3181,4 +3307,5 @@ let () =
       ("csp", cases csp);
       ("i18n", cases i18n);
       ("events", cases events);
+      ("kept pages", cases kept);
     ]

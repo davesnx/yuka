@@ -144,6 +144,7 @@ type backend = ..
     backend : backend option;
     base : string;
     invalidated : (string * Json.t option) list ref;
+    queries : (string * Json.t) list ref;
   }
 
   type cycle_event =
