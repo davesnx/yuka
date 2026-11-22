@@ -483,6 +483,8 @@ let local_url u =
 
 external date_now : unit -> float = "now" [@@mel.scope "Date"]
 
+let clock () = date_now () /. 1000.
+
 let fresh_key () =
   let k = (match get_prop global_this "__yukaKeys" with Some k -> k | None -> 0) + 1 in
   set_prop global_this "__yukaKeys" k;
