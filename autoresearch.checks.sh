@@ -11,7 +11,7 @@ opam exec --switch=$sw -- dune build --root . --profile=release ./ysbench/ys_ssr
 port=$((8330 + RANDOM % 50))
 for rows in 100 0; do
   _build/default/ysbench/ys_ssr.exe --port $port --rows $rows >/dev/null 2>&1 & sp=$!
-  trap 'kill $sp 2>/dev/null' EXIT
+  trap 'kill $sp 2>/dev/null || true' EXIT
   for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$port/stream && break; sleep 0.1; done
   t=$(mktemp -d)
   curl -s -D $t/head http://127.0.0.1:$port/stream -o $t/body
