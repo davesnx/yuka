@@ -8,6 +8,4 @@
  (deps
   (glob_files %{project_root}/src/*.ml))
  (action
-  (run
-   %{exe:check.exe}
-   %{deps})))
+  (run %{exe:check.exe} %{deps})))

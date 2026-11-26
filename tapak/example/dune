@@ -22,6 +22,16 @@
 (executable
  (name main)
  (modules app routes yuka_routes main)
- (libraries yuka yuka-tapak tapak jsonkit eio eio_main eio.unix logs logs.fmt unix)
+ (libraries
+  yuka
+  yuka-tapak
+  tapak
+  jsonkit
+  eio
+  eio_main
+  eio.unix
+  logs
+  logs.fmt
+  unix)
  (preprocess
   (pps yuka.ppx jsonkit.ppx)))

@@ -1,5 +1,4 @@
 (rule
  (alias all)
  (deps style.css markdown.css favicon.svg davesnx.jpg)
- (action
-  (progn)))
+ (action (progn)))

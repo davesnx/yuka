@@ -17,5 +17,6 @@
     main.actual
     (run node %{dep:out/test/action/browser/main.js}))
    (diff main.expected main.actual)
-   (system "! grep -rliE 'body-of-double|server-only-answer|action_secret' out")
+   (system
+    "! grep -rliE 'body-of-double|server-only-answer|action_secret' out")
    (system "! grep -rlE 'Server|uppercase' out/test/action"))))

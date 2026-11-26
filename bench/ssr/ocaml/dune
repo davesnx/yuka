@@ -15,7 +15,8 @@
  (libraries ssr_data ssr_view yuka yuka-dream dream lwt lwt.unix unix)
  (preprocess
   (per_module
-   ((pps yuka.ppx) yuka_ssr))))
+   ((pps yuka.ppx)
+    yuka_ssr))))
 
 (rule
  (enabled_if
