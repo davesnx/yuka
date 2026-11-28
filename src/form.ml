@@ -208,6 +208,12 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
       | Ok (Error e) -> State.set form.failed e
       | Error m -> State.set form.failed [ (None, m) ]
     end
+    else
+      (* The form is gone (a navigation replaced its island, for example the
+         one that an earlier submit started), but the server made the
+         change: load the page shown again, so it shows it. The redirect
+         and [on_ok] belonged to the page that is gone. *)
+      match result with Ok (Ok _) -> Browser.refresh () | Ok (Error _) | Error _ -> ()
   and failed e = finish (Error (Status.error_to_string e)) None
   and call input =
     let json = Codec.encode (Action.input action) input in
