@@ -236,6 +236,36 @@ let async =
                 check "idle after" "idle" (text_of "i");
                 check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
                 Yuka.stop ())) );
+    ( "form: Action.pending has a submit until its answer",
+      fun finish ->
+        start (Server.to_string island);
+        let pending = Action.pending jot in
+        let shown () =
+          String.concat ","
+            (List.map
+               (fun (p : _ Action.pending) -> match p.phase with `Sending -> "sending" | `Reloading -> "reloading")
+               (State.peek pending))
+        in
+        set_input "body" "x";
+        ignore (submit ());
+        let sending = shown () in
+        respond 0 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
+        after_ms 10 (fun () ->
+            let after_errors = shown () in
+            ignore (submit ());
+            respond 1 400 {|{"error":"Refused"}|};
+            after_ms 10 (fun () ->
+                let after_400 = shown () in
+                ignore (submit ());
+                respond 2 200 {|{"ok":{"value":5}}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "sending" "sending" sending;
+                        check "field errors leave" "" after_errors;
+                        check "a 400 leaves" "" after_400;
+                        check "a success with no navigation leaves" "" (shown ());
+                        check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
+                        Yuka.stop ())))) );
     ( "form: a 400 from the server shows its message",
       fun finish ->
         start (Server.to_string island);

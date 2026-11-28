@@ -18,3 +18,8 @@ val form : ('i, 'o, 'kind) t -> ('i, 'o, 'kind) form
 val send : string -> Json.t -> ((Json.t, Status.error) result -> unit) -> unit -> unit
 val start : ('i, 'o, _) t -> 'i -> ('o, Status.error) result Async.t * (unit -> unit)
 val call : ('i, 'o, _) t -> 'i -> ('o, Status.error) result Async.t
+
+type 'i pending = { input : 'i; phase : [ `Sending | `Reloading ] }
+
+val track : string -> Json.t -> bool -> unit
+val pending : ('i, _, _) t -> 'i pending list State.read

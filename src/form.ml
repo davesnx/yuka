@@ -211,13 +211,23 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
   and failed e = finish (Error (Status.error_to_string e)) None
   and call input =
     let json = Codec.encode (Action.input action) input in
+    let finished = Action.track (Action.name action) json in
+    (* [finished] runs after [on_ok], which may start a navigation, also when it raises. *)
+    let settle ok f =
+      match f () with
+      | () -> finished ok
+      | exception e ->
+          finished ok;
+          raise e
+    in
     let (_ : unit -> unit) =
       Action.send (Action.name action) json (function
         | Ok j -> (
             match read_answer output j with
-            | Ok { result; redirect } -> finish (Ok (Result.map_error (unnamed t) result)) redirect
-            | Error m -> finish (Error m) None)
-        | Error e -> failed e)
+            | Ok { result; redirect } ->
+                settle (Result.is_ok result) (fun () -> finish (Ok (Result.map_error (unnamed t) result)) redirect)
+            | Error m -> settle false (fun () -> finish (Error m) None))
+        | Error e -> settle false (fun () -> failed e))
     in
     ()
   and follow = function

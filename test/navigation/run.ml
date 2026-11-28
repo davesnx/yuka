@@ -2449,6 +2449,54 @@ let action_clears finish =
                   check "a successful action clears the cache" "5" (ints (calls ()));
                   finish ()))))
 
+let other_act = Action.mutation ~name:"other_act" ~input:Codec.string ~output:Codec.string
+
+let pending_calls pending =
+  String.concat ","
+    (List.map
+       (fun { Action.input; phase } -> input ^ match phase with `Sending -> ":sending" | `Reloading -> ":reloading")
+       (State.peek pending))
+
+let action_pending finish =
+  setup (page {|<h1 id="h">one</h1><a id="l" href="/two">two</a>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let shown () = pending_calls pending in
+  ignore (Action.call other_act "x");
+  let failed = Action.call act "a" in
+  check "only the calls of the action, sending until the answer" "a:sending" (shown ());
+  ignore (click "#l" "");
+  resolve_with 1 {|{"error":"no"}|} "" 400 "application/json";
+  tick (fun () ->
+      check "the call failed" "true" (bools (Async.status failed = Async.Done (Error (Status.Rejected "no"))));
+      check "a failed call leaves at once, also while a navigation runs" "" (shown ());
+      resolve_with 0 {|{"ok":"y"}|} "" 200 "application/json";
+      resolve_call 2 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          let _, abort = Action.start act "b" in
+          check "a start is sending" "b:sending" (shown ());
+          abort ();
+          check "an abort before the answer leaves at once" "" (shown ());
+          let ok, abort = Action.start act "c" in
+          Async.on_result ok (fun _ -> Browser.refresh ());
+          resolve_with 4 {|{"ok":"y"}|} "" 200 "application/json";
+          until "the refresh fetches" (fun () -> calls () > 5)
+            (fun () ->
+              check "a success that refreshes is reloading" "c:reloading" (shown ());
+              abort ();
+              check "an abort after the answer does nothing" "c:reloading" (shown ());
+              check "the old page is still shown" "two" (attr_text "#h");
+              resolve_call 5 (doc "Three" (page {|<h1 id="h">three</h1>|})) "";
+              tick (fun () ->
+                  check "the new page is shown" "three" (attr_text "#h");
+                  check "it leaves with the new page" "" (shown ());
+                  let _ = Action.call act "d" in
+                  resolve_with 6 {|{"ok":"y"}|} "" 200 "application/json";
+                  tick (fun () ->
+                      check "a success with no navigation leaves at once" "" (shown ());
+                      finish ())))
+            20))
+
 let waits_for_prefetch finish =
   setup links;
   plain_start ();
@@ -4368,6 +4416,7 @@ let all =
     ("other outlet keys miss", keys_miss);
     ("a cached answer of another build is a full load", cached_stale_build);
     ("a successful action clears the cache", action_clears);
+    ("Action.pending keeps a call until the page it reloads is shown", action_pending);
     ("a navigation waits for the prefetch in flight", waits_for_prefetch);
     ("view transitions when enabled", transitions_on);
     ("no view transition by default or without the API", transitions_off);

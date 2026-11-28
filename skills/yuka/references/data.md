@@ -323,6 +323,31 @@ State, with `Yuka.State.get` in markup, and give its value to
 </p>
 ```
 
+### Show a submit before its answer
+
+`Yuka.Action.pending action` is a read-only State of the calls of a
+mutation or form action that the page has made and whose change it may not
+show yet, oldest first, with their input. An island draws each one, so a
+new item shows at the click:
+
+```ocaml
+let pending = Yuka.Action.pending Actions.create_issue in
+Yuka.hole (fun () ->
+  Yuka.fragment
+    (List.map
+       (fun (p : _ Yuka.Action.pending) -> <li class_="pending">(Yuka.text p.input.title)</li>)
+       (Yuka.State.get pending)))
+```
+
+A call is `` `Sending `` until its answer. A failed call leaves the list
+then, and the form shows its error. A call that succeeded is
+`` `Reloading `` while the navigation that it started (the `redirect`,
+`Browser.refresh`, or a navigation in `on_ok`) runs, and leaves the list
+in the task that puts in the new page, so the page shows the change with
+no gap. Compared with `Yuka.Remote.optimistic`, it needs no Remote: the
+server page is the data, and the list holds the change until that page
+comes.
+
 ## Remote data
 
 `Yuka.Remote.make` runs a query and keeps its status. Call it in a
