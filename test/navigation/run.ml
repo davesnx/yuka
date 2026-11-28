@@ -2425,6 +2425,38 @@ let cached_stale_build finish =
           check "another build is a full load" "assign" (log_read ());
           finish ()))
 
+let swap_keeps_actions finish =
+  setup links;
+  plain_start ();
+  let saved = Action.call act "x" in
+  ignore (click "#l" "");
+  resolve_call 1 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      check "the whole page was swapped" (page "<p>two</p>") (body_html ());
+      check "the call is not aborted" "false" (bools (call_aborted 0));
+      resolve_with 0 {|{"ok":"y"}|} "" 200 "application/json";
+      tick (fun () ->
+          check "the call gets its answer" "true" (bools (Async.status saved = Async.Done (Ok "y")));
+          let _ = Action.call act "z" in
+          Yuka.stop ();
+          check "Yuka.stop aborts a call in flight" "true" (bools (call_aborted 2));
+          finish ()))
+
+let swap_aborts_island_queries finish =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a>|}
+    ^ {|<yuka-island data-name="Actor" data-id="i1" style="display:contents"><button id="outer">act</button></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|});
+  render ~islands:(runtime_registry [ actor_entry ]) ();
+  ignore (click "#outer" "");
+  ignore (click "#two" "");
+  resolve_call 1 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      check "the whole page was swapped" (page "<p>two</p>") (body_html ());
+      check "the query of the island it stopped is aborted" "true" (bools (call_aborted 0));
+      finish ())
+
 let action_clears finish =
   setup links;
   plain_start ();
@@ -4368,6 +4400,8 @@ let all =
     ("other outlet keys miss", keys_miss);
     ("a cached answer of another build is a full load", cached_stale_build);
     ("a successful action clears the cache", action_clears);
+    ("a swap of the whole page does not abort an action call in flight", swap_keeps_actions);
+    ("a swap of the whole page aborts the query calls of the islands it stops", swap_aborts_island_queries);
     ("a navigation waits for the prefetch in flight", waits_for_prefetch);
     ("view transitions when enabled", transitions_on);
     ("no view transition by default or without the API", transitions_off);
