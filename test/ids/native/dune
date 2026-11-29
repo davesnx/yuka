@@ -18,8 +18,13 @@
   answer.html
   (run ./page.exe answer)))
 
+(rule
+ (with-stdout-to
+  persisted.html
+  (run ./page.exe persisted)))
+
 (test
  (name run)
  (package yuka)
  (modules run)
- (deps filled.html shell.html answer.html))
+ (deps filled.html shell.html answer.html persisted.html))

@@ -68,6 +68,12 @@ val state : 'a t -> 'a State.read t
     value of its first read. Use it at the top of the codec of a context, not inside
     another codec. *)
 
+val runtime_prop : string -> 'a t -> 'a State.read t
+(** The codec of a prop [~key:(x : 'a Yuka.State.read)] of a [let[@client]]
+    component: when a client navigation keeps the island with
+    [<Yuka.Client persist>], the State gets the value of the prop in the new
+    page. *)
+
 val encode : 'a t -> 'a -> Json.t
 
 val decode : 'a t -> Json.t -> ('a, string) result

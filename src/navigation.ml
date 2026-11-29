@@ -58,9 +58,11 @@ let fill el header text =
     | Some t -> Some (match Host.decode_uri_component t with Some d -> d | None -> t)
     | None -> None
   in
-  Client.stop_within el;
+  let keep = Client.persisted el in
+  Client.stop_within ~keep el;
   Navigation_web.adopt_stylesheets ();
   Web.DOM.Element.setInnerHTML el text;
+  Client.place el keep;
   Navigation_web.adopt_stylesheets ();
   Option.iter Navigation_web.set_title title;
   filled_title := Navigation_web.title ();
@@ -73,8 +75,15 @@ let swap target final header text =
       Navigation_web.set_head el;
       mark_links el (Navigation_web.path_of final)
   | None ->
-      Client.stop ();
+      let body = Web.DOM.Document.body Web.DOM.document in
+      let keep = match body with Some b -> Client.persisted b | None -> [] in
+      Client.stop ~keep ();
       Navigation_web.swap_page text;
+      Option.iter
+        (fun b ->
+          Client.place b keep;
+          match keep with [] -> () | _ -> !Platform.swapped (Some b))
+        body;
       Navigation_web.adopt_stylesheets ()
 
 let html header =
