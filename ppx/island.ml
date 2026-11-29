@@ -9,7 +9,7 @@ let () =
     Ast_pattern.(estring __)
     ~f:(fun v -> library := v)
 
-type arg = { label : string; optional : bool; codec : expression }
+type arg = { label : string; optional : bool; codec : expression; state : bool }
 
 let unit_pattern p =
   match p.ppat_desc with
@@ -28,11 +28,12 @@ let analyse_param (p : function_param) =
       `Arg
         { label = "children";
           optional = false;
+          state = false;
           codec =
             [%expr
               Yuka.Codec.make ~encode:(fun _ -> `Null) ~decode:(fun _ -> Stdlib.Ok (Yuka.runtime_slot Stdlib.Option.None))] }
-  | Pparam_val ((Labelled "start" | Optional "start"), _, _) ->
-      fail ~loc:p.pparam_loc "the argument 'start' is reserved for the start strategy"
+  | Pparam_val ((Labelled ("start" | "persist") | Optional ("start" | "persist")), _, _) ->
+      fail ~loc:p.pparam_loc "the arguments 'start' and 'persist' are reserved for <Yuka.Client>"
   | Pparam_val ((Labelled "make" | Optional "make"), _, _) ->
       fail ~loc:p.pparam_loc "the argument 'make' would hide the component make; give the prop another name"
   | Pparam_val (((Labelled label | Optional label) as l), default, pat) ->
@@ -46,9 +47,14 @@ let analyse_param (p : function_param) =
       let option_ty =
         if optional && default <> None then [%type: [%t ty] option] else ty
       in
-      if optional && default = None && not (Codec_gen.is_option ty) then
-        fail ~loc "the optional argument '%s' without default must have an option type" label;
-      `Arg { label; optional; codec = Codec_gen.codec_of_type ~params:[] option_ty }
+      match ty.ptyp_desc with
+      | Ptyp_constr ({ txt = Ldot ((Lident "State" | Ldot (Lident "Yuka", "State")), "read"); _ }, [ inner ]) ->
+          if optional then fail ~loc "the argument '%s' of type State.read cannot be optional" label;
+          `Arg { label; optional; codec = Codec_gen.codec_of_type ~params:[] inner; state = true }
+      | _ ->
+          if optional && default = None && not (Codec_gen.is_option ty) then
+            fail ~loc "the optional argument '%s' without default must have an option type" label;
+          `Arg { label; optional; codec = Codec_gen.codec_of_type ~params:[] option_ty; state = false }
 
 let constrain_children (p : function_param) =
   match p.pparam_desc with
@@ -122,10 +128,16 @@ let expand (item : structure_item) =
           let item = { item with pstr_desc = Pstr_value (Nonrecursive, [ { vb with pvb_expr = expr } ]) } in
           let name = estring ~loc (module_path file) in
           let label_of a = if a.optional then Optional a.label else Labelled a.label in
-          let call =
+          let call_with value =
             pexp_apply ~loc (evar ~loc "make")
-              (List.map (fun a -> (label_of a, evar ~loc a.label)) args
+              (List.map (fun a -> (label_of a, value a)) args
               @ [ (Nolabel, [%expr ()]) ])
+          in
+          let call = call_with (fun a -> evar ~loc a.label) in
+          let server_call =
+            call_with (fun a ->
+                if a.state then [%expr Yuka.State.read_only (Yuka.State.make [%e evar ~loc a.label])]
+                else evar ~loc a.label)
           in
           let island_params =
             List.map
@@ -134,6 +146,7 @@ let expand (item : structure_item) =
                   pparam_desc = Pparam_val (label_of a, None, pvar ~loc a.label) })
               args
             @ [ { pparam_loc = loc; pparam_desc = Pparam_val (Optional "start", None, pvar ~loc "start") };
+                { pparam_loc = loc; pparam_desc = Pparam_val (Optional "persist", None, pvar ~loc "persist") };
                 { pparam_loc = loc; pparam_desc = Pparam_val (Nolabel, None, [%pat? ()]) } ]
           in
           let props =
@@ -150,7 +163,7 @@ let expand (item : structure_item) =
           in
           let island_body =
             [%expr
-              (Yuka.runtime_island ?start ~name:[%e name] ~props:[%e props] (fun () -> [%e call])
+              (Yuka.runtime_island ?start ?persist ~name:[%e name] ~props:[%e props] (fun () -> [%e server_call])
                 : Yuka.server Yuka.element)]
           in
           let island_body =
@@ -166,7 +179,12 @@ let expand (item : structure_item) =
                 [%e pexp_function ~loc island_params None (Pfunction_body island_body)]]
           in
           let fields =
-            List.map (fun a -> (a.label, a.codec, a.optional)) args
+            List.map
+              (fun a ->
+                ( a.label,
+                  (if a.state then [%expr Yuka.Codec.runtime_prop [%e estring ~loc a.label] [%e a.codec]] else a.codec),
+                  a.optional ))
+              args
           in
           let ok = [%expr Stdlib.Ok (fun () -> [%e call])] in
           let rebind =

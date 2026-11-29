@@ -177,6 +177,44 @@ When the island starts, Yuka sends `input` and `change` to that control,
 so your `on_input` and `on_change` handlers update the State. A click
 before the page script runs is lost, with every start strategy.
 
+## Keeping an island across navigations
+
+By default a client navigation stops the islands of the part of the page it
+replaces and starts the islands of the new page, so their State starts over.
+Give an island a key with `persist` to keep it running instead:
+
+```ocaml
+<Yuka.Client persist="player"><Player track /></Yuka.Client>
+```
+
+When the new page has an island with the same key and the same component,
+Yuka moves the running island into its place: its State, its DOM nodes and
+its action calls in flight stay. When the new page has no such island, Yuka
+stops it as usual. `Yuka.stop` stops kept islands too.
+
+A kept island does not render again. A prop keeps the value of its first
+render, except a prop of type `Yuka.State.read`: Yuka sets that State to
+the value of the prop in the new page, so the island shows it. The server
+passes the plain value:
+
+```ocaml
+(* shared/todo_list.mlx *)
+let[@client] make ~(todos : Todo.t list Yuka.State.read) () = ...
+
+(* server/pages.mlx *)
+<Yuka.Client persist="todos"><Todo_list todos /></Yuka.Client>
+```
+
+An island is kept only once it has started. One that still waits for its
+start strategy is replaced by the island of the new page.
+
+The ids that an island with `persist` makes with `Yuka.with_unique_id`
+start with `@`, its key and `;`, as `@player;1`, on every page. The
+islands inside it make theirs under its key too, as `@player:1-1`, and so
+does the server content in its children, as `@player/1`. So a kept island
+and the new page never share an id. Two islands with one key on a page
+would.
+
 ## Children
 
 A component takes children with `~children` and places them as any other

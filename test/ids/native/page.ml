@@ -18,10 +18,10 @@ let fill html (id, chunk) =
   let stop = close after 0 in
   String.sub html 0 after ^ chunk ^ String.sub html stop (String.length html - stop)
 
-let streamed () =
+let streamed ?(page = Ids_cases.page) () =
   let async, resolve, _ = Async.make () in
   let session = Private.session ~streaming:true ~islands_only:true in
-  let shell = Private.print session (fun () -> Private.node (Ids_cases.page async)) in
+  let shell = Private.print session (fun () -> Private.node (page async)) in
   let pending = Private.take_pending session in
   resolve "done";
   let fills =
@@ -46,4 +46,7 @@ let () =
       let shell, fills = streamed () in
       print_string (List.fold_left fill shell fills)
   | [| _; "answer" |] -> print_string (answer ())
-  | _ -> invalid_arg "page.exe shell|filled|answer"
+  | [| _; "persisted" |] ->
+      let shell, fills = streamed ~page:Ids_cases.persisted () in
+      print_string (List.fold_left fill shell fills)
+  | _ -> invalid_arg "page.exe shell|filled|answer|persisted"

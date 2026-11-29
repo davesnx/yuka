@@ -17,6 +17,7 @@ type backend = ..
         props : Json.t;
         render : unit -> node;
         start : start;
+        persist : string option;
       }
     | Await : {
         async : 'a Async.t;
@@ -177,6 +178,7 @@ type backend = ..
     mutable page_count : int;
     mutable invalid : (string * string) list;
     mutable invalid_focused : bool;
+    mutable in_persist : (string * int ref) option;
   }
 
   let snapshot s = { s with streaming = s.streaming }
@@ -184,7 +186,7 @@ type backend = ..
   let restore s
       { streaming = _; islands_only = _; islands; asyncs; awaits; pending; preload;
         preloaded; depth; queued; id_prefix; entry; current; in_fill; select_value; answers; answered; form;
-        csrf; sheets; held; context; shared; route_printed = _; contexts; id_scope; id_count; page_scope; page_count; invalid; invalid_focused } =
+        csrf; sheets; held; context; shared; route_printed = _; contexts; id_scope; id_count; page_scope; page_count; invalid; invalid_focused; in_persist } =
     s.islands <- islands;
     s.asyncs <- asyncs;
     s.awaits <- awaits;
@@ -212,6 +214,7 @@ type backend = ..
     s.page_scope <- page_scope;
     s.page_count <- page_count;
     s.invalid <- invalid;
+    s.in_persist <- in_persist;
     s.invalid_focused <- invalid_focused
 
 let warned = ref false
@@ -251,6 +254,12 @@ let next_id () =
   | None ->
       browser_ids.count <- browser_ids.count + 1;
       browser_ids.scope ^ string_of_int browser_ids.count
+
+(* [;] ends the key, as [:] and [/] do in the scopes of what is inside the
+   island: an encoded key holds none of them, so two keys never build one id,
+   as [k] and [k-3] would with [-]. *)
+let persist_base key = "@" ^ match Host.encode_uri_component key with Some k -> k | None -> key
+let persist_scope key = persist_base key ^ ";"
 
 let with_browser_ids scope f =
   let { scope = outer; count } = browser_ids in
@@ -308,6 +317,7 @@ type Scheduler.binding += Coded of { name : string; json : unit -> Json.t; inner
 let route_name = "yuka.route"
 let config_base = ref ""
 let state_target : ((Json.t -> unit) -> unit) ref = ref ignore
+let prop_target : (string -> (Json.t -> unit) -> unit) ref = ref (fun _ _ -> ())
 
 let async_source : (string -> Json.t Async.t) ref =
   ref (fun _ -> Async.failed "no async transport")

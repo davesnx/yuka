@@ -841,6 +841,14 @@ type lazy_entry = {
 
 let lazy_entry ~name load = { lazy_name = name; load; loading = None }
 
+let props_key = "__yuka_props"
+
+let scope id island =
+  match (Web.DOM.Element.getAttribute "data-persist" island, Web.DOM.Element.getAttribute "data-scope" island) with
+  | Some k, _ -> Types.persist_scope k
+  | None, Some s -> s
+  | None, None -> id ^ "-"
+
 let boot entries props island =
   let id = Option.value (Web.DOM.Element.getAttribute "data-id" island) ~default:"" in
   let name = Option.value (Web.DOM.Element.getAttribute "data-name" island) ~default:"" in
@@ -856,7 +864,11 @@ let boot entries props island =
       match Json.of_string text with
       | Error message -> fail ("bad props JSON: " ^ message)
       | Ok json -> (
-          match entry.decode json with
+          let setters = ref [] in
+          Types.prop_target := (fun key f -> setters := (key, f) :: !setters);
+          let decoded = match entry.decode json with r -> r | exception e -> Error (Host.exn_to_string e) in
+          Types.prop_target := (fun _ _ -> ());
+          match decoded with
           | Error message -> fail ("cannot decode props: " ^ message)
           | Ok build -> (
               let failed = ref false and dispose = ref ignore in
@@ -877,17 +889,22 @@ let boot entries props island =
               let o = Base.new_owner () in
               o.catch <- Some catch;
               o.env <- Scheduler.Root (Option.value (Web.DOM.Element.getAttribute "data-ctx" island) ~default:"");
-              match Base.with_owner o (fun () -> Types.with_browser_ids (id ^ "-") (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build)))) with
+              match
+                Base.with_owner o (fun () ->
+                    Types.with_browser_ids (scope id island) (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build))))
+              with
               | d when !failed ->
                   stop d;
                   Base.dispose_owner o;
                   None
               | d ->
                   let d () =
+                    Host.set_prop island props_key Js.null;
                     d ();
                     Base.dispose_owner o
                   in
                   dispose := d;
+                  Host.set_prop island props_key (List.rev !setters);
                   Some d
               | exception e ->
                   catch e;
@@ -920,32 +937,90 @@ let schedule strategy island run =
       run ();
       ignore
 
-let stop () =
-  let pending = Host.table_values (cleanups ()) in
-  Host.table_clear (cleanups ());
-  Array.iter (fun f -> f ()) pending;
-  List.iter (fun island -> Host.set_bool island started_key false) !live_islands;
-  live_islands := [];
-  !Platform.cleared ()
-
 let cleanup_key = "__yuka_cleanup"
 
-let stop_within el =
-  let inside, outside = List.partition (fun island -> Web.DOM.Node.contains island el) !live_islands in
+let take_cleanup island =
+  match (Host.get_prop island cleanup_key : int option) with
+  | Some id -> (
+      let key = string_of_int id in
+      match Host.table_get (cleanups ()) key with
+      | Some f ->
+          Host.table_delete (cleanups ()) key;
+          Some (key, f)
+      | None -> None)
+  | None -> None
+
+let in_kept keep island = List.exists (fun k -> Web.DOM.Node.contains island k) keep
+
+let stop ?(keep = []) () =
+  let kept, stopped = List.partition (in_kept keep) !live_islands in
+  let held = List.map take_cleanup kept in
+  let pending = Host.table_values (cleanups ()) in
+  Host.table_clear (cleanups ());
+  List.iter (Option.iter (fun (key, f) -> Host.table_set (cleanups ()) key f)) held;
+  Array.iter (fun f -> f ()) pending;
+  List.iter (fun island -> Host.set_bool island started_key false) stopped;
+  live_islands := kept;
+  match keep with [] -> !Platform.cleared () | _ -> ()
+
+let stop_within ?(keep = []) el =
+  let inside, outside =
+    List.partition (fun island -> Web.DOM.Node.contains island el && not (in_kept keep island)) !live_islands
+  in
   live_islands := outside;
   List.iter
     (fun island ->
-      (match (Host.get_prop island cleanup_key : int option) with
-      | Some id -> (
-          let key = string_of_int id in
-          match Host.table_get (cleanups ()) key with
-          | Some f ->
-              Host.table_delete (cleanups ()) key;
-              f ()
-          | None -> ())
-      | None -> ());
+      Option.iter (fun (_, f) -> f ()) (take_cleanup island);
       Host.set_bool island started_key false)
     inside
+
+let persisted root =
+  List.filter
+    (fun island ->
+      Web.DOM.Node.contains island root
+      && Option.is_some (Web.DOM.Element.getAttribute "data-persist" island)
+      && Option.is_some (Host.get_prop island props_key : (string * (Json.t -> unit)) list option))
+    !live_islands
+
+let update island text =
+  let name = Option.value (Web.DOM.Element.getAttribute "data-name" island) ~default:"" in
+  match ((Host.get_prop island props_key : (string * (Json.t -> unit)) list option), Json.of_string text) with
+  | (None | Some []), _ -> ()
+  | Some setters, Ok (`Assoc fields) -> (
+      try
+        Scheduler.batch (fun () ->
+            List.iter (fun (key, f) -> f (Option.value (List.assoc_opt key fields) ~default:`Null)) setters)
+      with e -> Host.console_error ("yuka island " ^ name ^ ": " ^ Host.exn_to_string e))
+  | Some _, Ok _ -> Host.console_error ("yuka island " ^ name ^ ": props are not an object")
+  | Some _, Error m -> Host.console_error ("yuka island " ^ name ^ ": bad props JSON: " ^ m)
+
+let place root kept =
+  let attr name el = Web.DOM.Element.getAttribute name el in
+  let outer = List.filter (fun i -> not (List.exists (fun o -> o != i && Web.DOM.Node.contains i o) kept)) kept in
+  let fresh =
+    ref (Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Element.querySelectorAll "yuka-island[data-persist]" root)))
+  in
+  List.iter
+    (fun old ->
+      let same f =
+        Web.DOM.Node.contains f root
+        && attr "data-persist" f = attr "data-persist" old
+        && attr "data-name" f = attr "data-name" old
+      in
+      match List.find_opt same !fresh with
+      | None -> stop_within old
+      | Some f ->
+          fresh := List.filter (fun n -> n != f) !fresh;
+          Option.iter (fun parent -> Web.DOM.Node.insertBefore ~child:old ~before:f parent) (Web.DOM.Node.parentNode f);
+          Web.DOM.Element.remove f;
+          Option.iter
+            (fun id ->
+              Web.DOM.Element.setAttribute ~name:"data-id" ~value:id old;
+              match Web.DOM.Document.querySelector ("script[data-yuka-props=\"" ^ id ^ "\"]") Web.DOM.document with
+              | Some script -> update old (Web.DOM.Node.textContent script)
+              | None -> ())
+            (attr "data-id" f))
+    (List.rev outer)
 
 let load_lazy lazies name =
   match List.find_opt (fun l -> l.lazy_name = name) lazies with

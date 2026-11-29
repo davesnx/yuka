@@ -975,8 +975,9 @@ let rewrite_jsx self e =
             List.map
               (fun (l, v) ->
                 match l with
-                | Labelled "start" | Optional "start" -> (l, prop_scope (fun () -> self#expression v))
-                | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Client takes no props except start")
+                | Labelled ("start" | "persist") | Optional ("start" | "persist") ->
+                    (l, prop_scope (fun () -> self#expression v))
+                | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Client takes no props except start and persist")
               props
           in
           (match children with

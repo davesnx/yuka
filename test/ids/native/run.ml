@@ -20,7 +20,8 @@ let values html before =
   in
   go 0 []
 
-let island prefix id = List.map (fun n -> prefix ^ id ^ "-" ^ n) [ "1"; "2"; "3-1"; "3-2"; "4"; "5"; "6"; "7" ]
+let form scope = List.map (fun n -> scope ^ n) [ "1"; "2"; "3-1"; "3-2"; "4"; "5"; "6"; "7" ]
+let island prefix id = form (prefix ^ id ^ "-")
 
 let ids file expected =
   let html = read file in
@@ -34,4 +35,8 @@ let () =
     ([ "p-1"; "i1-1"; "i1-2"; "i1-3-1"; "i1-4"; "i1-5"; "i1-6"; "i1-7"; "i2-1"; "p-2"; "i2-2" ]
     @ [ "i3-1"; "i3-2"; "i3-3-1"; "i3-4"; "i3-5"; "i3-6"; "i3-7" ]);
   ids "answer.html" ("L1/x-p-1" :: island "L1/x-" "i1");
+  ids "persisted.html"
+    ([ "p-1"; "@k;1"; "@k/1" ] @ island "@k:" "1"
+    @ [ "@k/2"; "@k/3-1"; "@k/4"; "@k/5"; "@k:2-1"; "@k/6"; "@k:2-2"; "@in;1"; "@in/1"; "@k/7-1" ]
+    @ island "@k:" "4" @ island "@k:" "3" @ [ "p-2" ] @ form "@f;" @ form "@f-3;");
   if !failures > 0 then exit 1

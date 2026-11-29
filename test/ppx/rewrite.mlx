@@ -93,6 +93,10 @@ let start = <Yuka.Client start=`Visible><Slotted label="a" /></Yuka.Client>
 
 let start_optional = <Yuka.Client ?start><Slotted label="a" /></Yuka.Client>
 
+let[@client] make ~(items : int list Yuka.State.read) ~(title : string) () = <p />
+
+let persist = <Yuka.Client persist="list"><Slotted label="a" /></Yuka.Client>
+
 let select_value = <select value="a"><option value="a">"A"</option></select>
 
 let select_hole = <select value=(State.get v)><option value="a">"A"</option></select>
