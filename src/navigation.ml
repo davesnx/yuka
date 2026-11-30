@@ -59,8 +59,9 @@ let fill el header text =
   let keep = Client.persisted el in
   Client.stop_within ~keep el;
   Navigation_web.adopt_stylesheets ();
-  Web.DOM.Element.setInnerHTML el text;
-  Client.place el keep;
+  (match keep with
+  | [] -> Web.DOM.Element.setInnerHTML el text
+  | keep -> Client.graft el (Navigation_web.parse_fragment text) keep);
   Navigation_web.adopt_stylesheets ();
   Option.iter Navigation_web.set_title title
 
@@ -73,12 +74,11 @@ let swap target final header text =
       let body = Web.DOM.Document.body Web.DOM.document in
       let keep = match body with Some b -> Client.persisted b | None -> [] in
       Client.stop ~keep ();
-      Navigation_web.swap_page text;
-      Option.iter
-        (fun b ->
-          Client.place b keep;
-          match keep with [] -> () | _ -> !Platform.swapped (Some b))
-        body;
+      (match (body, keep) with
+      | Some b, _ :: _ ->
+          Client.graft b (Navigation_web.parse_page text) keep;
+          !Platform.swapped (Some b)
+      | _ -> Navigation_web.swap_page text);
       Navigation_web.adopt_stylesheets ()
 
 let html header =

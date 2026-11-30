@@ -215,6 +215,29 @@ does the server content in its children, as `@player/1`. So a kept island
 and the new page never share an id. Two islands with one key on a page
 would.
 
+The islands inside a kept island, as in its children, keep running and
+keep the DOM nodes of the first page. A kept island also keeps the
+contexts it read: a `Yuka.Codec.state` context shows the value of the
+new page.
+
+Give each kept island its own key. Yuka takes the kept islands in document
+order:
+
+- One inside another kept island goes with it and is not placed on its
+  own. When the place of the outer island has an island with its key, it
+  gets that island's `Yuka.State.read` props; otherwise it keeps its props.
+  An island with its key elsewhere in the new page starts beside it, so
+  keep the same nesting on both pages.
+- One whose outer island has no place in the new page takes its own place.
+- One whose place is inside the place of another kept island goes away
+  with that place, and stops.
+
+The island with the key must be in the shell of the new page. One that
+only comes in a streamed part, under a `Yuka.Await` that waits, is too
+late: the kept island stops and the new one starts. A `Yuka.Await` that
+waits inside the place of a kept island changes nothing: the island keeps
+its DOM, and Yuka drops the part.
+
 ## Children
 
 A component takes children with `~children` and places them as any other

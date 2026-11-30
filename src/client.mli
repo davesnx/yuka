@@ -36,7 +36,10 @@ val stop : ?keep:Host.node list -> unit -> unit
 val abort_calls : unit -> unit
 val stop_within : ?keep:Host.node list -> Host.node -> unit
 val persisted : Host.node -> Host.node list
-val place : Host.node -> Host.node list -> unit
+
+val graft : Host.node -> Host.node -> Host.node list -> unit
+(** [graft root fresh kept] takes [kept] in document order, as {!persisted} gives it. *)
+
 val has_handler : Host.node -> string -> (Host.event -> unit) -> bool
 val on_error : (string -> unit) ref
 
