@@ -107,9 +107,12 @@ let id_in scope name =
       | _ -> None)
     (String.split_on_char ' ' scope)
 
+let fed id name text = Option.iter (fun t -> put t id name text) !page
+
 let reader name (codec : 'a Codec.t) =
   Platform.swapped := swapped;
   Platform.cleared := clear;
+  Platform.fed := fed;
   let cache : 'a Host.table option ref = ref None in
   fun scope ->
     match id_in scope name with

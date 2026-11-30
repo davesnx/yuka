@@ -32,6 +32,8 @@ val event_type : event -> string
 val swap_page : string -> unit
 val set_html : string -> unit
 val set_head : node -> unit
+val parse_page : string -> node
+val parse_fragment : string -> node
 val absolute : string -> string
 val max_age : string -> int
 val key_before : string -> string -> bool
