@@ -333,7 +333,7 @@ With a base:
   and prefetch take only URLs under the base; another link, GET form,
   `Browser.navigate` or redirect is a full page load, and
   `Browser.prefetch` of it does nothing.
-- A prerender (`Yuka_dream.prerender`) requests each page under the base
+- A prerender (`Yuka_server.prerender`) requests each page under the base
   and writes files without it: serve the output directory at the base.
 
 On the server, `Yuka.Router.url` uses the base of the request that it
