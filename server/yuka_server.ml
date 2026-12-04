@@ -460,7 +460,7 @@ let upgrade r run =
     in
     let close code =
       end_soon ();
-      match Ache_lwt.Websocket.close ws code with
+      match Ache_lwt.Websocket.close ws ~code with
       | closing -> to_async closing
       | exception Invalid_argument m -> Yuka.Async.failed m
     in
