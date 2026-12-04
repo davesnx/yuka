@@ -15,6 +15,8 @@ let home () =
   Alcotest.(check bool) "title" true (contains html "<title>Yuka demos</title>");
   Alcotest.(check bool) "link in a new tab" true
     (contains html {|<a class="card" href="/mini-linear" target="_blank" rel="noopener">|});
+  Alcotest.(check bool) "GitHub link" true
+    (contains html {|<a class="github" href="https://github.com/davesnx/yuka" target="_blank" rel="noopener">|});
   Alcotest.(check bool) "Mini Linear name" true (contains html "<h2>Mini Linear</h2>");
   Alcotest.(check bool) "Async in a new tab" true
     (contains html {|<a class="card" href="/async-feed" target="_blank" rel="noopener">|});
