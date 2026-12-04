@@ -236,6 +236,36 @@ let async =
                 check "idle after" "idle" (text_of "i");
                 check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
                 Yuka.stop ())) );
+    ( "form: Action.pending has a submit until its answer",
+      fun finish ->
+        start (Server.to_string island);
+        let pending = Action.pending jot in
+        let shown () =
+          String.concat ","
+            (List.map
+               (fun (p : _ Action.pending) -> match p.phase with `Sending -> "sending" | `Reloading -> "reloading")
+               (State.peek pending))
+        in
+        set_input "body" "x";
+        ignore (submit ());
+        let sending = shown () in
+        respond 0 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
+        after_ms 10 (fun () ->
+            let after_errors = shown () in
+            ignore (submit ());
+            respond 1 400 {|{"error":"Refused"}|};
+            after_ms 10 (fun () ->
+                let after_400 = shown () in
+                ignore (submit ());
+                respond 2 200 {|{"ok":{"value":5}}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "sending" "sending" sending;
+                        check "field errors leave" "" after_errors;
+                        check "a 400 leaves" "" after_400;
+                        check "a success with no navigation leaves" "" (shown ());
+                        check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
+                        Yuka.stop ())))) );
     ( "form: a 400 from the server shows its message",
       fun finish ->
         start (Server.to_string island);
@@ -350,7 +380,7 @@ let async =
             check "error shown" "Whole form" (text_of "[role=alert] u");
             check "same markup after hydration" html after;
             Yuka.stop ()) );
-    ( "form: the answer of a form that is gone does not navigate",
+    ( "form: the answer of a form that is gone does not follow its redirect, and refreshes the page on success",
       fun finish ->
         start (Server.to_string (fun () -> island_of "Toggled" toggled_view));
         set_input "body" "x";
@@ -358,9 +388,17 @@ let async =
         State.update tick succ;
         respond 0 200 {|{"ok":{"value":1,"redirect":"/gone"}}|};
         after_ms 10 (fun () ->
-            finish (fun () ->
-                check "not followed" "" (String.concat "," !navigated);
-                Yuka.stop ())) );
+            let after_ok = String.concat "," !navigated in
+            navigated := [];
+            set_input "body" "x";
+            ignore (submit ());
+            State.update tick succ;
+            respond 1 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
+            after_ms 10 (fun () ->
+                finish (fun () ->
+                    check "a refresh, not the redirect" "refresh" after_ok;
+                    check "field errors of a form that is gone do nothing" "" (String.concat "," !navigated);
+                    Yuka.stop ()))) );
     ( "form: with no redirect and no on_ok, refresh the page URL",
       fun finish ->
         start (Server.to_string (fun () -> island_of "First" (plain_view "a")));

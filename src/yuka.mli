@@ -500,6 +500,35 @@ module Action : sig
       owner. After the abort, the [Async] stays [Pending] and a late answer is
       dropped; an abort after the answer does nothing. The server may already
       have run the action. On the server, the abort only drops the answer. *)
+
+  type 'i pending = 'i Action.pending = {
+    input : 'i;  (** The input of the call. *)
+    phase : [ `Sending | `Reloading ];
+        (** [`Sending] until the answer. [`Reloading] after a success, while
+            the navigation that the answer started runs. *)
+  }
+
+  val pending : ('i, _, _) t -> 'i pending list State.read
+  (** The calls of this {!mutation} or form action that the page has made
+      and whose change the page may not show yet, oldest first, for an
+      optimistic view of them. They are {!call}s, {!start}s and submits of a
+      {!Form.make} in the browser; a {!query} is never in it, and on the
+      server it is always empty.
+
+      A call is [`Sending] until its answer. A failed call (an error, field
+      errors, an abort before the answer) leaves the list then, and its form
+      shows the error. A call that succeeded is [`Reloading] while the
+      navigation that the answer started runs: the [redirect] of a form, its
+      {!Browser.refresh}, or a {!Browser.navigate} or [refresh] that the
+      [on_ok] of the form, or a callback of the call's [Async], made at
+      once, also when that callback raises. It leaves the list when that
+      navigation ends: for a client navigation, in the same task that puts
+      in the new page, or its first part for a streamed page, so the page
+      shows the change with no gap. A navigation that becomes a full page
+      load (no client navigation, a URL of another site, a failed fetch)
+      ends before the browser leaves the page, so the old page may show
+      without the change until then. A call that succeeded with no
+      navigation in flight after its callbacks leaves at once. *)
 end
 
 module Remote = Remote
