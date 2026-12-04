@@ -1151,7 +1151,10 @@ let absolute_limit () =
     else use (match set_cookies r with [] -> cookie | _ -> cookie_of r)
   in
   let at, r = use (cookie_of r) in
-  check_true (Printf.sprintf "a new session after the absolute limit, not before (%.1f s)" at) (at >= 2.9);
+  let limit = 3. -. Float.rem started 1. in
+  check_true
+    (Printf.sprintf "a new session after the absolute limit, not before (%.2f s, limit %.2f s)" at limit)
+    (at >= limit -. 0.1);
   check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 4.);
   Alcotest.(check string) "the new session is kept" r.body (fst (session_id handler (with_cookie (cookie_of r))))
 
