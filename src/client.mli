@@ -32,6 +32,7 @@ val render_root : container * (unit -> 'k Kind.element) -> unit
 val stop_roots : unit -> unit
 val start : ?lazy_entries:lazy_entry list -> entry list -> unit
 val stop : unit -> unit
+val abort_calls : unit -> unit
 val stop_within : Host.node -> unit
 val has_handler : Host.node -> string -> (Host.event -> unit) -> bool
 val on_error : (string -> unit) ref
