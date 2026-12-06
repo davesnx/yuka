@@ -217,9 +217,106 @@ let with_stderr f =
     f;
   In_channel.with_open_bin file In_channel.input_all
 
+let site_static =
+  let dir = Filename.temp_dir "yuka_static" "" in
+  Out_channel.with_open_bin (Filename.concat dir "s.css") (fun oc -> output_string oc "body{}");
+  dir
+
+let site_config ?base () =
+  Yuka.Server.config ?base ~public:[ ("/static", site_static) ] ~css:[ ("w-0a1b.css", ".w_0a1b{}") ] ()
+
+let rec files_of dir prefix =
+  Sys.readdir dir |> Array.to_list |> List.sort compare
+  |> List.concat_map (fun name ->
+         let path = Filename.concat dir name and rel = prefix ^ name in
+         if Sys.is_directory path then files_of path (rel ^ "/")
+         else [ (rel, In_channel.with_open_bin path In_channel.input_all) ])
+
+let prerender ?(config = site_config ()) out =
+  with_stderr (fun () ->
+      match Lwt_main.run (Yuka_server.prerender ~out config Yuka_routes.app) with
+      | Ok () -> ()
+      | Error m -> Alcotest.fail m)
+
+let site_files =
+  [
+    "404.html";
+    "_yuka/css/w-0a1b.css";
+    "docs/index.html";
+    "feed.xml";
+    "guide/index.html";
+    "index.html";
+    "post/hello/index.html";
+    "post/world/index.html";
+    "static/s.css";
+    "target.txt";
+  ]
+
+let pages () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let warnings = prerender out in
+  let written = files_of out "" in
+  Alcotest.(check (list string)) "files" site_files (List.map fst written);
+  let file name = List.assoc name written in
+  check_true "home" (contains (file "index.html") "<title>Home</title>");
+  check_true "crawled from a crawled page" (contains (file "post/world/index.html") "post world");
+  check_true "rule header page" (contains (file "post/hello/index.html") "class=\"root\"");
+  Alcotest.(check string) "endpoint" "<rss/>" (file "feed.xml");
+  Alcotest.(check string) "the request of a prerender" "/target.txt no ache request" (file "target.txt");
+  check_true "404 page" (contains (file "404.html") "missing /404.html");
+  Alcotest.(check string) "static copied" "body{}" (file "static/s.css");
+  Alcotest.(check string) "css sheet written" ".w_0a1b{}" (file "_yuka/css/w-0a1b.css");
+  check_true "warning for the 404 link" (contains warnings "yuka-server prerender: /post/missing answered 404");
+  check_true "no warning for links that are not prerendered" (not (contains warnings "/secret"));
+  check_true "files are not crawled" (not (contains warnings "/_yuka"));
+  check_true "a path that cannot be a file name"
+    (contains warnings "yuka-server prerender: /a%2Fb answered 200 but cannot be a file name, not written")
+
+let based () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let warnings = prerender ~config:(site_config ~base:"/demo/x" ()) out in
+  let written = files_of out "" in
+  Alcotest.(check (list string)) "files have no base" site_files (List.map fst written);
+  let file name = List.assoc name written in
+  check_true "links have the base" (contains (file "index.html") {|<a href="/demo/x/post/hello">|});
+  check_true "crawled from a crawled page" (contains (file "post/world/index.html") "post world");
+  Alcotest.(check string) "the target without the base" "/target.txt no ache request" (file "target.txt");
+  check_true "404 page" (contains (file "404.html") "missing /404.html");
+  check_true "warning names the path of the app" (contains warnings "/post/missing answered 404")
+
+let twice () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  ignore (prerender out);
+  let first = files_of out "" in
+  ignore (prerender out);
+  Alcotest.(check (list (pair string string))) "same files" first (files_of out "")
+
+let prerender_dev_off () =
+  Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
+  let out = Filename.temp_dir "yuka_out" "" in
+  ignore (prerender ~config:(Yuka.Server.config ~dev:true ()) out);
+  let read name = In_channel.with_open_bin (Filename.concat out name) In_channel.input_all in
+  check_true "a page" (contains (read "index.html") "<title>Home</title>");
+  check_true "no dev script in a page" (not (contains (read "index.html") "EventSource"));
+  check_true "no dev script in 404.html" (not (contains (read "404.html") "EventSource"))
+
+let out_inside_a_served_dir () =
+  let dir = Filename.temp_dir "yuka_static" "" in
+  Out_channel.with_open_bin (Filename.concat dir "s.css") (fun oc -> output_string oc "x");
+  let config = Yuka.Server.config ~public:[ ("/static", dir) ] () in
+  List.iter
+    (fun out ->
+      match Lwt_main.run (Yuka_server.prerender ~out config Yuka_routes.app) with
+      | Ok () -> Alcotest.failf "%s accepted" out
+      | Error m -> check_true "names the directory" (contains m dir))
+    [ Filename.concat dir "site"; dir; Filename.concat dir "a/../site" ];
+  Alcotest.(check (list string)) "nothing written" [ "s.css" ] (List.map fst (files_of dir ""))
+
 let serve () =
   let out = Filename.temp_dir "yuka_out" "" in
-  Sys.mkdir (Filename.concat out "docs") 0o755;
+  ignore (prerender out);
+  let r = call (make (Yuka.Server.config ~prerendered:out ())) "/post/hello" in
+  Alcotest.(check string) "a prerendered page" (In_channel.with_open_bin (Filename.concat out "post/hello/index.html") In_channel.input_all) r.body;
   Out_channel.with_open_bin (Filename.concat out "docs/index.html") (fun oc -> output_string oc "from disk");
   let handler = make (Yuka.Server.config ~prerendered:out ()) in
   let r = call handler "/docs" in
@@ -1054,7 +1151,10 @@ let absolute_limit () =
     else use (match set_cookies r with [] -> cookie | _ -> cookie_of r)
   in
   let at, r = use (cookie_of r) in
-  check_true (Printf.sprintf "a new session after the absolute limit, not before (%.1f s)" at) (at >= 2.9);
+  let limit = 3. -. Float.rem started 1. in
+  check_true
+    (Printf.sprintf "a new session after the absolute limit, not before (%.2f s, limit %.2f s)" at limit)
+    (at >= limit -. 0.1);
   check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 4.);
   Alcotest.(check string) "the new session is kept" r.body (fst (session_id handler (with_cookie (cookie_of r))))
 
@@ -1670,9 +1770,17 @@ let () =
   let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "yuka-server"
     [
+      ( "prerender",
+        [
+          case "seeds, crawled links, 404.html, assets" pages;
+          case "twice gives the same files" twice;
+          case "under a base: requests and links have it, file names do not" based;
+          case "the handler serves prerendered files" serve;
+          case "a prerender with ~dev:true writes no dev script" prerender_dev_off;
+          case "out inside a served directory is refused" out_inside_a_served_dir;
+        ] );
       ( "cycle",
         [
-          case "prerendered files, a query, the 404 page" serve;
           case "HEAD" head;
           case "HEAD then GET, two GETs on one connection" one_connection;
           case "a PATCH endpoint" patch;

@@ -4,10 +4,21 @@ open Ssr_view
 let () =
   let port, issues = args () in
   let styles = [ "/static/style.css" ] in
-  let stream = Yuka_dream.handler (Yuka.Server.config ~styles ()) (stream_app issues) in
-  Dream.run ~interface:"127.0.0.1" ~port
-  @@ Dream.router
-       [
-         Dream.get "/" (fun _ -> Dream.html (document ~title:"Issues" ~styles (view issues)));
-         Dream.get "/stream" stream;
-       ]
+  let stream = Yuka_server.handler ~log_requests:false (Yuka.Server.config ~styles ()) (stream_app issues) in
+  let handler connection reqd =
+    match (Ache.Request_descriptor.request reqd).target with
+    | "/" ->
+        let page = document ~title:"Issues" ~styles (view issues) in
+        Ache.Request_descriptor.respond_with_string reqd
+          (Ache.Response.create
+             ~headers:
+               (Ache.Headers.of_list
+                  [
+                    ("content-type", "text/html; charset=utf-8");
+                    ("content-length", string_of_int (String.length page));
+                  ])
+             `OK)
+          page
+    | _ -> stream connection reqd
+  in
+  Lwt_main.run (Yuka_server.serve ~port handler)
