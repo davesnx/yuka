@@ -778,9 +778,22 @@ let on_error : (string -> unit) ref = ref ignore
 
 let live_islands : Host.node list ref = ref []
 
+(* The action calls in flight, with their abort. {!stop} does not abort
+   them, so a swap of the whole page leaves them: an abort cannot undo the
+   work of the server. {!abort_calls} does, at [Yuka.stop]. *)
+let calls : (unit -> unit) Host.table = Host.table ()
+let next_call = ref 0
+
+let abort_calls () =
+  let pending = Host.table_values calls in
+  Host.table_clear calls;
+  Array.iter (fun f -> f ()) pending
+
 let transport name input k =
-  let id = register ignore in
-  let finish () = drop_cleanup id in
+  incr next_call;
+  let id = string_of_int !next_call in
+  let finish () = Host.table_delete calls id in
+  Host.table_set calls id ignore;
   let abort =
     Host.fetch_post
     (Host.base () ^ "/_yuka/action/" ^ Host.encode_uri name)
@@ -799,7 +812,7 @@ let transport name input k =
       finish ();
       k (Error (Status.Network (if cancelled then "cancelled" else message))))
   in
-  if Host.table_has (cleanups ()) (string_of_int id) then set_cleanup id abort;
+  if Host.table_has calls id then Host.table_set calls id abort;
   abort
 
 let own_call result abort =
