@@ -16,8 +16,8 @@ hydration data.
 | candidate | how it renders | server |
 | --- | --- | --- |
 | `dream-concat` | `Buffer` and hand escaping (the floor) | Dream |
-| `yuka-page` | `Yuka.Server.to_string` of mlx components in a fixed document head | Dream |
-| `yuka-stream` | the request cycle, as the demo answers (`Yuka_dream.handler`, streamed; no fill script, the page has no `Await`) | Dream `stream` |
+| `yuka-page` | `Yuka.Server.to_string` of mlx components in a fixed document head | yuka-server (an ache route in front of `Yuka_server.handler`) |
+| `yuka-stream` | the request cycle (`Yuka_server.handler`, streamed; no fill script, the page has no `Await`) | yuka-server |
 | `server-reason-react` | `ReactDOM.renderToString` | Dream |
 | `react-node` | React 19 `renderToString`, `NODE_ENV=production` | `node:http` |
 | `solid-node` | Solid 1.9 `renderToString`, babel-preset-solid `generate: "ssr"` | `node:http` |
@@ -42,9 +42,11 @@ before/after). Make variables: `SSR_ROWS`, `SSR_CONNECTIONS`. The JSON goes to
 at its end, and the CPU model and count.
 
 `ocaml/golden.expected` is the full HTML of the page (document and request
-cycle); `dune build @runtest` compares it, so a speed change cannot change
-the bytes. `ocaml/render.exe [N]` times N renders in process, with no HTTP,
-and prints microseconds and words allocated per page.
+cycle, read from `Yuka_server.handler` on a socket pair); `dune build
+@runtest` compares it, so a speed change cannot change the bytes.
+`ocaml/render.exe [N]` times N renders in process and prints microseconds
+and words allocated per page: the document with no HTTP, the request cycle
+through `Yuka_server.connection` on a socket pair.
 
 The bench does not set the OCaml minor heap. A server that renders large
 pages (more than about 100 KB of HTML) is faster with a larger one: a page

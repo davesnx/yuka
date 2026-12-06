@@ -460,7 +460,7 @@ let upgrade r run =
     in
     let close code =
       end_soon ();
-      match Ache_lwt.Websocket.close ws code with
+      match Ache_lwt.Websocket.close ws ~code with
       | closing -> to_async closing
       | exception Invalid_argument m -> Yuka.Async.failed m
     in
@@ -948,3 +948,141 @@ let run ?interface ?port ?listening ?(workers = 1) ?sessions ?node ?log_requests
     in
     supervise ~workers ~address ~listening:(Option.value listening ~default:ignore) work
   end
+
+module Rendered = Yuka.Server.Adapter.Make (struct
+  type request = string
+  type reply = Yuka.Server.response
+
+  let meth _ = `GET
+  let target t = t
+  let header _ _ = None
+  let body _ ~limit:_ = Yuka.Async.return (Some "")
+  let session _ = None
+  let csrf_token _ = None
+  let verify_csrf _ _ = Yuka.Async.return false
+  let respond response = Yuka.Async.return response
+
+  let file _ ~root ~path ~headers =
+    let file = Filename.concat root path in
+    match In_channel.with_open_bin file In_channel.input_all with
+    | text ->
+        let headers = if has "content-type" headers then headers else ("content-type", content_type file) :: headers in
+        Yuka.Server.response ~headers (Yuka.Server.String text)
+    | exception Sys_error _ -> Yuka.Server.response ~status:404 ~headers:plain_headers (Yuka.Server.String "Not Found")
+
+  let exists ~root:_ ~path:_ = false
+  let upgrade _ _ = Yuka.Server.response ~status:404 ~headers:plain_headers (Yuka.Server.String "Not Found")
+  let sleep = Backend.sleep
+end)
+
+let rec make_dirs dir =
+  if not (Sys.file_exists dir) then begin
+    make_dirs (Filename.dirname dir);
+    Sys.mkdir dir 0o755
+  end
+
+let write_file path text =
+  make_dirs (Filename.dirname path);
+  Out_channel.with_open_bin path (fun oc -> Out_channel.output_string oc text)
+
+let rec copy source target =
+  if Sys.is_directory source then
+    Array.iter (fun name -> copy (Filename.concat source name) (Filename.concat target name)) (Sys.readdir source)
+  else write_file target (In_channel.with_open_bin source In_channel.input_all)
+
+let is_html (response : Yuka.Server.response) =
+  List.exists
+    (fun (name, value) -> String.lowercase_ascii name = "content-type" && String.starts_with ~prefix:"text/html" value)
+    response.headers
+
+let drain (response : Yuka.Server.response) =
+  match response.body with
+  | Yuka.Server.String text -> Yuka.Async.return text
+  | Yuka.Server.Fixed { length; write } -> Yuka.Async.return (Yuka.Server.fixed_to_string ~length write)
+  | Yuka.Server.Stream f ->
+      let b = Buffer.create 4096 in
+      Yuka.Async.map
+        (fun () -> Buffer.contents b)
+        (f (fun text ->
+             Buffer.add_string b text;
+             Yuka.Async.return ()))
+
+let absolute path =
+  let path = if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path in
+  List.fold_left
+    (fun acc part ->
+      match (part, acc) with
+      | ("" | "."), _ -> acc
+      | "..", _ :: rest -> rest
+      | "..", [] -> []
+      | part, _ -> part :: acc)
+    [] (String.split_on_char '/' path)
+  |> List.rev
+
+let rec inside ~dir path =
+  match (dir, path) with
+  | [], _ -> true
+  | d :: dir, p :: path -> String.equal d p && inside ~dir path
+  | _ :: _, [] -> false
+
+let check_out out config =
+  let target = absolute out in
+  match
+    List.find_opt (fun (_, dir) -> inside ~dir:(absolute dir) target) (Yuka.Server.Prerender.served_dirs config)
+  with
+  | Some (_, dir) -> Error (Printf.sprintf "Yuka_server.prerender: out %S is inside the served directory %S" out dir)
+  | None -> Ok ()
+
+let write_pages ~out config app =
+  let ( let* ) = Lwt.bind in
+  let seen = Hashtbl.create 64 and queue = Queue.create () in
+  let add path =
+    if not (Hashtbl.mem seen path) then begin
+      Hashtbl.add seen path ();
+      Queue.add path queue
+    end
+  in
+  let warn path fmt = Printf.eprintf ("yuka-server prerender: %s " ^^ fmt ^^ "\n%!") path in
+  let rec visit () =
+    match Queue.take_opt queue with
+    | None -> Lwt.return_unit
+    | Some path -> (
+        let* response = to_lwt (Rendered.handler config app (Yuka.Server.Prerender.target config path)) in
+        let* body = to_lwt (drain response) in
+        let status = response.status in
+        let ok = status >= 200 && status < 300 in
+        match Yuka.Server.Prerender.file path with
+        | Some file when ok ->
+            write_file (Filename.concat out file) body;
+            if is_html response then
+              List.iter
+                (fun link ->
+                  match Yuka.Server.Prerender.path config link with
+                  | Some link when (not (Hashtbl.mem seen link)) && Yuka.Server.Prerender.prerenderable config app link ->
+                      add link
+                  | _ -> ())
+                (Yuka.Server.Prerender.links body);
+            visit ()
+        | None when ok ->
+            warn path "answered %d but cannot be a file name, not written" status;
+            visit ()
+        | _ ->
+            warn path "answered %d, not written" status;
+            visit ())
+  in
+  List.iter add (Yuka.Server.Prerender.seeds app);
+  let* () = visit () in
+  let* page = to_lwt (Yuka.Server.Prerender.missing_page config app ~sleep:Backend.sleep) in
+  let* text = to_lwt (drain page) in
+  write_file (Filename.concat out "404.html") text;
+  List.iter (fun (path, css) -> write_file (Filename.concat out path) css) (Yuka.Server.Prerender.css_files config);
+  List.iter
+    (fun (prefix, dir) -> copy dir (Filename.concat out (String.sub prefix 1 (String.length prefix - 1))))
+    (Yuka.Server.Prerender.served_dirs config);
+  Lwt.return_unit
+
+let prerender ~out config app =
+  let config = Yuka.Server.Prerender.config config in
+  match check_out out config with
+  | Error _ as e -> Lwt.return e
+  | Ok () -> Lwt.map Result.ok (write_pages ~out config app)

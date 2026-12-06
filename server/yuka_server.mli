@@ -115,7 +115,8 @@ val handler :
     answer that ache cannot send (a status out of 200-599, a header name
     that is not a token) becomes a plain 500 and a log message.
 
-    Files: [content-type] from the file name ([text/html] gets
+    Files (a [public] file, and a page of the [prerendered] directory that
+    {!prerender} wrote): [content-type] from the file name ([text/html] gets
     [charset=utf-8]) unless the cycle gave one, [content-length] from the
     file, sent in parts of 64 KiB. The file is closed when the answer ends,
     also when the client leaves.
@@ -257,10 +258,41 @@ val run :
     [Lwt_unix.fork] fails after a [Domain.spawn]. Raises [Invalid_argument] as {!serve}
     does, and when [workers] is less than 1. *)
 
+val prerender :
+  out:string -> Yuka.Server.config -> Yuka.Server.app -> (unit, string) result Lwt.t
+(** Writes the pages of the app to the directory [out], with no socket:
+
+    - It starts from [Yuka.Server.Prerender.seeds] and renders each path
+      with a [GET] through the request cycle. A 2xx answer is written to
+      [Yuka.Server.Prerender.file]; any other status prints a warning on
+      stderr and is skipped.
+    - In each HTML answer it follows [Yuka.Server.Prerender.links]: a path
+      is added when [Yuka.Server.Prerender.prerenderable] says so. Each path
+      is rendered once.
+    - It writes [404.html] ([Yuka.Server.Prerender.missing_page]) and the
+      sheets of [Yuka.Server.Prerender.css_files], and copies
+      [Yuka.Server.Prerender.served_dirs] under their prefixes.
+    - With a [base] in the config, it requests each path under the base
+      ([Yuka.Server.Prerender.target]) and follows only links under it
+      ([Yuka.Server.Prerender.path]); file names do not have the base, so
+      [out] is the site to serve at the base.
+
+    A request of a prerender has no headers, no session and no CSRF token.
+    It renders with [Yuka.Server.Prerender.config]: dev mode is off, and a
+    page that renders a [Yuka.Live.make] is a 500 with a log message, so it
+    is not written. A file in the [prerendered] directory of the config is
+    not read. Files already in [out] are replaced; running it twice gives
+    the same files. Gives [Error] with a message that names the directory,
+    and writes nothing, when [out] is inside a directory of
+    [Yuka.Server.Prerender.served_dirs].
+
+    {!handler} with [prerendered] set to [out] serves the pages it wrote. *)
+
 val request : Yuka.Server.request -> Ache.Request_descriptor.t option
 (** The ache request of a request that {!handler} made, for a loader,
-    guard, handler or action that needs it. [None] for a request from
-    another adapter or from [Yuka.Server.Testing.request]. *)
+    guard, handler or action that needs it. [None] for a request of
+    {!prerender}, from another adapter or from
+    [Yuka.Server.Testing.request]. *)
 
 val to_async : 'a Lwt.t -> 'a Yuka.Async.t
 (** A failed promise gives a failed [Async] with the exception text. *)
