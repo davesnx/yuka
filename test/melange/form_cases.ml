@@ -380,25 +380,21 @@ let async =
             check "error shown" "Whole form" (text_of "[role=alert] u");
             check "same markup after hydration" html after;
             Yuka.stop ()) );
-    ( "form: the answer of a form that is gone does not follow its redirect, and refreshes the page on success",
+    ( "form: the answer of a form that is gone does not navigate",
       fun finish ->
         start (Server.to_string (fun () -> island_of "Toggled" toggled_view));
         set_input "body" "x";
         ignore (submit ());
         State.update tick succ;
+        let pending = Action.pending jot in
+        let before = List.length (State.peek pending) in
         respond 0 200 {|{"ok":{"value":1,"redirect":"/gone"}}|};
         after_ms 10 (fun () ->
-            let after_ok = String.concat "," !navigated in
-            navigated := [];
-            set_input "body" "x";
-            ignore (submit ());
-            State.update tick succ;
-            respond 1 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
-            after_ms 10 (fun () ->
-                finish (fun () ->
-                    check "a refresh, not the redirect" "refresh" after_ok;
-                    check "field errors of a form that is gone do nothing" "" (String.concat "," !navigated);
-                    Yuka.stop ()))) );
+            finish (fun () ->
+                check "not followed, no refresh" "" (String.concat "," !navigated);
+                check "Action.pending has it until its answer" "1,0"
+                  (string_of_int before ^ "," ^ string_of_int (List.length (State.peek pending)));
+                Yuka.stop ())) );
     ( "form: with no redirect and no on_ok, refresh the page URL",
       fun finish ->
         start (Server.to_string (fun () -> island_of "First" (plain_view "a")));

@@ -505,7 +505,7 @@ module Action : sig
     input : 'i;  (** The input of the call. *)
     phase : [ `Sending | `Reloading ];
         (** [`Sending] until the answer. [`Reloading] after a success, while
-            the navigation that the answer started runs. *)
+            a navigation is in flight. *)
   }
 
   val pending : ('i, _, _) t -> 'i pending list State.read
@@ -517,18 +517,27 @@ module Action : sig
 
       A call is [`Sending] until its answer. A failed call (an error, field
       errors, an abort before the answer) leaves the list then, and its form
-      shows the error. A call that succeeded is [`Reloading] while the
-      navigation that the answer started runs: the [redirect] of a form, its
-      {!Browser.refresh}, or a {!Browser.navigate} or [refresh] that the
-      [on_ok] of the form, or a callback of the call's [Async], made at
-      once, also when that callback raises. It leaves the list when that
-      navigation ends: for a client navigation, in the same task that puts
-      in the new page, or its first part for a streamed page, so the page
-      shows the change with no gap. A navigation that becomes a full page
+      shows the error. A call that succeeded is [`Reloading] while a
+      navigation is in flight after its callbacks ran, also when one raises.
+      That is the navigation that the answer started: the [redirect] of a
+      form, its {!Browser.refresh}, or a {!Browser.navigate} or [refresh]
+      that the [on_ok] of the form, or a callback of the call's [Async], made
+      at once. When the answer started none, it is any other navigation in
+      flight. The call leaves the list when no navigation is in flight: for a
+      client navigation, in the same task that puts in the new page, or its
+      first part for a streamed page, so the page shows the change with no
+      gap. When another navigation replaces it, the call stays until that one
+      ends. A navigation that becomes a full page
       load (no client navigation, a URL of another site, a failed fetch)
       ends before the browser leaves the page, so the old page may show
       without the change until then. A call that succeeded with no
-      navigation in flight after its callbacks leaves at once. *)
+      navigation in flight after its callbacks leaves at once.
+
+      A form that is gone when its answer comes starts no navigation. So when
+      the page of a first submit replaces the form while a second submit is
+      [`Sending], the second one stays in the list on the new page, then
+      leaves at its answer, and the page does not show its change until the
+      next navigation or {!Browser.refresh}; if it failed, no error shows. *)
 end
 
 module Remote = Remote

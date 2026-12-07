@@ -2497,6 +2497,67 @@ let action_pending finish =
                       finish ())))
             20))
 
+let action_pending_navigations finish =
+  setup (page {|<a id="l" href="/two">two</a>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let shown () = pending_calls pending in
+  let ok i = resolve_with i {|{"ok":"y"}|} "" 200 "application/json" in
+  ignore (click "#l" "");
+  ignore (Action.call act "a");
+  ok 1;
+  tick (fun () ->
+      check "a navigation that the call did not start holds it" "a:reloading" (shown ());
+      reject_call 0;
+      tick (fun () ->
+          check "it leaves when that navigation fails" "" (shown ());
+          let (), dispose = with_owner (fun () -> Browser.block (fun ~target:_ -> true)) in
+          Async.on_result (Action.call act "b") (fun _ -> Browser.navigate "/three");
+          ok 2;
+          tick (fun () ->
+              dispose ();
+              check "a blocked navigation does not hold it" "3," (ints (calls ()) ^ "," ^ shown ());
+              Async.on_result (Action.call act "c") (fun _ -> Browser.refresh ());
+              ok 3;
+              tick (fun () ->
+                  check "the refresh holds it" "5,c:reloading" (ints (calls ()) ^ "," ^ shown ());
+                  ignore (click "#l" "");
+                  check "the click replaces the refresh" "true" (bools (call_aborted 4));
+                  check "the click holds it" "c:reloading" (shown ());
+                  resolve_call 5 (doc "Two" (page "<p>two</p>")) "";
+                  tick (fun () ->
+                      check "it leaves with the page of the click" "" (shown ());
+                      ignore (Action.call act "d");
+                      Yuka.stop ();
+                      tick (fun () ->
+                          check "Yuka.stop ends a call in flight" "" (shown ());
+                          finish ()))))))
+
+let pending_entry =
+  runtime_entry ~name:"Pending" (fun json ->
+      Result.map
+        (fun (_ : int) () ->
+          let pending = Action.pending act in
+          element "p" [ Yuka.attr "id" "pending" ] [ hole (fun () -> text (String.concat "," (List.map (fun (p : _ Action.pending) -> p.input) (State.get pending)))) ])
+        (Codec.decode Codec.int json))
+
+let action_pending_next_page finish =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body {|<a id="l" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents"><p>one</p></yuka-outlet>|};
+  render ~islands:(runtime_registry [ pending_entry ]) ();
+  ignore (Action.call act "a");
+  ignore (click "#l" "");
+  resolve_headers 1
+    {|<yuka-island data-name="Pending" data-id="i1" style="display:contents"><p id="pending"><!--[--><!--]--></p></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
+    200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "an island of the next page draws a call still in flight" "a" (attr_text "#pending");
+      resolve_with 0 {|{"ok":"y"}|} "" 200 "application/json";
+      tick (fun () ->
+          check "it leaves at its answer" "" (attr_text "#pending");
+          finish ()))
+
 let waits_for_prefetch finish =
   setup links;
   plain_start ();
@@ -4417,6 +4478,8 @@ let all =
     ("a cached answer of another build is a full load", cached_stale_build);
     ("a successful action clears the cache", action_clears);
     ("Action.pending keeps a call until the page it reloads is shown", action_pending);
+    ("Action.pending: another navigation, a blocked one, a replaced one and Yuka.stop", action_pending_navigations);
+    ("Action.pending: an island of the next page draws a call still in flight", action_pending_next_page);
     ("a navigation waits for the prefetch in flight", waits_for_prefetch);
     ("view transitions when enabled", transitions_on);
     ("no view transition by default or without the API", transitions_off);

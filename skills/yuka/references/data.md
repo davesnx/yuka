@@ -341,12 +341,19 @@ Yuka.hole (fun () ->
 
 A call is `` `Sending `` until its answer. A failed call leaves the list
 then, and the form shows its error. A call that succeeded is
-`` `Reloading `` while the navigation that it started (the `redirect`,
-`Browser.refresh`, or a navigation in `on_ok`) runs, and leaves the list
-in the task that puts in the new page, so the page shows the change with
-no gap. Compared with `Yuka.Remote.optimistic`, it needs no Remote: the
-server page is the data, and the list holds the change until that page
-comes.
+`` `Reloading `` while a navigation is in flight: the one that it started
+(the `redirect`, `Browser.refresh`, or a navigation in `on_ok`), or any
+other one when it started none. It leaves the list in the task that puts
+in the new page, so the page shows the change with no gap. With no
+navigation in flight, it leaves at its answer. Compared with
+`Yuka.Remote.optimistic`, it needs no Remote: the server page is the
+data, and the list holds the change until that page comes.
+
+A form that is gone when its answer comes starts no navigation. When the
+page of a first submit replaces the form while a second submit waits for
+its answer, the second one stays in the list on the new page, then leaves
+at its answer, and the page does not show its change until the next
+navigation or `Browser.refresh`. If it failed, no error shows.
 
 ## Remote data
 
