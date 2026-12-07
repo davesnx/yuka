@@ -398,7 +398,7 @@ let make (topic : ('k, 's) Topic.t) (args : unit -> 'k) : 's t =
                        State.set base (decode topic None j)
                    | Answers.Found (Ok _) -> State.set base (Status.Failed { error = Status.Protocol "live answer"; last = None })
                    | Answers.Found (Error error) -> State.set base (Status.Failed { error; last = None })
-                   | Answers.Pending | Answers.Absent -> ()
+                   | Answers.Pending _ | Answers.Absent -> ()
                  else State.set base (Status.Loading (data ())));
                 if !first then begin
                   first := false;

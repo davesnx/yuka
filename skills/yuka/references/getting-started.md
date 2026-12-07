@@ -17,7 +17,7 @@ opam: pin `ache` and `ache-lwt` first, to the `main` branch that
 when you need them:
 
 - `yuka-dream` runs an app on [Dream](https://github.com/camlworks/dream)
-  (`Yuka_dream.handler`), and has the prerender
+  (`Yuka_dream.handler`), with the same prerender
   (`Yuka_dream.prerender`). See "Run on Dream" below.
 - `yuka-tapak` runs an app on [tapak](https://github.com/syaiful6/tapak),
   in direct style on Eio (`Yuka_tapak.handler`). tapak and cows are not
@@ -289,12 +289,11 @@ A prerender writes each page whose rules say `~prerender:true` (see
 [Router](router.md)) to a directory. It starts from the nodes with no
 param, follows the links of each page to other such pages, writes
 `404.html`, and copies the client JavaScript and the `public`
-directories. A page that uses `Yuka.Live.make` is not written. The
-prerender is in `yuka-dream` only. Run it as a build step, with the config
-and app of the server:
+directories. A page that uses `Yuka.Live.make` is not written. Run it as
+a build step, with the config and app of the server:
 
 ```ocaml
-match Lwt_main.run (Yuka_dream.prerender ~out:"_build/site" config Yuka_routes.app) with
+match Lwt_main.run (Yuka_server.prerender ~out:"_build/site" config Yuka_routes.app) with
 | Ok () -> ()
 | Error message ->
     prerr_endline message;
