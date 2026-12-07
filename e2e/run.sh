@@ -43,4 +43,5 @@ status=$?
 node "$root/e2e/base.ts" "http://127.0.0.1:$based" "$proxy" "$prefix" || status=1
 node "$root/e2e/async-feed.ts" "http://127.0.0.1:$based/async-feed" || status=1
 node "$root/e2e/posters.ts" "http://127.0.0.1:$based/posters" || status=1
+node "$root/e2e/crate.ts" "http://127.0.0.1:$based/crate" || status=1
 exit $status

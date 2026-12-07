@@ -42,11 +42,14 @@ other demos, in one process. To run this demo alone, at the root:
   whole page would only flash it.
 - `shared/keys.mlx` goes to the previous and next record with the arrow
   keys through `Yuka.Browser.navigate ~replace:true`, which runs in a view
-  transition too. Previous and Next replace the history entry as well, so
-  the entry before an album page is the shelf it was opened from:
-  `shared/back.mlx`, the "All records" link, then does
-  `Yuka.Browser.back ()`, which shows the shelf with its genre and scroll.
-  After a direct load of an album page it is a link to the shelf.
+  transition too. Previous, Next and the tracks replace the history entry
+  as well, so the entry before an album page stays the shelf it was opened
+  from. `shared/back.mlx`, the "All records" link, reads the path of that
+  entry from the Navigation API (`shared/previous_entry.melange.ml`). When
+  it is the shelf, the link does `Yuka.Browser.back ()`, which shows the
+  shelf with its genre and scroll. Otherwise, as after a direct load of an
+  album page or in a browser without the Navigation API, it is a link to
+  the shelf.
 - The root has no view transition name and `::view-transition` has
   `pointer-events: none`, so the header, the intro, the genre tabs and the
   footer, which have no name, keep working while a view transition runs. `shared/progress.mlx` shows a bar while a page loads; it is also
@@ -60,4 +63,5 @@ other demos, in one process. To run this demo alone, at the root:
 `test/run.ml` checks the shelf and its genre filter, that no page has a
 cover name twice (the browser would skip the view transition), the
 tracks with no view transition, and the 404 of a record that is not in
-the crate.
+the crate. `e2e/crate.ts`, which `make e2e` runs, checks in a browser
+where "All records" goes.
