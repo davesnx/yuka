@@ -376,8 +376,9 @@ let row (issue : Model.Issue.t) =
 
 The page of a first submit can also replace the form while a second submit
 waits for its answer. The second one stays in the list on the new page and
-leaves at its answer. Its change shows at the next navigation or
-`Browser.refresh`. If it failed, no error shows.
+leaves at its answer, or, when it succeeded and a navigation is in flight
+then, when that navigation ends. Its change shows at the next navigation
+or `Browser.refresh`. If it failed, no error shows.
 
 #### When the change does not show at once
 

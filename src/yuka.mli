@@ -523,9 +523,10 @@ module Action : sig
       empty, as in the HTML of the server, and it has the calls in flight
       right after, in the same task.
 
-      A call is [`Sending] until its answer. A failed call (an error, field
-      errors, an abort before the answer) leaves the list, then its callbacks
-      run and its form shows the error. A call that succeeded becomes
+      A call is [`Sending] until its answer. A failed call (an error or field
+      errors) leaves the list, then its callbacks run and its form shows the
+      error. The abort function of {!start}, before the answer, takes the
+      call out of the list, and its callbacks do not run. A call that succeeded becomes
       [`Reloading], then its callbacks run: the callbacks of its [Async], or
       for a form its [on_ok], [redirect] or {!Browser.refresh}. After them,
       also when one raises, it leaves at once when no navigation is in
@@ -562,7 +563,8 @@ module Action : sig
         of the list must not remove the form: hide it with [hidden]. The page
         of a first submit also replaces the form of a second one that is
         still [`Sending]; the second one stays in the list on the new page
-        and leaves at its answer.
+        and leaves at its answer, or, when it succeeded and a navigation is
+        in flight then, when none is in flight any more.
 
       An exception of a reader of the list that no island and no {!Catch}
       takes goes to [console.error]; the call goes on. *)

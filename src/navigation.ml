@@ -402,6 +402,13 @@ let follow (render : Platform.render) place s =
   end;
   report ()
 
+let ending = ref false
+
+let set_idle () =
+  ending := true;
+  Navigation_state.set None;
+  ending := false
+
 let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
   let final =
     match hash_of url with
@@ -454,7 +461,7 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
           let restore = match restore with Some y -> Some (y ()) | None -> None in
           loaded := Host.current_url ();
           shown_key := !current_key;
-          Navigation_state.set None;
+          set_idle ();
           let kept = hold () in
           let target =
             if over then begin
@@ -547,6 +554,7 @@ let load ?transition ~overlay ~dir ~push ~replace ~restore ~refresh url =
               apply a
         in
         match e.answer with
+        | Some _ as a when !ending -> Host.microtask (fun () -> use a)
         | Some _ -> use e.answer
         | None -> e.waiters <- use :: e.waiters)
     | None -> fetch ()
@@ -625,7 +633,7 @@ let on_popstate _ =
     shown_key := next;
     cancel_pending ();
     incr nav;
-    Navigation_state.set None;
+    set_idle ();
     Option.iter
       (fun o ->
         hide ();

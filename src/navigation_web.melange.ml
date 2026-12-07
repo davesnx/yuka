@@ -797,10 +797,14 @@ let hold_focus () =
               let id = element_id a in
               if id <> "" then Js.Null.fromOption (Web.DOM.Document.getElementById id Web.DOM.document)
               else
-                let t = element_at before in
-                match Js.Null.toOption t with
-                | Some x when tag_name x = tag_name a && get_attribute_null x "name" == get_attribute_null a "name" -> t
-                | _ -> element_at after
+                let same_at p =
+                  let t = element_at p in
+                  match Js.Null.toOption t with
+                  | Some x when tag_name x = tag_name a && get_attribute_null x "name" == get_attribute_null a "name" -> t
+                  | _ -> Js.null
+                in
+                let t = same_at before in
+                if t == Js.null then same_at after else t
           in
           match Js.Null.toOption t with
           | Some t when tag_name t = tag_name a ->

@@ -2984,6 +2984,86 @@ let rows_apart () saved =
 
 let rows_together () saved = snd thread_entry saved
 
+let action_pending_focus_other_field finish =
+  setup "";
+  let entry, html = thread_entry in
+  in_outlet ({|<h1 id="h">one</h1>|} ^ html [ "a" ]);
+  render ~islands:(runtime_registry [ entry ]) ();
+  focus_on "input[name=body]";
+  submit_form "b";
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      outlet 1 {|<h1 id="h">two</h1><div><article>a</article><form><input type="hidden"><input name="search"></form></div>|};
+      tick (fun () ->
+          check "the new page is shown" "two" (attr_text "#h");
+          check "the heading takes the focus, not a field with another name" "h1/null" (focused_name ());
+          stopped finish))
+    20
+
+let navigate_once ready url =
+  let armed = ref true in
+  with_owner (fun () ->
+      Effect.after (fun () ->
+          if ready () && !armed then begin
+            armed := false;
+            Browser.navigate url
+          end))
+
+let action_pending_reader_navigates finish =
+  setup "";
+  in_outlet {|<h1 id="h">one</h1>|};
+  plain_start ();
+  let pending = Action.pending act in
+  ignore (Action.call act "a");
+  answer 0 {|{"ok":"y"}|};
+  ignore (click "#l" "");
+  tick (fun () ->
+      check "the navigation holds the call" "a:reloading" (pending_calls pending);
+      Browser.prefetch "/three";
+      outlet 2 {|<h1 id="h">three</h1>|};
+      tick (fun () ->
+          let (), dispose = navigate_once (fun () -> State.get pending = []) "/three" in
+          resolve_stream 1 [| ("yuka-outlet", "L0") |];
+          push_text 1 (json_line {|<h1 id="h">two</h1>|});
+          tick (fun () ->
+              dispose ();
+              check "the prefetched page is used" "3" (ints (calls ()));
+              check "the page of the newer navigation stays" "three /three" (attr_text "#h" ^ " " ^ location_ ());
+              check "the stream of the older page is aborted" "true" (bools (call_aborted 1));
+              check "nothing is in flight" "false " (navigating () ^ " " ^ pending_calls pending);
+              back (fun () ->
+                  check "Back loads the older page" "/two 4" (location_ () ^ " " ^ ints (calls ()));
+                  stopped finish))))
+
+let overlay_close_reader_navigates finish =
+  setup "";
+  outlet_page ();
+  plain_start ();
+  ignore (click "#two" "");
+  overlay_answer 0 {|<p id="ov">ov</p>|};
+  tick (fun () ->
+      Browser.prefetch "/three";
+      resolve_headers 1 {|<h1 id="h">three</h1>|} 200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Three"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          let was = ref false in
+          let (), dispose =
+            navigate_once
+              (fun () ->
+                let now = State.get Browser.navigating in
+                let ended = !was && not now in
+                was := now;
+                ended)
+              "/three"
+          in
+          back (fun () ->
+              dispose ();
+              check "the prefetched page is used" "2" (ints (calls ()));
+              check "the overlay is closed" "0" (ints (count_selector "yuka-overlay"));
+              check "the newer page keeps its title" "three Three /three" (attr_text "#h" ^ " " ^ title () ^ " " ^ location_ ());
+              stopped finish)))
+
 let action_pending_effect_order finish =
   setup (page {|<h1 id="h">one</h1>|});
   plain_start ();
@@ -5422,7 +5502,10 @@ let all =
     ("Action.pending: an output codec of a form that raises", action_pending_form_decode_raises);
     ("Action.pending: the focus stays, with the saved rows in another element", action_pending_focus rows_apart);
     ("Action.pending: the focus stays, with the saved rows before the pending ones", action_pending_focus rows_together);
+    ("Action.pending: a field with another name does not take the focus", action_pending_focus_other_field);
     ("Action.pending: an effect on the list runs before the new page", action_pending_effect_order);
+    ("Action.pending: an effect on the list that navigates to a prefetched page", action_pending_reader_navigates);
+    ("an effect that navigates to a prefetched page when an overlay closes", overlay_close_reader_navigates);
     ("render ~islands again during a navigation", start_again_during_navigation);
     ("a pushState that throws", push_state_throws);
     ("a swap of the whole page does not abort an action call in flight", swap_keeps_actions);
