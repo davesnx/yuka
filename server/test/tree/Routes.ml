@@ -12,6 +12,7 @@ Router.make ~layout:App.root ~not_found:App.not_found
     Router.route Stuck ~path:"/stuck" ~page:App.stuck;
     Router.route Gated ~path:"/gated" ~page:App.gated;
     Router.get Whoami ~path:"/whoami" ~handler:App.whoami;
+    Router.get Target ~path:"/target.txt" ~handler:App.target ~prerender:true;
     Router.get Session ~path:"/session" ~handler:App.session;
     Router.post Sum ~path:"/sum" ~handler:App.sum;
     Router.patch Patched ~path:"/patched" ~handler:App.patched;

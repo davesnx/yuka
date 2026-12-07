@@ -2197,8 +2197,8 @@ module Server : sig
 
   (** {2 Prerender}
 
-      The pure parts of a prerender; [Yuka_dream.prerender] runs them with
-      a server. *)
+      The pure parts of a prerender; [Yuka_server.prerender] and
+      [Yuka_dream.prerender] run them with a server. *)
 
   module Prerender : sig
     val config : config -> config

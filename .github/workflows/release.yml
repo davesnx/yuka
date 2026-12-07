@@ -90,7 +90,7 @@ jobs:
         run: opam install dune-release -y
 
       - name: Run dune-release
-        uses: davesnx/dune-release-action@v0.4.0
+        uses: davesnx/dune-release-action@v0.8.0
         env:
           TEST_OVERRIDE_GITHUB_REF: refs/tags/${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
         with:
