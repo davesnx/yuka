@@ -759,40 +759,52 @@ let index_in items n =
   let rec go i = if i >= Array.length items then -1 else if Array.unsafe_get items i == n then i else go (i + 1) in
   go 0
 
+let place n =
+  let p = [||] in
+  let rec up n =
+    match Js.Null.toOption (parent_element_null n) with
+    | Some parent when n != document_body ->
+        unshift p (index_in (children parent) n);
+        up parent
+    | _ -> ()
+  in
+  up n;
+  p
+
+let element_at p =
+  let t = ref document_body_null in
+  for j = 0 to Array.length p - 1 do
+    t :=
+      match Js.Null.toOption !t with
+      | Some x -> (
+          match Js.Undefined.toOption (child_element (children x) (Array.unsafe_get p j)) with
+          | Some c -> Js.Null.return c
+          | None -> Js.null)
+      | None -> Js.null
+  done;
+  !t
+
 let hold_focus () =
   match Js.Null.toOption active_element with
   | Some a when a != document_body ->
-      let p = [||] in
-      let rec up n =
-        match Js.Null.toOption (parent_element_null n) with
-        | Some parent when n != document_body ->
-            unshift p (index_in (children parent) n);
-            up parent
-        | _ -> ()
-      in
-      up a;
-      fun () -> (
-        let t =
-          if is_connected a then Js.Null.return a
-          else
-            let id = element_id a in
-            if id <> "" then Js.Null.fromOption (Web.DOM.Document.getElementById id Web.DOM.document)
+      let before = place a in
+      fun () ->
+        let after = if is_connected a then place a else before in
+        fun () -> (
+          let t =
+            if is_connected a then Js.Null.return a
             else
-              let t = ref document_body_null in
-              for j = 0 to Array.length p - 1 do
-                t :=
-                  match Js.Null.toOption !t with
-                  | Some x -> (
-                      match Js.Undefined.toOption (child_element (children x) (Array.unsafe_get p j)) with
-                      | Some c -> Js.Null.return c
-                      | None -> Js.null)
-                  | None -> Js.null
-              done;
-              !t
-        in
-        match Js.Null.toOption t with
-        | Some t when tag_name t = tag_name a ->
-            focus_with t [%mel.obj { preventScroll = true }];
-            Js.Null.return t == active_element
-        | _ -> false)
-  | _ -> fun () -> false
+              let id = element_id a in
+              if id <> "" then Js.Null.fromOption (Web.DOM.Document.getElementById id Web.DOM.document)
+              else
+                let t = element_at before in
+                match Js.Null.toOption t with
+                | Some x when tag_name x = tag_name a && get_attribute_null x "name" == get_attribute_null a "name" -> t
+                | _ -> element_at after
+          in
+          match Js.Null.toOption t with
+          | Some t when tag_name t = tag_name a ->
+              focus_with t [%mel.obj { preventScroll = true }];
+              Js.Null.return t == active_element
+          | _ -> false)
+  | _ -> fun () () -> false
