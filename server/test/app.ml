@@ -5,7 +5,21 @@ let link href = el "a" ~attrs:[ ("href", href) ] [ Yuka.text href ]
 let root ~children () = el "div" ~attrs:[ ("class", "root") ] [ children ]
 
 let home () =
-  Yuka.Server.page ~title:"Home" (fun () -> el "main" [ link "/post/hello"; link "/docs" ])
+  Yuka.Server.page ~title:"Home" (fun () ->
+      el "main"
+        [
+          link (Yuka.Router.url "/post/hello");
+          link (Yuka.Router.url "/post/missing");
+          link (Yuka.Router.url "/secret");
+          link "https://example.com/away";
+          link "//example.com/away";
+          link (Yuka.Router.url "/post/hello");
+          link (Yuka.Router.url "/docs#top");
+          link (Yuka.Router.url "/static/s.css");
+          link (Yuka.Router.url "/_yuka/app.js");
+          link (Yuka.Router.url "/guide");
+          link (Yuka.Router.url "/a%2Fb");
+        ])
 
 let docs () = Yuka.Server.page ~title:"Docs" (fun () -> el "p" [ Yuka.text "docs" ])
 
@@ -15,7 +29,7 @@ let post (_ : Yuka.Server.request) ~slug =
 
 let post_page ~slug ~post () =
   Yuka.Server.page ~title:slug (fun () ->
-      el "article" [ Yuka.text ("post " ^ post); link "/post/world"; link "/" ])
+      el "article" [ Yuka.text ("post " ^ post); link (Yuka.Router.url "/post/world"); link (Yuka.Router.url "/") ])
 
 let page ~parts () =
   Yuka.Server.page (fun () -> el "p" [ Yuka.text ("page " ^ String.concat "/" parts) ])
@@ -62,6 +76,10 @@ let whoami req =
   | Some reqd ->
       let r = Ache.Request_descriptor.request reqd in
       Yuka.Server.text (r.target ^ " " ^ Option.value (Ache.Headers.get r.headers "x-user") ~default:"-")
+
+let target req =
+  Yuka.Server.text
+    (Yuka.Server.Request.target req ^ " " ^ match Yuka_server.request req with None -> "no ache request" | Some _ -> "ache")
 
 let session req = Yuka.Server.text (Option.value (Yuka.Server.Request.session req) ~default:"none")
 

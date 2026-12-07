@@ -275,4 +275,5 @@ let stop () =
       Web.DOM.Window.removeEventListener "pageshow" on_pageshow Web.DOM.window
   | None -> ());
   Option.iter (fun r -> r.stop ()) !router;
-  Client.stop ()
+  Client.stop ();
+  Client.abort_calls ()

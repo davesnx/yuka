@@ -218,8 +218,8 @@ dev-packages: ## List opam packages the benchmarks and the demo need that are no
 # ache at a commit, as its main changes Ache_lwt (the CI step "Rebuild ache at its pin" rebuilds a cached ache)
 .PHONY: pin-list
 pin-list: ## List pinned dependencies, one "<name> <target>" per line
-	@echo "ache git+https://github.com/davesnx/ache.git#d6c7e49d61f5be59ddfd5f0bd1ee5166491d17b0"
-	@echo "ache-lwt git+https://github.com/davesnx/ache.git#d6c7e49d61f5be59ddfd5f0bd1ee5166491d17b0"
+	@echo "ache git+https://github.com/davesnx/ache.git#bc21f0ea96318909e6cd8eedcde215d7877c63f9"
+	@echo "ache-lwt git+https://github.com/davesnx/ache.git#bc21f0ea96318909e6cd8eedcde215d7877c63f9"
 	@echo "cows git+https://github.com/syaiful6/cows.git#fc74ab9f372adf6b19d00feec60e4bc669ea10a8"
 	@echo "dune.3.25.0 git+https://github.com/davesnx/dune.git#1e6f26d4d6615e0d2770977a00d2f654fcc4dba3"
 	@echo "melange.7.0.1-55 git+https://github.com/davesnx/melange.git#16162e70268bf63cab1e12fd14f49f8d06983cf6"

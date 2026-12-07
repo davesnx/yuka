@@ -11,8 +11,8 @@
 
 (executables
  (names yuka_ssr dream_concat golden render)
- (modules yuka_ssr dream_concat golden render)
- (libraries ssr_data ssr_view yuka yuka-dream dream lwt lwt.unix unix)
+ (modules yuka_ssr dream_concat golden render fetch)
+ (libraries ssr_data ssr_view yuka yuka-server ache dream lwt lwt.unix unix)
  (preprocess
   (per_module
    ((pps yuka.ppx) yuka_ssr))))
