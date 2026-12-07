@@ -21,6 +21,7 @@ let render_root _ = browser_only ()
 let stop_roots () = ()
 let start ?lazy_entries:_ _ = browser_only ()
 let stop () = ()
+let abort_calls () = ()
 let stop_within _ = ()
 let has_handler _ _ _ = false
 let on_error : (string -> unit) ref = ref ignore
