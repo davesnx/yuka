@@ -37,7 +37,7 @@ and of the panel to `DIR`:
 
     node e2e/async-feed.ts http://127.0.0.1:8125/async-feed
 
-Last, `posters.ts` runs under `/posters`: each of the four kinds, Shuffle,
+Then `posters.ts` runs under `/posters`: each of the four kinds, Shuffle,
 the sliders of a kind, the padding, the light preset and the title change
 the preview and the URL, and the browser draws the same shapes as the
 server. A colour or text change keeps every shape node, the text column is
@@ -48,6 +48,14 @@ it prints the time of a slider change with 60 lines of 10 waves. `POSTERS_SCREEN
 the gallery to `DIR`:
 
     node e2e/posters.ts http://127.0.0.1:8125/posters
+
+Last, `crate.ts` runs under `/crate`: the "All records" link of an album
+page goes back to the shelf, with its genre and scroll, when the history
+entry before the page is the shelf, also after Next, an arrow key, a track
+and a reload. Otherwise, also in a browser without the Navigation API, it
+opens the shelf:
+
+    node e2e/crate.ts http://127.0.0.1:8125/crate
 
 `BUNDLE=1 e2e/run.sh` runs `demo/mini-linear/bundle.sh`,
 `demo/async-feed/bundle.sh` and `demo/posters/bundle.sh` and starts the
