@@ -493,7 +493,8 @@ module Action : sig
         detail is in the server log.
       - [Error (Network message)]: no answer. [message] is ["cancelled"] when {!stop}
         aborted the request; a query tied to an owner that {!stop} disposes stays [Pending].
-      - [Error (Protocol message)]: the answer or the output did not decode. *)
+      - [Error (Protocol message)]: the answer or the output did not decode, or
+        the output codec raised. *)
 
   val start : ('i, 'o, _) t -> 'i -> ('o, Status.error) result Async.t * (unit -> unit)
   (** Like {!call}, with the function that aborts the call, and with no tie to an
@@ -505,39 +506,66 @@ module Action : sig
     input : 'i;  (** The input of the call. *)
     phase : [ `Sending | `Reloading ];
         (** [`Sending] until the answer. [`Reloading] after a success, while
-            a navigation is in flight. *)
+            the callbacks of the call run and then while a navigation is in
+            flight. *)
   }
 
   val pending : ('i, _, _) t -> 'i pending list State.read
   (** The calls of this {!mutation} or form action that the page has made
       and whose change the page may not show yet, oldest first, for an
-      optimistic view of them. They are {!call}s, {!start}s and submits of a
-      {!Form.make} in the browser; a {!query} is never in it, and on the
-      server it is always empty.
+      optimistic view of them. They are the {!call}s and {!start}s of this
+      action value, and the submits of a {!Form.make} without [run], in the
+      browser. With [run], only the calls of the action that [run] makes are
+      in the list, each until its own answer and navigation. A {!query} is
+      never in it, and on the server it is always empty.
+
+      Call it in a component body. While an island hydrates, the list is
+      empty, as in the HTML of the server, and it has the calls in flight
+      right after, in the same task.
 
       A call is [`Sending] until its answer. A failed call (an error, field
-      errors, an abort before the answer) leaves the list then, and its form
-      shows the error. A call that succeeded is [`Reloading] while a
-      navigation is in flight after its callbacks ran, also when one raises.
-      That is the navigation that the answer started: the [redirect] of a
-      form, its {!Browser.refresh}, or a {!Browser.navigate} or [refresh]
-      that the [on_ok] of the form, or a callback of the call's [Async], made
-      at once. When the answer started none, it is any other navigation in
-      flight. The call leaves the list when no navigation is in flight: for a
-      client navigation, in the same task that puts in the new page, or its
-      first part for a streamed page, so the page shows the change with no
-      gap. When another navigation replaces it, the call stays until that one
-      ends. A navigation that becomes a full page
-      load (no client navigation, a URL of another site, a failed fetch)
-      ends before the browser leaves the page, so the old page may show
-      without the change until then. A call that succeeded with no
-      navigation in flight after its callbacks leaves at once.
+      errors, an abort before the answer) leaves the list, then its callbacks
+      run and its form shows the error. A call that succeeded becomes
+      [`Reloading], then its callbacks run: the callbacks of its [Async], or
+      for a form its [on_ok], [redirect] or {!Browser.refresh}. After them,
+      also when one raises, it leaves at once when no navigation is in
+      flight, else when none is in flight any more. That navigation is the
+      one that the callbacks started, or any other one, also one whose page
+      was requested before the answer. When another navigation replaces it,
+      the call stays until that one ends. When the callbacks keep the answer
+      in a State of their own, draw only the [`Sending] calls, so that the
+      change does not show twice.
 
-      A form that is gone when its answer comes starts no navigation. So when
-      the page of a first submit replaces the form while a second submit is
-      [`Sending], the second one stays in the list on the new page, then
-      leaves at its answer, and the page does not show its change until the
-      next navigation or {!Browser.refresh}; if it failed, no error shows. *)
+      A client navigation takes the call out of the list just before it puts
+      in the new page, in the same task. The browser does not paint between
+      the two, so when the new page has the change, the change shows with no
+      gap. An effect on the list still sees the old page then.
+
+      There is a gap, or the change does not show until the next navigation
+      or {!Browser.refresh} that brings it, in these cases:
+
+      - The new page does not replace the list: the form is in an overlay
+        over it, or the list is in a layout that stays.
+      - During the refresh, the user follows a link to a fragment of the
+        page, goes Back to an entry of the page shown, or opens or closes an
+        overlay: the refresh is aborted.
+      - The page streams and the list is in a pending {!Await}: the call
+        leaves at the first part of the page. [blocking=`Yes] makes the page
+        wait for the list.
+      - The navigation becomes a full page load (no client navigation, a URL
+        of another site, a failed fetch): the call leaves before the browser
+        leaves the page.
+      - The navigation in flight was requested before the change, and the
+        callbacks started none.
+      - The form is gone when its answer comes: it then runs no [on_ok],
+        follows no redirect, does not refresh and shows no error. So the view
+        of the list must not remove the form: hide it with [hidden]. The page
+        of a first submit also replaces the form of a second one that is
+        still [`Sending]; the second one stays in the list on the new page
+        and leaves at its answer.
+
+      An exception of a reader of the list that no island and no {!Catch}
+      takes goes to [console.error]; the call goes on. *)
 end
 
 module Remote = Remote

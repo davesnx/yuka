@@ -412,7 +412,7 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
   | None -> assign ~replace final
   | Some target ->
       let over = is "overlay" (a.header "yuka-layer") in
-      if push then begin
+      let record () =
         let key = Host.fresh_key () in
         if over then
           overlays :=
@@ -436,16 +436,26 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
         else Host.history_push_key key final;
         current_key := key;
         Navigation_stub.at := Host.history_at ()
-      end;
+      in
+      let recorded =
+        match if push then record () with
+        | () -> true
+        | exception e ->
+            Host.console_error ("yuka: navigation: " ^ Host.exn_to_string e);
+            false
+      in
+      if not recorded then assign ~replace final
+      else
       let gen = !nav in
       let apply () =
         if !nav = gen then begin
-          let kept = if refresh then Navigation_web.hold_focus () else fun () -> false in
+          let hold = if refresh then Navigation_web.hold_focus () else fun () () -> false in
           (* Read before the swap, which can move the scroll. *)
           let restore = match restore with Some y -> Some (y ()) | None -> None in
           loaded := Host.current_url ();
           shown_key := !current_key;
           Navigation_state.set None;
+          let kept = hold () in
           let target =
             if over then begin
               let el = Navigation_web.layer () in
@@ -653,7 +663,6 @@ let handle e =
   | _ -> on_out e
 
 let boot (transitions, islands) =
-  cancel_pending ();
   started := true;
   shown_key := !current_key;
   Host.table_clear (limits ());

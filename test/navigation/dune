@@ -1,7 +1,7 @@
 (melange.emit
  (target out)
  (alias melange-tests)
- (libraries cases yuka)
+ (libraries cases forms_shared yuka)
  (preprocess
   (pps melange.ppx))
  (module_systems commonjs))

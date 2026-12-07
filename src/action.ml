@@ -3,16 +3,19 @@
     | Query : (_, _, [ `Query ]) form
     | Form : ('i, 'f) Form_core.t * 'x Codec.t -> ('i, ('x, ('f option * string) list) result, [ `Form ]) form
 
+  type 'i pending = { input : 'i; phase : [ `Sending | `Reloading ] }
+
   type ('i, 'o, 'kind) t = {
     name : string;
     input : 'i Codec.t;
     output : 'o Codec.t;
     form : ('i, 'o, 'kind) form;
+    calls : 'i pending list State.t;
   }
 
-  let mutation ~name ~input ~output = { name; input; output; form = Mutation }
-  let query ~name ~input ~output = { name; input; output; form = Query }
-  let with_form ~name ~input ~output form = { name; input; output; form }
+  let with_form ~name ~input ~output form = { name; input; output; form; calls = State.make [] }
+  let mutation ~name ~input ~output = with_form ~name ~input ~output Mutation
+  let query ~name ~input ~output = with_form ~name ~input ~output Query
   let name a = a.name
   let input a = a.input
   let output a = a.output
@@ -22,38 +25,38 @@
     Client.use_actions ();
     !Bridge.send name json k
 
-  type phase = [ `Sending | `Reloading ]
-  type entry = { id : int; name : string; json : Json.t; phase : phase }
+  let read decode j =
+    match decode j with
+    | Ok v -> Ok v
+    | Error m -> Error (Status.Protocol m)
+    | exception e -> Error (Status.Protocol (Host.exn_to_string e))
 
-  (* The mutations and form submits in flight in the browser, with their
-     encoded inputs: [`Sending] until the answer, then [`Reloading] after a
-     success until the navigation it started ends. *)
-  let entries = State.make ([] : entry list)
-  let next_id = ref 0
-
-  (* [track name json] records a call; the function it gives takes whether
-     the call succeeded, after the caller's callbacks ran (which may start a
-     navigation). *)
-  let track name json =
-    let id = !next_id in
-    incr next_id;
-    State.update entries (fun l -> l @ [ { id; name; json; phase = `Sending } ]);
-    let remove () = State.update entries (List.filter (fun e -> e.id <> id)) in
-    fun ok ->
-      if not ok then remove ()
+  let track a input =
+    let write f = Scheduler.batch_reported (fun () -> State.update a.calls f) in
+    let remove call = write (List.filter (fun c -> c != call)) in
+    let sending = { input; phase = `Sending } in
+    write (fun calls -> calls @ [ sending ]);
+    fun ok callbacks ->
+      if ok then begin
+        let reloading = { input; phase = `Reloading } in
+        write (List.map (fun c -> if c == sending then reloading else c));
+        let finish () = Navigation_state.when_idle (fun () -> remove reloading) in
+        match callbacks () with
+        | () -> finish ()
+        | exception e ->
+            finish ();
+            raise e
+      end
       else begin
-        State.update entries (List.map (fun e -> if e.id = id then { e with phase = `Reloading } else e));
-        Navigation_state.when_idle remove
+        remove sending;
+        callbacks ()
       end
 
-  type 'i pending = { input : 'i; phase : phase }
-
-  (* A form action's output is its result: field errors are a failure. *)
   let succeeded : type i o kind. (i, o, kind) t -> (o, Status.error) result -> bool =
    fun a r ->
     match (a.form, r) with
     | _, Error _ -> false
-    | Form _, Ok o -> ( match o with Ok _ -> true | Error _ -> false)
+    | Form _, Ok o -> Result.is_ok o
     | (Mutation | Query), Ok _ -> true
 
   let start : type i o kind. (i, o, kind) t -> i -> (o, Status.error) result Async.t * (unit -> unit) =
@@ -61,43 +64,35 @@
     let settled, resolve, _ = Async.make () in
     let live = ref true in
     let json = Codec.encode a.input i in
-    let finished =
-      match a.form with Query -> ignore | Mutation | Form _ -> if Host.in_browser then track a.name json else ignore
+    let settle =
+      match a.form with
+      | (Mutation | Form _) when Host.in_browser -> track a i
+      | Query | Mutation | Form _ -> fun _ callbacks -> callbacks ()
     in
     let stop =
       send a.name json (fun answer ->
           if !live then begin
             live := false;
-            let r =
-              match answer with
-              | Ok j -> Result.map_error (fun m -> Status.Protocol m) (Codec.decode a.output j)
-              | Error e -> Error e
-            in
-            (* After the callbacks, which may start a navigation, also when one raises. *)
-            let ok = succeeded a r in
-            match resolve r with
-            | () -> finished ok
-            | exception e ->
-                finished ok;
-                raise e
+            let r = Result.bind answer (read (Codec.decode a.output)) in
+            settle (succeeded a r) (fun () -> resolve r)
           end)
     in
     let abort () =
       if !live then begin
         live := false;
         stop ();
-        finished false
+        settle false ignore
       end
     in
     (settled, abort)
 
-  let pending (a : ('i, _, _) t) =
-    State.memo (fun () ->
-        List.filter_map
-          (fun e ->
-            if not (String.equal e.name a.name) then None
-            else match Codec.decode a.input e.json with Ok input -> Some { input; phase = e.phase } | Error _ -> None)
-          (State.get entries))
+  let pending a =
+    match !Types.hydrating_island with
+    | None -> State.read_only a.calls
+    | Some _ ->
+        let hydrated = State.make false in
+        Scheduler.after (fun () -> State.set hydrated true);
+        State.memo (fun () -> if State.get hydrated then State.get a.calls else [])
 
   let call : type i o kind. (i, o, kind) t -> i -> (o, Status.error) result Async.t =
    fun a i ->

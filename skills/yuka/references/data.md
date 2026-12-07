@@ -327,33 +327,90 @@ State, with `Yuka.State.get` in markup, and give its value to
 
 `Yuka.Action.pending action` is a read-only State of the calls of a
 mutation or form action that the page has made and whose change it may not
-show yet, oldest first, with their input. An island draws each one, so a
-new item shows at the click:
+show yet, oldest first, with their input. Call it in a component body. An
+island draws each call, so a new item shows at the click:
 
 ```ocaml
 let pending = Yuka.Action.pending Actions.create_issue in
 Yuka.hole (fun () ->
   Yuka.fragment
     (List.map
-       (fun (p : _ Yuka.Action.pending) -> <li class_="pending">(Yuka.text p.input.title)</li>)
+       (fun (p : Actions.new_issue Yuka.Action.pending) ->
+         <li class_="pending">(Yuka.text p.input.title)</li>)
        (Yuka.State.get pending)))
 ```
 
-A call is `` `Sending `` until its answer. A failed call leaves the list
-then, and the form shows its error. A call that succeeded is
-`` `Reloading `` while a navigation is in flight: the one that it started
-(the `redirect`, `Browser.refresh`, or a navigation in `on_ok`), or any
-other one when it started none. It leaves the list in the task that puts
-in the new page, so the page shows the change with no gap. With no
-navigation in flight, it leaves at its answer. Compared with
-`Yuka.Remote.optimistic`, it needs no Remote: the server page is the
-data, and the list holds the change until that page comes.
+A call is `` `Sending `` until its answer. A failed call leaves the list,
+then the form shows its error. A call that succeeded is `` `Reloading ``:
+first its callbacks run (`on_ok`, the `redirect` or `Browser.refresh`),
+and then it stays while a navigation is in flight, the one that the
+callbacks started or any other one. With no navigation in flight, it
+leaves after its callbacks.
 
-A form that is gone when its answer comes starts no navigation. When the
-page of a first submit replaces the form while a second submit waits for
-its answer, the second one stays in the list on the new page, then leaves
-at its answer, and the page does not show its change until the next
-navigation or `Browser.refresh`. If it failed, no error shows.
+The call leaves the list just before the new page is put in, in the same
+task, so the browser paints nothing between the two. When the new page has
+the change, the change shows with no gap. An effect on the list still sees
+the old page at that time.
+
+Compared with `Yuka.Remote.optimistic`, it needs no Remote: the server
+page is the data, and the list holds the change until that page comes.
+
+#### Keep the form on the page
+
+A form that is gone when its answer comes runs no `on_ok`, follows no
+redirect, does not refresh the page and shows no error. So the view of the
+list must not remove the form that it waits for. For a delete form in a
+row, hide the row and keep it in the list:
+
+```ocaml
+let row (issue : Model.Issue.t) =
+  let deleting = Yuka.Action.pending Actions.delete_issue in
+  <li hidden=(List.exists (fun (p : Actions.deleted Yuka.Action.pending) -> p.input.id = issue.id)
+                (Yuka.State.get deleting))>
+    (Yuka.text issue.title)
+    <Yuka.Form action=Actions.delete_issue key=issue.id>
+      (fun _ -> <button name="id" value=issue.id>"Delete"</button>)
+    </Yuka.Form>
+  </li>
+```
+
+The page of a first submit can also replace the form while a second submit
+waits for its answer. The second one stays in the list on the new page and
+leaves at its answer. Its change shows at the next navigation or
+`Browser.refresh`. If it failed, no error shows.
+
+#### When the change does not show at once
+
+- The form is in an [overlay](router.md#overlay-routes) over the list. The
+  refresh loads only the overlay, and the list under it stays old. Give
+  the form an `on_ok` that navigates to the URL of the list, or read the
+  list with `Yuka.Live` or `Yuka.Remote`.
+- The list is in a layout that stays. Load the list in the `~loader` of
+  the group of that layout: the layout renders again when the result
+  changes. `Yuka.Live` and `Yuka.Remote` also work.
+- The user clicks a link to a fragment of the page, or goes Back to an
+  entry of the page shown, or opens or closes an overlay during the
+  refresh. The refresh is aborted, and the page has the change after the
+  next navigation or `Browser.refresh`.
+- The page streams, and the list is in a `Yuka.Await` that is pending. The
+  call leaves at the first part of the page. `` blocking=`Yes `` makes the
+  page wait for the list.
+- The navigation becomes a full page load. The call leaves before the
+  browser leaves the old page.
+- The callbacks start no navigation, and the page of a link that the user
+  clicked before the answer comes. That page can be older than the change.
+
+When `on_ok` puts the answer in a State of the island and starts no
+navigation, draw only the `` `Sending `` calls. A navigation of the user
+can hold the call as `` `Reloading ``, and the item would show twice.
+
+A form with `run` does not put its submit in the list. The list then has
+only the calls of the action that `run` makes, each until its own answer
+and navigation.
+
+After a refresh, the focus goes to the element at the same place in the
+new page. Pending rows before the form can move that place. Give the input
+an `id` to be sure that it keeps the focus.
 
 ## Remote data
 

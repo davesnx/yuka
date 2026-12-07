@@ -21,5 +21,6 @@ val call : ('i, 'o, _) t -> 'i -> ('o, Status.error) result Async.t
 
 type 'i pending = { input : 'i; phase : [ `Sending | `Reloading ] }
 
-val track : string -> Json.t -> bool -> unit
+val read : (Json.t -> ('a, string) result) -> Json.t -> ('a, Status.error) result
+val track : ('i, _, _) t -> 'i -> bool -> (unit -> unit) -> unit
 val pending : ('i, _, _) t -> 'i pending list State.read

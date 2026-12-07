@@ -2673,6 +2673,371 @@ let action_pending_next_page finish =
           check "it leaves at its answer" "" (attr_text "#pending");
           finish ()))
 
+let capture_errors : unit -> unit =
+  [%mel.raw
+    "function () { globalThis.__error0 = console.error; globalThis.__caught = []; console.error = function (m) { globalThis.__caught.push(String(m)) } }"]
+
+let captured_errors : unit -> string =
+  [%mel.raw "function () { console.error = globalThis.__error0; return globalThis.__caught.join('|') }"]
+
+let catch_rejection : unit -> unit =
+  [%mel.raw
+    "function () { globalThis.__rejected = 0; process.once('unhandledRejection', function () { globalThis.__rejected++ }) }"]
+
+let rejections : unit -> int = [%mel.raw "function () { return globalThis.__rejected }"]
+let texts : string -> string =
+  [%mel.raw
+    {|function (sel) { return [].map.call(document.querySelectorAll(sel), function (e) { return e.textContent }).join(",") }|}]
+
+let links_of : string -> string =
+  [%mel.raw
+    {|function (sel) { return [].map.call(document.querySelectorAll(sel), function (e) { return e.textContent + "=" + e.getAttribute("href") }).join(",") }|}]
+
+let mark_node : string -> unit = [%mel.raw "function (sel) { document.querySelector(sel).__marked = true }"]
+let marked : string -> bool = [%mel.raw "function (sel) { return document.querySelector(sel).__marked === true }"]
+
+let submit_form : string -> unit =
+  [%mel.raw
+    {|function (v) {
+  const f = document.querySelector("form");
+  f.querySelector("input[name=body]").value = v;
+  f.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+}|}]
+
+let answer i json = resolve_with i json "" 200 "application/json"
+let jot = Forms_shared.Entry.jot
+
+let pending_jots () =
+  String.concat ","
+    (List.map
+       (fun (p : Forms_shared.Entry.note Action.pending) ->
+         p.input.body ^ match p.phase with `Sending -> ":sending" | `Reloading -> ":reloading")
+       (State.peek (Action.pending jot)))
+
+let stopped finish =
+  Yuka.stop ();
+  tick finish
+
+let unit_entry name view =
+  runtime_entry ~name (fun json -> Result.map (fun () () -> view ()) (Codec.decode Codec.unit json))
+
+let island_html name view = Server.to_string (fun () -> runtime_island ~name ~props:`Null view)
+
+let in_outlet html =
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="l" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents">|} ^ html ^ "</yuka-outlet>")
+
+let outlet i html = resolve_headers i html 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |]
+
+let joined_view () =
+  let pending = Action.pending act in
+  each ~key:Fun.id
+    (fun () -> Array.of_list (List.map (fun (p : _ Action.pending) -> p.input) (State.get pending) @ [ "a"; "b" ]))
+    (fun id -> element "a" [ Yuka.attr "class" "row"; Yuka.attr "href" ("/issue/" ^ id) ] [ text id ])
+
+let action_pending_hydration finish =
+  setup "";
+  let html = island_html "Joined" joined_view in
+  in_outlet "<p>one</p>";
+  render ~islands:(runtime_registry [ unit_entry "Joined" joined_view ]) ();
+  ignore (Action.call act "n");
+  ignore (click "#l" "");
+  capture_warn ();
+  outlet 1 html;
+  tick (fun () ->
+      check "each row has its own link while the call is in flight" "n=/issue/n,a=/issue/a,b=/issue/b" (links_of ".row");
+      check "the server HTML matches at hydration" "" (warns ());
+      resolve_with 0 {|{"error":"no"}|} "" 400 "application/json";
+      tick (fun () ->
+          check "and after it was refused" "a=/issue/a,b=/issue/b" (links_of ".row");
+          stopped finish))
+
+let action_pending_other_action finish =
+  let view () =
+    let pending = Action.pending act in
+    Effect.after (fun () -> match State.get pending with [] -> () | _ -> ignore (Action.call other_act "log"));
+    element "ul" []
+      [
+        hole (fun () ->
+            fragment
+              (List.map (fun (p : _ Action.pending) -> element "li" [ Yuka.attr "class" "row" ] [ text p.input ]) (State.get pending)));
+      ]
+  in
+  setup "";
+  let html = island_html "Rows" view in
+  in_outlet html;
+  render ~islands:(runtime_registry [ unit_entry "Rows" view ]) ();
+  ignore (Action.call act "a");
+  check "an effect on the list that calls another action runs once" "2" (ints (calls ()));
+  mark_node ".row";
+  ignore (Action.call other_act "x");
+  check "a call of another action keeps the row" "true" (bools (marked ".row"));
+  answer 0 {|{"ok":"y"}|};
+  tick (fun () ->
+      check "its answer too" "true 3" (bools (marked ".row") ^ " " ^ ints (calls ()));
+      stopped finish)
+
+let checked_output = Codec.map (fun s -> if s = "good" then s else invalid_arg "bad output") Fun.id Codec.string
+let strict_act = Action.mutation ~name:"strict_act" ~input:Codec.string ~output:checked_output
+
+let action_pending_decode_raises finish =
+  setup (page "<p>one</p>");
+  plain_start ();
+  let pending = Action.pending strict_act in
+  let result = Action.call strict_act "a" in
+  answer 0 {|{"ok":"other"}|};
+  tick (fun () ->
+      check "an exception of the output codec is a protocol error" "protocol"
+        (match Async.status result with
+        | Async.Done (Error (Status.Protocol _)) -> "protocol"
+        | Async.Pending -> "pending"
+        | _ -> "other");
+      check "the call leaves the list" "" (pending_calls pending);
+      stopped finish)
+
+let action_pending_reader_raises finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let (), dispose =
+    with_owner (fun () -> Effect.before (fun () -> match State.get pending with [] -> () | _ -> failwith "bad reader"))
+  in
+  capture_errors ();
+  let result = match Action.call act "a" with r -> Some r | exception _ -> None in
+  let reported = captured_errors () in
+  check "the call gives its Async and sends" "true 1" (bools (Option.is_some result) ^ " " ^ ints (calls ()));
+  check "the exception is reported" "true" (bools (Js.String.includes ~search:"bad reader" reported));
+  Option.iter (fun r -> Async.on_result r (fun _ -> Browser.refresh ())) result;
+  capture_errors ();
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          ignore (captured_errors ());
+          check "the new page shows and the call leaves" "two " (attr_text "#h" ^ " " ^ pending_calls pending);
+          dispose ();
+          stopped finish))
+    20
+
+let action_pending_reader_raises_at_swap finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let armed = ref false in
+  let (), dispose =
+    with_owner (fun () ->
+        Effect.before (fun () -> match State.get pending with [] when !armed -> failwith "bad reader" | _ -> ()))
+  in
+  Async.on_result (Action.call act "a") (fun _ -> Browser.refresh ());
+  armed := true;
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      capture_errors ();
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          let reported = captured_errors () in
+          check "a reader that raises when the call leaves does not stop the new page" "two" (attr_text "#h");
+          check "its exception is reported" "true" (bools (Js.String.includes ~search:"bad reader" reported));
+          dispose ();
+          stopped finish))
+    20
+
+let jot_form ?on_ok () =
+  Form.make ~action:jot ?on_ok
+    ~children:(fun form ->
+      fragment
+        [
+          element "input" [ Yuka.attr "name" "body" ] [];
+          Form.field_error_view form `Body (fun ~id m -> element "b" [ Yuka.attr "id" id ] [ text m ]);
+          Form.form_errors_view form (fun m -> element "u" [] [ text m ]);
+        ])
+    ()
+
+let start_form view =
+  setup "";
+  in_outlet ({|<h1 id="h">one</h1>|} ^ island_html "Jot" view);
+  render ~islands:(runtime_registry [ unit_entry "Jot" view ]) ()
+
+let action_pending_form finish =
+  start_form jot_form;
+  submit_form "a";
+  check "a submit is sending" "a:sending" (pending_jots ());
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      check "a success that refreshes is reloading on the old page" "a:reloading one" (pending_jots () ^ " " ^ attr_text "#h");
+      outlet 1 ({|<h1 id="h">two</h1>|} ^ island_html "Jot" jot_form);
+      tick (fun () ->
+          check "it leaves with the new page" " two" (pending_jots () ^ " " ^ attr_text "#h");
+          submit_form "b";
+          ignore (click "#l" "");
+          answer 2 {|{"ok":{"errors":[["body","Too short"]]}}|};
+          tick (fun () ->
+              check "field errors leave at once, also while a navigation runs" " Too short" (pending_jots () ^ " " ^ attr_text "b");
+              ignore (Action.call jot { body = "c" });
+              answer 4 {|{"ok":{"errors":[["body","Too short"]]}}|};
+              tick (fun () ->
+                  check "and those of a call of the form action" "" (pending_jots ());
+                  submit_form "d";
+                  resolve_with 5 {|{"error":"Refused"}|} "" 400 "application/json";
+                  tick (fun () ->
+                      check "a refused submit too" "" (pending_jots ());
+                      stopped finish)))))
+    20
+
+let action_pending_form_raises finish =
+  catch_rejection ();
+  start_form (jot_form ~on_ok:(fun _ -> Browser.refresh (); failwith "on_ok"));
+  submit_form "a";
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      check "an on_ok that refreshes, then raises: reloading" "a:reloading 1" (pending_jots () ^ " " ^ ints (rejections ()));
+      outlet 1 {|<h1 id="h">two</h1>|};
+      tick (fun () ->
+          check "it leaves with the new page" " two" (pending_jots () ^ " " ^ attr_text "#h");
+          stopped finish))
+    20
+
+let sending () = List.exists (fun (p : _ Action.pending) -> p.phase = `Sending) (State.peek (Action.pending jot))
+
+let action_pending_guard finish =
+  start_form jot_form;
+  let (), dispose = with_owner (fun () -> Browser.block (fun ~target:_ -> sending ())) in
+  submit_form "a";
+  check "a guard stops a navigation while the call is sending" "true 1"
+    (Browser.navigate "/three";
+     bools (sending ()) ^ " " ^ ints (calls ()));
+  answer 0 {|{"ok":{"value":1,"redirect":"/three"}}|};
+  tick (fun () ->
+      check "and lets the redirect of its answer pass" "a:reloading 2" (pending_jots () ^ " " ^ ints (calls ()));
+      dispose ();
+      stopped finish)
+
+let action_pending_form_decode_raises finish =
+  let strict = Form.action ~name:"strict_form" ~fields:Forms_shared.Entry.note_form ~output:checked_output in
+  let view () =
+    Form.make ~action:strict
+      ~children:(fun form ->
+        fragment
+          [
+            element "input" [ Yuka.attr "name" "body" ] [];
+            element "i" [] [ hole (fun () -> text (if State.get (Form.pending form) then "busy" else "idle")) ];
+            Form.form_errors_view form (fun m -> element "u" [] [ text m ]);
+          ])
+      ()
+  in
+  start_form view;
+  submit_form "a";
+  answer 0 {|{"ok":{"value":"other"}}|};
+  tick (fun () ->
+      check "the form is idle, with no call in the list" "idle 0"
+        (attr_text "i" ^ " " ^ ints (List.length (State.peek (Action.pending strict))));
+      check "it shows a protocol error" "true" (bools (Js.String.startsWith ~prefix:"protocol error: " (attr_text "u")));
+      stopped finish)
+
+let focused_name : unit -> string =
+  [%mel.raw {|function () { const a = document.activeElement; return a.localName + "/" + a.getAttribute("name") }|}]
+
+let pending_articles () =
+  let pending = Action.pending jot in
+  hole (fun () ->
+      fragment
+        (List.map
+           (fun (p : Forms_shared.Entry.note Action.pending) -> element "article" [] [ text p.input.body ])
+           (State.get pending)))
+
+let thread_entry =
+  let view saved () =
+    fragment (List.map (fun c -> element "article" [] [ text c ]) saved @ [ pending_articles (); jot_form () ])
+  in
+  let html saved =
+    Server.to_string (fun () ->
+        runtime_island ~name:"Thread" ~props:(Codec.encode (Codec.list Codec.string) saved) (view saved))
+  in
+  (runtime_entry ~name:"Thread" (fun json -> Result.map view (Codec.decode (Codec.list Codec.string) json)), html)
+
+let action_pending_focus content finish =
+  setup "";
+  let entry, _ = thread_entry in
+  let content = content () in
+  in_outlet ({|<h1 id="h">one</h1>|} ^ content [ "a" ]);
+  let refreshed = {|<h1 id="h">two</h1>|} ^ content [ "a"; "b" ] in
+  render ~islands:(runtime_registry [ entry ]) ();
+  focus_on "input[name=body]";
+  submit_form "b";
+  check "the pending row shows" "a,b" (texts "article");
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      outlet 1 refreshed;
+      tick (fun () ->
+          check "the new page shows the saved row" "two a,b" (attr_text "#h" ^ " " ^ texts "article");
+          check "the focus stays on the input" "input/body" (focused_name ());
+          stopped finish))
+    20
+
+let rows_apart () saved =
+  "<div>" ^ String.concat "" (List.map (fun c -> "<article>" ^ c ^ "</article>") saved) ^ "</div>" ^ snd thread_entry []
+
+let rows_together () saved = snd thread_entry saved
+
+let action_pending_effect_order finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let seen = ref [] in
+  let (), dispose =
+    with_owner (fun () ->
+        Effect.after (fun () -> seen := (ints (List.length (State.get pending)) ^ " " ^ attr_text "#h") :: !seen))
+  in
+  Async.on_result (Action.call act "a") (fun _ -> Browser.refresh ());
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          check "an effect on the list sees it empty just before the new page is put in" "0 one" (List.hd !seen);
+          check "the page is new" "two" (attr_text "#h");
+          dispose ();
+          stopped finish))
+    20
+
+let start_again_during_navigation finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  Async.on_result (Action.call act "a") (fun _ -> Browser.refresh ());
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      plain_start ();
+      check "a second render keeps the navigation in flight" "false true a:reloading"
+        (bools (call_aborted 1) ^ " " ^ navigating () ^ " " ^ pending_calls pending);
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          check "its page shows and ends it" "two false " (attr_text "#h" ^ " " ^ navigating () ^ " " ^ pending_calls pending);
+          stopped finish))
+    20
+
+let history_throws : unit -> unit =
+  [%mel.raw "function () { window.history.pushState = function () { throw new Error('too many calls') } }"]
+
+let push_state_throws finish =
+  setup (page {|<a id="l" href="/two">two</a>|});
+  plain_start ();
+  history_throws ();
+  ignore (click "#l" "");
+  capture_errors ();
+  resolve_call 0 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      let reported = captured_errors () in
+      check "a pushState that throws becomes a full page load" "assign false" (log_read () ^ " " ^ navigating ());
+      check "the exception is reported" "true" (bools (Js.String.includes ~search:"too many calls" reported));
+      stopped finish)
+
 let waits_for_prefetch finish =
   setup links;
   plain_start ();
@@ -5046,6 +5411,20 @@ let all =
     ("Action.pending keeps a call until the page it reloads is shown", action_pending);
     ("Action.pending: another navigation, a blocked one, a replaced one and Yuka.stop", action_pending_navigations);
     ("Action.pending: an island of the next page draws a call still in flight", action_pending_next_page);
+    ("Action.pending: rows keep their links when an island hydrates with a call in flight", action_pending_hydration);
+    ("Action.pending: a call of another action changes nothing", action_pending_other_action);
+    ("Action.pending: an output codec that raises", action_pending_decode_raises);
+    ("Action.pending: a reader that raises at the send", action_pending_reader_raises);
+    ("Action.pending: a reader that raises at the new page", action_pending_reader_raises_at_swap);
+    ("Action.pending: a form submit until its new page, and its failures", action_pending_form);
+    ("Action.pending: an on_ok that raises after its navigation", action_pending_form_raises);
+    ("Action.pending: a guard on sending calls lets the redirect pass", action_pending_guard);
+    ("Action.pending: an output codec of a form that raises", action_pending_form_decode_raises);
+    ("Action.pending: the focus stays, with the saved rows in another element", action_pending_focus rows_apart);
+    ("Action.pending: the focus stays, with the saved rows before the pending ones", action_pending_focus rows_together);
+    ("Action.pending: an effect on the list runs before the new page", action_pending_effect_order);
+    ("render ~islands again during a navigation", start_again_during_navigation);
+    ("a pushState that throws", push_state_throws);
     ("a swap of the whole page does not abort an action call in flight", swap_keeps_actions);
     ("a swap of the whole page aborts the query calls of the islands it stops", swap_aborts_island_queries);
     ("a navigation waits for the prefetch in flight", waits_for_prefetch);

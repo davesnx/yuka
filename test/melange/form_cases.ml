@@ -144,6 +144,12 @@ let button_view () =
     ~children:(fun _ -> element "button" [ attr "type" "submit"; attr "name" "body"; attr "value" "from-button" ] [ text "go" ])
     ()
 
+let locked_view () =
+  let pending = Action.pending jot in
+  element "fieldset"
+    [ hole_attr "disabled" (fun () -> match State.get pending with [] -> None | _ -> Some "") ]
+    [ view () ]
+
 let tick = State.make 0
 
 let toggled_view () =
@@ -162,6 +168,7 @@ let entries =
     entry_of "Redirect" redirect_view;
     entry_of "Author" author_view;
     entry_of "Toggled" toggled_view;
+    entry_of "Locked" locked_view;
     entry_of "Invalid" Forms_shared.Invalid.view;
   ]
 
@@ -266,6 +273,19 @@ let async =
                         check "a success with no navigation leaves" "" (shown ());
                         check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
                         Yuka.stop ())))) );
+    ( "form: field errors take the focus in a form that Action.pending locks",
+      fun finish ->
+        start (Server.to_string (fun () -> island_of "Locked" locked_view));
+        set_input "body" "x";
+        ignore (submit ());
+        let during = attribute "fieldset" "disabled" in
+        respond 0 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
+        after_ms 10 (fun () ->
+            finish (fun () ->
+                check "locked while it waits" "" during;
+                check "unlocked after" "none" (attribute "fieldset" "disabled");
+                check "the focus is on the wrong field" "body" (focused_name ());
+                Yuka.stop ())) );
     ( "form: a 400 from the server shows its message",
       fun finish ->
         start (Server.to_string island);
