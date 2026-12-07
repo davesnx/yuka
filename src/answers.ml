@@ -1,4 +1,4 @@
-type found = Found of (Json.t, Status.error) result | Pending | Absent
+type found = Found of (Json.t, Status.error) result | Pending of ((unit -> unit) -> unit -> unit) | Absent
 
 let key name input = "r:" ^ name ^ " " ^ Json.to_string input
 
@@ -49,10 +49,22 @@ let ready el = Web.DOM.Element.getAttribute "data-pending" el = None
 let first_ready answers =
   match List.find_opt ready answers with Some el -> of_json (Web.DOM.Node.textContent el) | None -> None
 
-let full key elements = first_ready (mine key elements)
+let render island =
+  let rec above el =
+    match Host.get_prop el Platform.render_key with
+    | Some (r : Platform.render) -> Some r
+    | None -> up (Web.DOM.Node.parentElement el)
+  and up = function Some el -> above el | None -> None in
+  up (Web.DOM.Document.querySelector ({|script[data-yuka-props="|} ^ island ^ {|"]|}) Web.DOM.document)
 
-let ordered ?island key =
-  let all selector = Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll selector Web.DOM.document)) in
+let ordered ?island ?render key =
+  let all selector =
+    Array.to_list
+      (Web.DOM.NodeList.toArray
+         (match render with
+         | Some (r : Platform.render) -> Web.DOM.Element.querySelectorAll selector r.root
+         | None -> Web.DOM.Document.querySelectorAll selector Web.DOM.document))
+  in
   match island with
   | None -> mine key (all "script[data-yuka-answer]")
   | Some id -> (
@@ -67,20 +79,17 @@ let ordered ?island key =
       | Some ((nearest :: _ as before), after) -> if ready nearest then before @ after else nearest :: after
       | Some ([], after) -> after)
 
-let find ?island key =
-  let answers = ordered ?island key in
-  match first_ready answers with
-  | Some r -> Found r
-  | None when answers <> [] && Host.ready_state () = "loading" -> Pending
-  | None -> Absent
-
-let find_added key nodes =
-  full key
-    (List.concat_map
-       (fun n ->
-         (if Web.DOM.Element.localName n = "script" then [ n ] else [])
-         @ Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Element.querySelectorAll "script[data-yuka-answer]" n)))
-       (Array.to_list nodes))
+let find ?island ?render key =
+  let answers = ordered ?island ?render key in
+  match (first_ready answers, answers, render) with
+  | Some r, _, _ -> Found r
+  | None, _ :: _, Some ({ waiting = Some _; _ } as r) ->
+      Pending
+        (fun f ->
+          r.waiting <- Some (f :: Option.value r.waiting ~default:[]);
+          ignore)
+  | None, _ :: _, None when Host.ready_state () = "loading" -> Pending Host.on_dom_ready
+  | None, _, _ -> Absent
 
 let in_region region =
   List.filter_map

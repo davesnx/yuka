@@ -83,7 +83,7 @@ type stream = {
   mutable cancel : unit -> unit;
 }
 
-type answer = { final : string; status : int; header : string -> string option; text : string; stream : stream option }
+type answer = { sent : int; final : string; status : int; header : string -> string option; text : string; stream : stream option }
 
 let stream cancel = { parts = []; result = None; next = ignore; cancel }
 
@@ -95,6 +95,10 @@ let ended s broke complete =
   s.result <- Some complete;
   if not complete then broke ();
   s.next None
+
+let tick () =
+  incr Platform.clock;
+  !Platform.clock
 
 let swappable a =
   let stale = match a.header "yuka-build" with Some b -> not (is b (build ())) | None -> false in
@@ -227,10 +231,10 @@ let rec start (trigger : Prefetch.level) key url =
       List.iter (fun f -> f a) (List.rev w);
       pump ()
     in
-    let s = stream ignore in
+    let s = stream ignore and sent = tick () in
     Navigation_web.fetch_page (url, keys (), Prefetch.name trigger, low, e.controller, true)
       (fun final status header text streamed ->
-        let a = { final; status; header; text; stream = (if streamed then Some s else None) } and waited = match e.waiters with [] -> false | _ -> true in
+        let a = { sent; final; status; header; text; stream = (if streamed then Some s else None) } and waited = match e.waiters with [] -> false | _ -> true in
         if status = 204 then begin
           drop e;
           Option.iter
@@ -346,7 +350,8 @@ let break root =
   Navigation_web.adopt_stylesheets ();
   broken := root :: !broken
 
-let follow root place s =
+let follow (render : Platform.render) place s =
+  let root = render.root in
   incr owners;
   let owner = !owners and live = ref true and place = ref place in
   let unlisten = ref ignore in
@@ -356,17 +361,19 @@ let follow root place s =
     following := without (fun (_, f) -> f == stop) !following;
     s.next <- ignore;
     s.cancel ();
+    render.waiting <- None;
     Navigation_web.hold root owner true
   in
   let put (id, html) =
     Client.stop_within (Navigation_web.put root id html);
     Navigation_web.adopt_stylesheets ();
-    !Platform.answered (Platform.Part html)
+    !Platform.answered render.sent (Platform.Part html)
   in
   List.iter put (List.rev s.parts);
   (match s.result with Some false -> break root | _ -> ());
   !place ();
   if Option.is_none s.result then begin
+    render.waiting <- Some [];
     Navigation_web.hold root owner false;
     following := (root, stop) :: !following;
     unlisten := Navigation_web.on_input (fun () -> place := ignore);
@@ -387,6 +394,9 @@ let follow root place s =
               following := without (fun (_, f) -> f == stop) !following;
               (match s.result with Some false -> break root | _ -> ());
               Navigation_web.hold root owner true;
+              let waiting = Option.value render.waiting ~default:[] in
+              render.waiting <- None;
+              List.iter (fun f -> f ()) waiting;
               !start_islands ();
               report ())
   end;
@@ -468,9 +478,11 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
                 ignore
             | false, None, h -> fun () -> Navigation_web.scroll_to_hash h
           in
-          (match a.stream with Some s -> follow root place s | None -> place ());
+          let render = { Platform.root; sent = a.sent; waiting = None } in
+          Host.set_prop root Platform.render_key render;
+          (match a.stream with Some s -> follow render place s | None -> place ());
           !Platform.swapped target;
-          !Platform.answered (Platform.Region root);
+          !Platform.answered a.sent (Platform.Region root);
           !start_islands ();
           Navigation_web.live ();
           if not (kept ()) then Navigation_web.settle root (hash_of final) (not refresh)
@@ -496,12 +508,12 @@ let load ?transition ~overlay ~dir ~push ~replace ~restore ~refresh url =
     take key;
     let fetch () =
       let controller = Navigation_web.new_controller () in
-      let asked = !era and s = stream (fun () -> Navigation_web.abort controller) and cached = ref None in
+      let asked = !era and s = stream (fun () -> Navigation_web.abort controller) and cached = ref None and sent = tick () in
       pending := Some controller;
       Navigation_web.fetch_page (url, keys (), "", false, controller, overlay)
         (fun final status header text streamed ->
           pending := None;
-          let a = { final; status; header; text; stream = (if streamed then Some s else None) } in
+          let a = { sent; final; status; header; text; stream = (if streamed then Some s else None) } in
           if max_age header > 0 && asked = !era then begin
             let e = { key; answer = Some a; waiters = []; controller; at = Navigation_web.now (); prefetched = false; overlay; warm = false } in
             s.cancel <- ignore;

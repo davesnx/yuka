@@ -800,11 +800,14 @@ let partial finish =
 
 let apps = Action.query ~name:"apps" ~input:Codec.string ~output:Codec.string
 
+let last_apps = ref None
+
 let apps_entry =
   runtime_entry ~name:"Apps" (fun json ->
       Result.map
         (fun () () ->
           let r = Remote.make apps (fun () -> "x") in
+          last_apps := Some r;
           element "b" [ Yuka.attr "id" "apps" ]
             [
               hole (fun () ->
@@ -4372,6 +4375,390 @@ let idle_loads_router finish =
   plain_start ();
   until "the page level idle loads the navigation code at start" router_loaded finish 100
 
+let apps_pending = {|<script type="application/json" data-yuka-answer="r:apps &quot;x&quot;" data-pending></script>|}
+
+let apps_island id shown =
+  {|<yuka-island data-name="Apps" data-id="|} ^ id ^ {|" style="display:contents"><b id="apps">|} ^ shown ^ {|</b></yuka-island>|}
+
+let apps_props id = {|<script type="application/json" data-yuka-props="|} ^ id ^ {|">null</script>|}
+let old_layout = apps_island "i1" "ready OLD" ^ apps_answer {|{"ok":"OLD"}|} ^ apps_props "i1"
+let new_pending_island = apps_island "L0-i1" "loading" ^ apps_pending ^ apps_props "L0-i1"
+
+let layout_page layout =
+  Yuka.stop ();
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  let outlet = {|<yuka-outlet data-k="L0" style="display:contents"><p>one</p></yuka-outlet>|} in
+  set_body
+    ({|<a id="two" href="/two">two</a><a id="three" href="/three">three</a>|}
+    ^ match layout with `Before -> old_layout ^ outlet | `After -> outlet ^ old_layout);
+  render ~islands:(runtime_registry [ apps_entry ]) ()
+
+let shown () = text_of "body > yuka-island #apps" ^ ", " ^ text_of "yuka-outlet #apps" ^ ", " ^ ints (calls ())
+
+let pending_answer_old_layout layout streamed expected finish =
+  layout_page layout;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      let before = text_of "yuka-outlet #apps" and fetches = calls () in
+      push_text 0 (part_line "" (apps_answer streamed));
+      push_end 0;
+      tick (fun () ->
+          check "before, fetches | after, fetches" ("loading, 1 | " ^ expected ^ ", 1")
+            (before ^ ", " ^ ints fetches ^ " | " ^ text_of "yuka-outlet #apps" ^ ", " ^ ints (calls ()));
+          finish ()))
+
+let pending_answer_never_comes layout close finish =
+  layout_page layout;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      check "waits while the stream is open" "ready OLD, loading, 1" (shown ());
+      close ();
+      tick (fun () ->
+          check "sends its own request at the end of the stream" "ready OLD, loading, 2" (shown ());
+          resolve_with 1 {|{"ok":"OWN"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "shows its answer" "ready OLD, ready OWN, 2" (shown ());
+              finish ())))
+
+let pending_answer_broken_before_swap finish =
+  layout_page `After;
+  stop ();
+  deferred_transitions ();
+  render ~islands:(runtime_registry [ apps_entry ]) ~transitions:true ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      push_error 0;
+      tick (fun () ->
+          run_transition 0;
+          tick (fun () ->
+              check "own request, not the old answer" "ready OLD, loading, 2" (shown ());
+              finish ())))
+
+let pending_answer_fill_before_marker finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line ({|<!--[L0-s1--><i>wait</i><!--]-->|} ^ {|<div id="second">|} ^ new_pending_island ^ "</div>"));
+  tick (fun () ->
+      push_text 0 (part_line "L0-s1" ({|<div id="first">|} ^ apps_island "L0-i2" "loading" ^ apps_props "L0-i2" ^ "</div>"));
+      tick (fun () ->
+          let both () = text_of "#first #apps" ^ ", " ^ text_of "#second #apps" ^ ", " ^ ints (calls ()) in
+          check "both wait for the answer they share" "loading, loading, 1" (both ());
+          push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|}));
+          tick (fun () ->
+              check "both read it" "ready NEW, ready NEW, 1" (both ());
+              push_text 0 "[]\n";
+              push_end 0;
+              tick finish)))
+
+let pending_answer_other_stream finish =
+  Yuka.stop ();
+  setup "";
+  nested_outlets ();
+  render ~islands:(runtime_registry [ apps_entry ]) ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0
+    (json_line
+       (apps_island "L0-i1" "loading" ^ apps_pending ^ apps_props "L0-i1"
+       ^ {|<yuka-outlet data-k="L1" style="display:contents"><p>inner</p></yuka-outlet>|}));
+  tick (fun () ->
+      ignore (click "#three" "");
+      resolve_stream 1 [| ("yuka-outlet", "L1") |];
+      push_text 1 (json_line (apps_island "L1-i1" "loading" ^ apps_pending ^ apps_props "L1-i1"));
+      let both () =
+        text_of {|yuka-island[data-id="L0-i1"] #apps|} ^ ", " ^ text_of {|yuka-island[data-id="L1-i1"] #apps|} ^ ", " ^ ints (calls ())
+      in
+      tick (fun () ->
+          check "both wait" "loading, loading, 2" (both ());
+          push_text 0 (part_line "" (apps_answer {|{"ok":"OUTER"}|}));
+          push_text 0 "[]\n";
+          push_end 0;
+          tick (fun () ->
+              check "the answer of the kept layout is not the answer of the new island" "ready OUTER, loading, 2" (both ());
+              push_text 1 (part_line "" (apps_answer {|{"ok":"INNER"}|}));
+              push_text 1 "[]\n";
+              push_end 1;
+              tick (fun () ->
+                  check "the newer answer reaches both" "ready INNER, ready INNER, 2" (both ());
+                  finish ()))))
+
+let navigation_replaces_invalidate finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  let _ = Action.call act "x" in
+  resolve_with 1 {|{"ok":"y"}|} "" 200 "application/json";
+  tick (fun () ->
+      Remote.invalidate apps;
+      resolve_headers 0 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|}) 200
+        [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          let aborted = call_aborted 2 in
+          resolve_with 2 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "final, refetch aborted" "ready CHANGED, false" (text_of "#apps" ^ ", " ^ bools aborted);
+              finish ())))
+
+let refetch_apps () = Option.iter Remote.refetch !last_apps
+
+let older_navigation again streamed finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  let answer = apps_answer {|{"ok":"OLDER"}|} in
+  let late =
+    if streamed then begin
+      resolve_stream 0 [| ("yuka-outlet", "L0") |];
+      push_text 0 (json_line ({|<p>two</p>|} ^ apps_pending));
+      fun () -> push_text 0 (part_line "" answer)
+    end
+    else fun () -> resolve_headers 0 ({|<p>two</p>|} ^ answer) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |]
+  in
+  tick (fun () ->
+      again ();
+      check "the request" "2" (ints (calls ()));
+      late ();
+      tick (fun () ->
+          check "not written, not aborted" "loading, false" (text_of "#apps" ^ ", " ^ bools (call_aborted 1));
+          resolve_with 1 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "the answer of the request" "ready CHANGED" (text_of "#apps");
+              ignore (click "#three" "");
+              resolve_headers 2 ({|<p>three</p>|} ^ apps_answer {|{"ok":"NEWER"}|}) 200
+                [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+              tick (fun () ->
+                  check "a navigation requested later is read" "ready NEWER" (text_of "#apps");
+                  finish ()))))
+
+let newer_navigation again streamed finish =
+  layout_page `Before;
+  again ();
+  ignore (click "#two" "");
+  let answer = apps_answer {|{"ok":"NEWER"}|} in
+  if streamed then begin
+    resolve_stream 1 [| ("yuka-outlet", "L0") |];
+    push_text 1 (json_line ({|<p>two</p>|} ^ apps_pending));
+    push_text 1 (part_line "" answer)
+  end
+  else resolve_headers 1 ({|<p>two</p>|} ^ answer) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "read, and the older request is aborted" "ready NEWER, true" (text_of "#apps" ^ ", " ^ bools (call_aborted 0));
+      finish ())
+
+let prefetched_before_invalidate finish =
+  layout_page `Before;
+  Browser.prefetch "/two";
+  Remote.invalidate apps;
+  resolve_headers 0 ({|<p id="new">two</p>|} ^ apps_answer {|{"ok":"OLDER"}|}) 200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  resolve_with 1 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+  tick (fun () ->
+      ignore (click "#two" "");
+      tick (fun () ->
+          check "the prefetched page is shown, its older answer is not" "two, ready CHANGED, 2"
+            (text_of "#new" ^ ", " ^ text_of "#apps" ^ ", " ^ ints (calls ()));
+          finish ()))
+
+let prefetched_after_invalidate finish =
+  layout_page `Before;
+  Remote.invalidate apps;
+  Browser.prefetch "/two";
+  resolve_with 0 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+  resolve_headers 1 ({|<p>two</p>|} ^ apps_answer {|{"ok":"NEWER"}|}) 200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      ignore (click "#two" "");
+      tick (fun () ->
+          check "the answer of the prefetched page is read" "ready NEWER, 2" (text_of "#apps" ^ ", " ^ ints (calls ()));
+          finish ()))
+
+let invalidate_while_answer_streams finish =
+  layout_page `After;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      Remote.invalidate apps;
+      push_text 0 (part_line "" (apps_answer {|{"ok":"OLDER"}|}));
+      push_text 0 "[]\n";
+      push_end 0;
+      tick (fun () ->
+          check "one request, not aborted" "loading, loading, 2, false" (shown () ^ ", " ^ bools (call_aborted 1));
+          resolve_with 1 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "both show its answer" "ready CHANGED, ready CHANGED, 2" (shown ());
+              finish ())))
+
+let whole i body = resolve_headers i body 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |]
+let answer_json i s = resolve_with i s "" 200 "application/json"
+
+let status_text r =
+  match State.peek (Remote.state r) with
+  | Status.Ready { data; _ } -> "ready " ^ data
+  | Status.Loading _ -> "loading"
+  | Status.Failed _ -> "failed"
+  | Status.Idle -> "idle"
+
+let new_old_island = apps_island "L0-i1" "ready OLD" ^ apps_answer {|{"ok":"OLD"}|} ^ apps_props "L0-i1"
+
+let older_page_new_island finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  let _ = Action.call act "x" in
+  answer_json 1 {|{"ok":"y"}|};
+  tick (fun () ->
+      Remote.invalidate apps;
+      whole 0 new_old_island;
+      tick (fun () ->
+          check "the new island joins the request" "loading, loading, 3" (shown ());
+          answer_json 2 {|{"ok":"CHANGED"}|};
+          tick (fun () ->
+              check "both show its answer" "ready CHANGED, ready CHANGED, 3" (shown ());
+              finish ())))
+
+let older_page_after_request finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  refetch_apps ();
+  answer_json 1 {|{"ok":"CHANGED"}|};
+  tick (fun () ->
+      whole 0 new_old_island;
+      tick (fun () ->
+          check "the new island sends a request" "ready CHANGED, loading, 3" (shown ());
+          answer_json 2 {|{"ok":"AGAIN"}|};
+          tick (fun () ->
+              check "and shows its answer" "ready CHANGED, ready AGAIN, 3" (shown ());
+              finish ())))
+
+let older_page_no_mounted_use finish =
+  Yuka.stop ();
+  setup "";
+  outlet_page ();
+  render ~islands:(runtime_registry [ apps_entry; probe_entry ]) ();
+  ignore (click "#two" "");
+  Remote.invalidate apps;
+  check "nothing to send again" "1" (ints (calls ()));
+  whole 0 new_old_island;
+  tick (fun () ->
+      check "the new island sends a request" "loading, 2" (text_of "yuka-outlet #apps" ^ ", " ^ ints (calls ()));
+      answer_json 1 {|{"ok":"CHANGED"}|};
+      tick (fun () ->
+          check "and shows its answer" "ready CHANGED" (text_of "yuka-outlet #apps");
+          finish ()))
+
+let older_page_joined_use finish =
+  layout_page `Before;
+  let k = State.make "z" in
+  let b, dispose = with_owner (fun () -> Remote.make apps (fun () -> State.get k)) in
+  answer_json 0 {|{"ok":"Z"}|};
+  tick (fun () ->
+      ignore (click "#two" "");
+      Option.iter Remote.refetch !last_apps;
+      State.set k "x";
+      check "the use joins the refetch" "loading, 3" (status_text b ^ ", " ^ ints (calls ()));
+      whole 1 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|});
+      tick (fun () ->
+          check "the older answer is not read" "loading, loading" (text_of "#apps" ^ ", " ^ status_text b);
+          answer_json 2 {|{"ok":"CHANGED"}|};
+          tick (fun () ->
+              check "both show the refetch" "ready CHANGED, ready CHANGED" (text_of "#apps" ^ ", " ^ status_text b);
+              dispose ();
+              finish ())))
+
+let older_page_many_keys finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  refetch_apps ();
+  answer_json 1 {|{"ok":"CHANGED"}|};
+  tick (fun () ->
+      let (), dispose =
+        with_owner (fun () ->
+            for i = 1 to 450 do
+              Remote.refetch (Remote.make apps (fun () -> "k" ^ ints i))
+            done)
+      in
+      dispose ();
+      whole 0 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|});
+      tick (fun () ->
+          check "the older answer is not read after many refetches of other keys" "ready CHANGED" (text_of "#apps");
+          finish ()))
+
+let older_page_optimistic finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  Option.iter
+    (fun r -> ignore (Remote.optimistic r ~change:(fun d -> d ^ "+change") (fun () -> Action.call act "x")))
+    !last_apps;
+  answer_json 1 {|{"ok":"y"}|};
+  tick (fun () ->
+      check "committed" "ready OLD+change" (text_of "#apps");
+      whole 0 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|});
+      tick (fun () ->
+          check "an older navigation keeps the commit" "ready OLD+change" (text_of "#apps");
+          ignore (click "#three" "");
+          whole 2 ({|<p>three</p>|} ^ apps_answer {|{"ok":"NEWER"}|});
+          tick (fun () ->
+              check "a newer one is read" "ready NEWER" (text_of "#apps");
+              finish ())))
+
+let cached_back_adopts finish =
+  layout_page `Before;
+  let page v = {|<p>p</p>|} ^ apps_answer ({|{"ok":"|} ^ v ^ {|"}|}) in
+  let h = [| ("yuka-outlet", "L0"); ("yuka-build", "b1"); ("cache-control", "max-age=60") |] in
+  ignore (click "#two" "");
+  resolve_headers 0 (page "ONE") 200 h;
+  tick (fun () ->
+      ignore (click "#three" "");
+      resolve_headers 1 (page "TWO") 200 h;
+      tick (fun () ->
+          check "the second page" "ready TWO" (text_of "#apps");
+          back (fun () ->
+              tick (fun () ->
+                  check "the cached page gives its answer" "ready ONE, 2" (text_of "#apps" ^ ", " ^ ints (calls ()));
+                  finish ()))))
+
+let no_answer_in_navigation layout finish =
+  layout_page layout;
+  ignore (click "#two" "");
+  whole 0 (apps_island "L0-i1" "loading" ^ apps_props "L0-i1");
+  tick (fun () ->
+      check "one request, no old answer" "ready OLD, loading, 2" (shown ());
+      answer_json 1 {|{"ok":"OWN"}|};
+      tick (fun () ->
+          check "its answer" "ready OLD, ready OWN, 2" (shown ());
+          finish ()))
+
+let outer_waits_through how close expected finish =
+  Yuka.stop ();
+  setup "";
+  nested_outlets ();
+  render ~islands:(runtime_registry [ apps_entry ]) ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0
+    (json_line (new_pending_island ^ {|<yuka-outlet data-k="L1" style="display:contents"><p>inner</p></yuka-outlet>|}));
+  let outer () = text_of {|yuka-island[data-id="L0-i1"] #apps|} in
+  tick (fun () ->
+      ignore (click "#three" "");
+      (match how with
+      | `Inner -> resolve_headers 1 {|<p id="in">in</p>|} 200 [| ("yuka-outlet", "L1"); ("yuka-build", "b1") |]
+      | `Overlay -> overlay_answer 1 {|<p id="in">in</p>|}
+      | `Failed -> reject_call 1);
+      tick (fun () ->
+          check "the newer navigation" (match how with `Failed -> "none" | _ -> "in") (text_of "#in");
+          check "the outer island waits, its stream is open" "loading, 2, false"
+            (outer () ^ ", " ^ ints (calls ()) ^ ", " ^ bools (call_aborted 0));
+          close ();
+          tick (fun () ->
+              check "the end of its stream" expected (outer () ^ ", " ^ ints (calls ()));
+              finish ())))
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -4428,6 +4815,41 @@ let all =
     ("partial response replaces the outlet", partial);
     ("a Remote of the kept layout reads the answer of its key that a navigation brings", kept_remote_adopts_answer);
     ("a Remote of the kept layout reads an answer of its key streamed after the shell", kept_remote_adopts_streamed_answer);
+    ("a pending answer of a new island is not read from a kept layout after the outlet", pending_answer_old_layout `After {|{"ok":"NEW"}|} "ready NEW");
+    ("the same, and the streamed answer is an error", pending_answer_old_layout `After {|{"error":{"kind":"not_found"}}|} "failed");
+    ("a pending answer of a new island, with the kept layout before the outlet, sends no request", pending_answer_old_layout `Before {|{"ok":"NEW"}|} "ready NEW");
+    ("the same with a streamed error", pending_answer_old_layout `Before {|{"error":{"kind":"not_found"}}|} "failed");
+    ("a stream that breaks with the answer pending: the new island sends its request", pending_answer_never_comes `After (fun () -> push_error 0));
+    ("a stream that ends with the answer pending: the new island sends its request", pending_answer_never_comes `Before (fun () -> push_text 0 "[]\n"; push_end 0));
+    ("a stream that broke before the swap: the new island sends its request", pending_answer_broken_before_swap);
+    ("an island in a fill before the pending answer it shares waits for it", pending_answer_fill_before_marker);
+    ("a pending answer of a new island is not read from the stream of a kept layout", pending_answer_other_stream);
+    ("a navigation requested before an action does not replace the invalidate after it", navigation_replaces_invalidate);
+    ("an older navigation does not replace an invalidate", older_navigation (fun () -> Remote.invalidate apps) false);
+    ("an older navigation does not replace a refetch", older_navigation refetch_apps false);
+    ("a streamed part of an older navigation does not replace an invalidate", older_navigation (fun () -> Remote.invalidate apps) true);
+    ("a streamed part of an older navigation does not replace a refetch", older_navigation refetch_apps true);
+    ("a navigation requested after an invalidate is read", newer_navigation (fun () -> Remote.invalidate apps) false);
+    ("a navigation requested after a refetch is read", newer_navigation refetch_apps false);
+    ("a streamed part of a navigation requested after an invalidate is read", newer_navigation (fun () -> Remote.invalidate apps) true);
+    ("a page prefetched before an invalidate does not replace its answer", prefetched_before_invalidate);
+    ("a page prefetched after an invalidate is read", prefetched_after_invalidate);
+    ("an invalidate while the answer of a new island streams replaces it", invalidate_while_answer_streams);
+    ("a page older than an invalidate: its new island joins the request", older_page_new_island);
+    ("a page older than an answered refetch: its new island sends a request", older_page_after_request);
+    ("an invalidate with no mounted use counts for the island of an older page", older_page_no_mounted_use);
+    ("a use that joins a refetch does not read an older navigation", older_page_joined_use);
+    ("an older navigation is not read after many refetches of other keys", older_page_many_keys);
+    ("an older navigation does not remove an optimistic commit", older_page_optimistic);
+    ("Back to a cached page gives its answer to a kept layout", cached_back_adopts);
+    ("a new island with no answer in its navigation, after the layout: one request", no_answer_in_navigation `Before);
+    ("a new island with no answer in its navigation, before the layout: one request", no_answer_in_navigation `After);
+    ("an outer island waits through a newer navigation (inner) and reads its answer", outer_waits_through `Inner (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
+    ("an outer island waits through a newer navigation (inner), and its stream breaks", outer_waits_through `Inner (fun () -> push_error 0) "loading, 3");
+    ("an outer island waits through a newer navigation (overlay) and reads its answer", outer_waits_through `Overlay (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
+    ("an outer island waits through a newer navigation (overlay), and its stream breaks", outer_waits_through `Overlay (fun () -> push_error 0) "loading, 3");
+    ("an outer island waits through a newer navigation (failed) and reads its answer", outer_waits_through `Failed (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
+    ("an outer island waits through a newer navigation (failed), and its stream breaks", outer_waits_through `Failed (fun () -> push_error 0) "loading, 3");
     ("overlay: shown over the page, Back removes it with no request, Forward shows it", overlay);
     ("overlay: Routes.current and the focus follow the overlay", route_overlay);
     ("overlay: replaced from inside, Browser.back loads the background, a background link closes it", overlay_replaced);

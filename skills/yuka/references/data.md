@@ -358,17 +358,22 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
   is written in the page, and the browser reads it with no request.
   After a client navigation, a use in a kept layout reads the answer of
   its key that the new page brings, so a layout island and a page island
-  with the same query show the same data.
+  with the same query show the same data. An island of the new page reads
+  only the answers of that navigation: it shows `Loading` while its answer
+  streams, and sends a request if the stream ends without it.
 - A `Network` or `Server` error is tried again two times, after 500 ms
   and 1500 ms (`?retry`). `?enabled` stops the query while it is false.
 - `Yuka.Remote.refetch remote` sends it again, for every use with the
   same input. `Yuka.Remote.invalidate query` sends again every use of the
   query on the page, for example after an action changed the data. The
   uses with the same input share one request: a use that starts waits on
-  the one in flight, and a refetch or an invalidate replaces it, so no
-  answer from before them is shown.
+  the one in flight, and a refetch or an invalidate replaces it. After
+  them, no use of the input reads an answer sent before them, also not one
+  of an older navigation or prefetch. This includes a use that starts
+  later: it waits on the request in flight or sends one.
 - `Yuka.Remote.optimistic` shows a change at once and removes it when
-  the action fails.
+  the action fails. When the action succeeds, the change stays, also when
+  a navigation sent before that brings an older answer.
 
 ## Show a status
 
