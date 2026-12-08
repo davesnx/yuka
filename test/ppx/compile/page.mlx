@@ -14,5 +14,6 @@ let view : Yuka.server Yuka.element =
     </Yuka.Client>
     <Yuka.Client start=(`Lazy `Visible)><Counter label="lazy" issue /></Yuka.Client>
     <Yuka.Client start=`Idle><Spinner loading=true /></Yuka.Client>
+    <Yuka.Client persist="tally"><Tally counts=[ 1; 2 ] label="n" /></Yuka.Client>
     <svg view_box="0 0 10 10"><circle cx="5" cy="5" r="4" stroke_dasharray="1 1" /></svg>
   </main>

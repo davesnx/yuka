@@ -44,5 +44,43 @@ let form_island async = runtime_island ~name:"Form" ~props:`Null (fun () -> form
 let slot_island () =
   runtime_island ~name:"Slotted" ~props:`Null (fun () -> slot_view (Some (field "slotted")))
 
+let holder_view slot = element "section" [] [ field "h"; runtime_slot slot ]
+
+(* The holder keeps its islands and its server content across navigations:
+   they build their ids under its key, and those of a streamed part come after
+   those of the shell. *)
+(* Server content, which the browser does not build. [each] is only in a
+   client element. *)
+let content_view async =
+  element "div" []
+    [
+      field "c1";
+      Await.make ~async ~loading:(field "cwait") ~children:(fun v -> element "section" [] [ field ("c" ^ v) ]) ();
+      Catch.make ~fallback:(fun ~error:_ ~reset:_ -> field "cfallback") ~children:(fun () -> field "caught") ();
+      field "c2";
+    ]
+
+let persisted async =
+  let holder key slot = runtime_island ~persist:key ~name:"Holder" ~props:`Null (fun () -> holder_view (Some slot)) in
+  element "main" []
+    [
+      field "page";
+      holder "k"
+        (fragment
+           [
+             field "content";
+             form_island async;
+             content_view async;
+             slot_island ();
+             holder "in" (field "inner");
+             Await.make ~async ~loading:(field "wait") ~children:(fun _ -> fragment [ field "part"; form_island async ]) ();
+             form_island async;
+           ]);
+      field "after";
+      (* One key is the start of the other: their own ids must still differ. *)
+      runtime_island ~persist:"f" ~name:"Form" ~props:`Null (fun () -> form_view async);
+      runtime_island ~persist:"f-3" ~name:"Form" ~props:`Null (fun () -> form_view async);
+    ]
+
 let page async = element "main" [] [ field "page"; form_island async; slot_island (); form_island async ]
 let answer async = element "div" [] [ field "nav"; form_island async ]

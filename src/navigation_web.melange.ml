@@ -667,10 +667,21 @@ external body_node : node -> node = "body" [@@mel.get]
 
 (* Keeps the body element and replaces its children: the router follows a streamed full page into
    the body element it held before the swap. *)
-let swap_page text =
+let parse_body text =
   let parsed = parse_html (dom_parser ()) text in
   set_document_title global_document (document_title parsed);
-  set_inner_html document_body (inner_html (body_node parsed))
+  body_node parsed
+
+let swap_page text = set_inner_html document_body (inner_html (parse_body text))
+
+(* Not DOMParser or <template>: they parse with scripting off, so the content
+   of a <noscript> would be elements, which load. *)
+let parse_fragment text =
+  let d = create_element global_document "div" in
+  set_inner_html d text;
+  d
+
+let parse_page text = parse_fragment (inner_html (parse_body text))
 
 let adopt_stylesheets () =
   if truthy document_body_null then (

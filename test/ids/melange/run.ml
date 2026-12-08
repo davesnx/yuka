@@ -71,10 +71,13 @@ let registry () =
     [
       runtime_entry ~name:"Form" (fun _ -> Ok (fun () -> Ids_cases.form_view !client_async));
       runtime_entry ~name:"Slotted" (fun _ -> Ok (fun () -> Ids_cases.slot_view None));
+      runtime_entry ~name:"Holder" (fun _ -> Ok (fun () -> Ids_cases.holder_view None));
     ]
 
 let start () = Yuka.render ~islands:(registry ()) ~navigation:false ()
-let not_page id = String.length id < 2 || String.sub id 0 2 <> "p-"
+(* The ids of server content, which the browser does not build: [p-N], and
+   [@key/N] in an island with [persist]. *)
+let not_page id = (String.length id < 2 || String.sub id 0 2 <> "p-") && not (String.contains id '/')
 let island_ids () = List.filter not_page (Array.to_list (input_ids ()))
 
 let page_is_sound name =
@@ -135,4 +138,5 @@ let () =
   check "late value: browser ids" "c- c- c- c-"
     (words (List.map (fun id -> String.sub id 0 2) (Ids_cases.take_seen ())));
   page_is_sound "late value";
+  hydrates "persisted" (read 3) (Async.return "done");
   if !failures > 0 then set_exit_code 1 else print_endline "ids: all passed"

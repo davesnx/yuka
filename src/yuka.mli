@@ -711,9 +711,9 @@ val runtime_stylesheet : string -> stylesheet
 (** The sheet served at this URL. *)
 
 val runtime_island :
-  ?start:start -> name:string -> props:Json.t -> (unit -> client element) -> server element
+  ?start:start -> ?persist:string -> name:string -> props:Json.t -> (unit -> client element) -> server element
 (** A client component placed in a server tree. The server prints its HTML
-    and its props. *)
+    and its props. [persist] is the key of [<Yuka.Client persist>]. *)
 
 val runtime_slot : server element option -> client element
 (** The children of an island: [Some] content on the server, [None] on the
@@ -771,6 +771,7 @@ module Private : sig
         props : Json.t;
         render : unit -> node;
         start : start;
+        persist : string option;
       }
     | Await : {
         async : 'a Async.t;

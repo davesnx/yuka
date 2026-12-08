@@ -127,7 +127,7 @@ let async c : 'a Async.t t =
       | j -> mismatch "async reference" j);
   }
 
-let state c : 'a State.read t =
+let state_to target what c : 'a State.read t =
   {
     encode = (fun s -> c.encode (State.peek s));
     decode =
@@ -135,8 +135,13 @@ let state c : 'a State.read t =
         Result.map
           (fun v ->
             let s = State.make v in
-            !state_target (fun j ->
-                match c.decode j with Ok v -> State.set s v | Error m -> Host.console_error ("yuka: Codec.state: " ^ m));
+            target (fun j ->
+                match c.decode j with
+                | Ok v -> State.set s v
+                | Error m -> Host.console_error ("yuka: " ^ what ^ ": " ^ m));
             State.read_only s)
           (c.decode j));
   }
+
+let state c = state_to (fun f -> !state_target f) "Codec.state" c
+let runtime_prop key c = state_to (fun f -> !prop_target key f) ("prop " ^ key) c

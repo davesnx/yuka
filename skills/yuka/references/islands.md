@@ -177,6 +177,67 @@ When the island starts, Yuka sends `input` and `change` to that control,
 so your `on_input` and `on_change` handlers update the State. A click
 before the page script runs is lost, with every start strategy.
 
+## Keeping an island across navigations
+
+By default a client navigation stops the islands of the part of the page it
+replaces and starts the islands of the new page, so their State starts over.
+Give an island a key with `persist` to keep it running instead:
+
+```ocaml
+<Yuka.Client persist="player"><Player track /></Yuka.Client>
+```
+
+When the new page has an island with the same key and the same component,
+Yuka moves the running island into its place: its State, its DOM nodes and
+its action calls in flight stay. When the new page has no such island, Yuka
+stops it as usual. `Yuka.stop` stops kept islands too.
+
+A kept island does not render again. A prop keeps the value of its first
+render, except a prop of type `Yuka.State.read`: Yuka sets that State to
+the value of the prop in the new page, so the island shows it. The server
+passes the plain value:
+
+```ocaml
+(* shared/todo_list.mlx *)
+let[@client] make ~(todos : Todo.t list Yuka.State.read) () = ...
+
+(* server/pages.mlx *)
+<Yuka.Client persist="todos"><Todo_list todos /></Yuka.Client>
+```
+
+An island is kept only once it has started. One that still waits for its
+start strategy is replaced by the island of the new page.
+
+The ids that an island with `persist` makes with `Yuka.with_unique_id`
+start with `@`, its key and `;`, as `@player;1`, on every page. The
+islands inside it make theirs under its key too, as `@player:1-1`, and so
+does the server content in its children, as `@player/1`. So a kept island
+and the new page never share an id. Two islands with one key on a page
+would.
+
+The islands inside a kept island, as in its children, keep running and
+keep the DOM nodes of the first page. A kept island also keeps the
+contexts it read: a `Yuka.Codec.state` context shows the value of the
+new page.
+
+Give each kept island its own key. Yuka takes the kept islands in document
+order:
+
+- One inside another kept island goes with it and is not placed on its
+  own. When the place of the outer island has an island with its key, it
+  gets that island's `Yuka.State.read` props; otherwise it keeps its props.
+  An island with its key elsewhere in the new page starts beside it, so
+  keep the same nesting on both pages.
+- One whose outer island has no place in the new page takes its own place.
+- One whose place is inside the place of another kept island goes away
+  with that place, and stops.
+
+The island with the key must be in the shell of the new page. One that
+only comes in a streamed part, under a `Yuka.Await` that waits, is too
+late: the kept island stops and the new one starts. A `Yuka.Await` that
+waits inside the place of a kept island changes nothing: the island keeps
+its DOM, and Yuka drops the part.
+
 ## Children
 
 A component takes children with `~children` and places them as any other

@@ -114,7 +114,7 @@ Yuka.Client with another prop:
   File "h6.mlx", line 1, characters 8-20:
   1 | let x = <Yuka.Client other=1><Counter a=1 /></Yuka.Client>
               ^^^^^^^^^^^^
-  Error: [yuka] Yuka.Client takes no props except start
+  Error: [yuka] Yuka.Client takes no props except start and persist
   [1]
 
 Yuka.Client without child:
@@ -162,7 +162,7 @@ let[@client] with a reserved argument:
   File "h10.mlx", line 1, characters 18-32:
   1 | let[@client] make ~(start : int) () = <p />
                         ^^^^^^^^^^^^^^
-  Error: [yuka] the argument 'start' is reserved for the start strategy
+  Error: [yuka] the arguments 'start' and 'persist' are reserved for <Yuka.Client>
   [1]
 
 SVG attribute on a tag that is not SVG:

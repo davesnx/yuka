@@ -122,7 +122,7 @@ open Base
       current = None; in_fill = false; answers = []; answered = []; select_value = None; form = None;
       csrf = None; sheets = []; held = []; context = None; shared = []; route_printed = false; contexts = 0;
       id_scope = "p-"; id_count = 0; page_scope = "p-"; page_count = 0;
-      invalid = []; invalid_focused = false }
+      invalid = []; invalid_focused = false; in_persist = None }
 
   let answer_script key json =
     "<script type=\"application/json\" data-yuka-answer=\"" ^ escape ~quote:true key ^ "\">"
@@ -368,14 +368,17 @@ open Base
           marker "<!--]-->"
       | Await { async; loading; failed; render; blocking } -> (
           let ids = next_id () ^ "-" in
+          let in_persist = s.in_persist in
           let in_ids f =
-            let scope = s.id_scope and count = s.id_count in
+            let scope = s.id_scope and count = s.id_count and outer = s.in_persist in
             let restore () =
               s.id_scope <- scope;
-              s.id_count <- count
+              s.id_count <- count;
+              s.in_persist <- outer
             in
             s.id_scope <- ids;
             s.id_count <- 0;
+            s.in_persist <- in_persist;
             match f () with
             | r ->
                 restore ();
@@ -504,9 +507,21 @@ open Base
           s.page_count <- s.id_count;
           s.id_scope <- scope;
           s.id_count <- count
-      | Island { name; props; render; start = strategy } ->
+      | Island { name; props; render; start = strategy; persist } ->
           s.islands <- s.islands + 1;
           let id = s.id_prefix ^ "i" ^ string_of_int s.islands in
+          (* Under the key of an island with [persist], not under the place in
+             the page, which a kept island takes from another island. [:] and
+             [/] are not in an encoded key. *)
+          let ids, inside =
+            match (persist, s.in_persist) with
+            | Some k, _ -> (persist_scope k, "")
+            | None, Some (base, n) ->
+                incr n;
+                let sc = base ^ ":" ^ string_of_int !n ^ "-" in
+                (sc, " data-scope=\"" ^ escape ~quote:true sc ^ "\"")
+            | None, None -> (id ^ "-", "")
+          in
           let direct = s.depth = 0 && not s.in_fill in
           (match s.entry with
           | Some tag ->
@@ -535,6 +550,8 @@ open Base
                | `Visible | `Lazy `Visible -> " data-start=\"visible\""
                | `Interaction | `Lazy `Interaction ->
                    " data-start=\"interaction\"")
+           ^ (match persist with None -> "" | Some k -> " data-persist=\"" ^ escape ~quote:true k ^ "\"")
+           ^ inside
            ^ (match scope with
                | [] -> ""
                | l -> " data-ctx=\"" ^ escape ~quote:true (String.concat " " (List.map (fun (n, i, _) -> n ^ "=" ^ i) l)) ^ "\"")
@@ -543,18 +560,30 @@ open Base
           let saved = snapshot s in
           s.depth <- s.depth + 1;
           s.answers <- [];
-          s.page_scope <- s.id_scope;
-          s.page_count <- s.id_count;
-          s.id_scope <- id ^ "-";
+          (match persist with
+          | Some k ->
+              s.page_scope <- persist_base k ^ "/";
+              s.page_count <- 0
+          | None ->
+              s.page_scope <- s.id_scope;
+              s.page_count <- s.id_count);
+          s.id_scope <- ids;
           s.id_count <- 0;
+          Option.iter (fun k -> s.in_persist <- Some (persist_base k, ref 0)) persist;
           let mine =
             match scoped (Scheduler.Island owner.env) (fun () -> go (render ())) with
             | () ->
                 s.depth <- s.depth - 1;
-                s.id_scope <- s.page_scope;
-                s.id_count <- s.page_count;
+                (match persist with
+                | Some _ ->
+                    s.id_scope <- saved.id_scope;
+                    s.id_count <- saved.id_count
+                | None ->
+                    s.id_scope <- s.page_scope;
+                    s.id_count <- s.page_count);
                 s.page_scope <- saved.page_scope;
                 s.page_count <- saved.page_count;
+                s.in_persist <- saved.in_persist;
                 let mine = s.answers in
                 s.answers <- saved.answers;
                 mine

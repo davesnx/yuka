@@ -2540,6 +2540,162 @@ let swap_aborts_island_queries finish =
       check "the query of the island it stopped is aborted" "true" (bools (call_aborted 0));
       finish ())
 
+let keeper_entry name =
+  runtime_entry ~name (fun json ->
+      match json with
+      | `Assoc fields ->
+          Result.map
+            (fun (n : int State.read) () ->
+              let clicks = State.make 0 in
+              element "button"
+                [ Yuka.attr "id" "k";
+                  on "click" (fun _ ->
+                      State.update clicks succ;
+                      ignore (Action.call ask "go")) ]
+                [ hole (fun () -> text (string_of_int (State.get clicks) ^ "/" ^ string_of_int (State.get n))) ])
+            (Codec.decode (Codec.runtime_prop "n" Codec.int) (Option.value (List.assoc_opt "n" fields) ~default:`Null))
+      | _ -> Error "expected an object")
+
+let keeper ?(name = "Keeper") ?(key = "k") id n =
+  {|<yuka-island data-name="|} ^ name ^ {|" data-id="|} ^ id ^ {|" data-persist="|} ^ key
+  ^ {|" style="display:contents"><button id="k">0/|} ^ string_of_int n
+  ^ {|</button></yuka-island><script type="application/json" data-yuka-props="|} ^ id ^ {|">{"n":|}
+  ^ string_of_int n ^ "}</script>"
+
+let hold_node : string -> unit = [%mel.raw "function (sel) { globalThis.__held = document.querySelector(sel) }"]
+let same_node : string -> bool = [%mel.raw "function (sel) { return globalThis.__held === document.querySelector(sel) }"]
+let held_connected : unit -> bool = [%mel.raw "function () { return globalThis.__held.isConnected }"]
+
+let keeper_page body =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body body;
+  render ~islands:(runtime_registry [ keeper_entry "Keeper"; keeper_entry "Other" ]) ()
+
+let persist_keeps_island finish =
+  keeper_page ({|<a id="two" href="/two">two</a>|} ^ keeper "i1" 1);
+  ignore (click "#k" "");
+  ignore (click "#k" "");
+  check "the island counts its clicks" "2/1" (attr_text "#k");
+  hold_node "#k";
+  ignore (click "#two" "");
+  resolve_call 2 (doc "Two" ({|<p id="two-page">two</p><p>x</p>|} ^ keeper "i3" 5)) "";
+  tick (fun () ->
+      check "the new page is in" "two-page" (attr "#two-page" "id");
+      check "the island keeps its node" "true" (bools (same_node "#k"));
+      check "the island keeps its state and gets the new prop" "2/5" (attr_text "#k");
+      check "the island takes the id of the new page" "i3" (attr "yuka-island" "data-id");
+      check "one island" "1" (ints (count_selector "yuka-island"));
+      check "its query is not aborted" "false" (bools (call_aborted 1));
+      ignore (click "#k" "");
+      check "the island still runs" "3/5" (attr_text "#k");
+      Yuka.stop ();
+      check "Yuka.stop stops a kept island" "true" (bools (call_aborted 3));
+      finish ())
+
+let persist_without_place finish =
+  keeper_page ({|<a id="two" href="/two">two</a>|} ^ keeper "i1" 1);
+  ignore (click "#k" "");
+  hold_node "#k";
+  ignore (click "#two" "");
+  resolve_call 1 (doc "Two" ({|<p id="two-page">two</p>|} ^ keeper ~key:"other" "i1" 5)) "";
+  tick (fun () ->
+      check "the old island is gone" "false" (bools (held_connected ()));
+      check "its query is aborted" "true" (bools (call_aborted 0));
+      check "the island of the new page starts" "0/5" (attr_text "#k");
+      ignore (click "#k" "");
+      check "and runs" "1/5" (attr_text "#k");
+      finish ())
+
+let persist_other_name finish =
+  keeper_page ({|<a id="two" href="/two">two</a>|} ^ keeper "i1" 1);
+  ignore (click "#k" "");
+  hold_node "#k";
+  ignore (click "#two" "");
+  resolve_call 1 (doc "Two" (keeper ~name:"Other" "i1" 5)) "";
+  tick (fun () ->
+      check "an island of another name is not kept" "false" (bools (held_connected ()));
+      check "the new one starts" "0/5" (attr_text "#k");
+      finish ())
+
+let persist_in_outlet finish =
+  keeper_page
+    ({|<a id="two" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p>|}
+    ^ keeper "i1" 1 ^ "</yuka-outlet>");
+  ignore (click "#k" "");
+  hold_node "#k";
+  ignore (click "#two" "");
+  resolve_headers 1 ({|<p id="new">new</p>|} ^ keeper "L0-i1" 7) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "the outlet is replaced" "new" (attr "#new" "id");
+      check "the island in the outlet is kept" "true" (bools (same_node "#k"));
+      check "with its state and the new prop" "1/7" (attr_text "#k");
+      check "its query is not aborted" "false" (bools (call_aborted 0));
+      finish ())
+
+let child_tags : string -> string =
+  [%mel.raw "function (sel) { return Array.from(document.querySelector(sel).children, function (c) { return c.tagName }).join(' ') }"]
+
+let hold_as : string -> string -> unit = [%mel.raw "function (name, sel) { globalThis['__' + name] = document.querySelector(sel) }"]
+let still : string -> string -> bool = [%mel.raw "function (name, sel) { return globalThis['__' + name] === document.querySelector(sel) }"]
+
+let persist_in_place finish =
+  keeper_page
+    ({|<main class="a" data-x="1"><h1 id="h">one</h1><div id="wrap">|} ^ keeper "i1" 1
+    ^ {|<p id="old">old</p></div></main><a id="two" href="/two">two</a>|});
+  ignore (click "#k" "");
+  hold_as "main" "main";
+  hold_as "wrap" "#wrap";
+  hold_as "h" "#h";
+  ignore (click "#two" "");
+  resolve_call 1
+    (doc "Two"
+       ({|<main class="b"><h1 id="h">two</h1><div id="wrap"><p id="new">new</p>|} ^ keeper "i2" 4 ^ {|</div></main>|}))
+    "";
+  tick (fun () ->
+      check "the ancestors of the island stay" "true true" (bools (still "main" "main") ^ " " ^ bools (still "wrap" "#wrap"));
+      check "an element off the path is new" "false" (bools (still "h" "#h"));
+      check "the new content is around the island" "two|new|1/4|none" (attr_text "#h" ^ "|" ^ attr_text "#new" ^ "|" ^ attr_text "#k" ^ "|" ^ attr "#old" "id");
+      check "the order of the new page" "H1 DIV|P YUKA-ISLAND SCRIPT" (child_tags "main" ^ "|" ^ child_tags "#wrap");
+      check "the attributes of a kept ancestor are those of the new page" "b|null" (attr "main" "class" ^ "|" ^ attr "main" "data-x");
+      check "nothing after the main" "0" (ints (count_selector "#two"));
+      finish ())
+
+let persist_moves_on_other_path finish =
+  keeper_page ({|<main><div id="wrap">|} ^ keeper "i1" 1 ^ {|</div></main><a id="two" href="/two">two</a>|});
+  ignore (click "#k" "");
+  hold_node "#k";
+  hold_as "main" "main";
+  ignore (click "#two" "");
+  resolve_call 1 (doc "Two" ({|<main><section id="sec">|} ^ keeper "i2" 4 ^ {|</section></main>|})) "";
+  tick (fun () ->
+      check "the island moved into the other path, with its state" "true|1/4" (bools (same_node "#k") ^ "|" ^ attr_text "#k");
+      check "it is in the section" "1" (ints (count_selector "#sec yuka-island"));
+      check "the main stays" "true" (bools (still "main" "main"));
+      check "the old wrapper is gone" "0" (ints (count_selector "#wrap"));
+      finish ())
+
+let persist_two_islands finish =
+  keeper_page
+    ({|<main><ul id="list"><li>a</li>|} ^ keeper "i1" 1 ^ {|<li>b</li>|}
+    ^ keeper ~name:"Other" ~key:"o" "i2" 2 ^ {|</ul></main><a id="two" href="/two">two</a>|});
+  ignore (click "yuka-island[data-name=Keeper] #k" "");
+  ignore (click "yuka-island[data-name=Other] #k" "");
+  ignore (click "yuka-island[data-name=Other] #k" "");
+  hold_as "list" "#list";
+  ignore (click "#two" "");
+  resolve_call 3
+    (doc "Two"
+       ({|<main><ul id="list"><li>c</li>|} ^ keeper "i5" 7 ^ keeper ~name:"Other" ~key:"o" "i6" 8 ^ {|<li>d</li></ul></main>|}))
+    "";
+  tick (fun () ->
+      check "the shared ancestor stays" "true" (bools (still "list" "#list"));
+      check "both keep their state and get their props" "1/7|2/8"
+        (attr_text "yuka-island[data-name=Keeper] #k" ^ "|" ^ attr_text "yuka-island[data-name=Other] #k");
+      check "the siblings of the new page" "c|d" (String.concat "|" (List.map attr_text [ "#list li:first-child"; "#list li:last-child" ]));
+      check "two islands" "2" (ints (count_selector "yuka-island"));
+      finish ())
+
 let action_clears finish =
   setup links;
   plain_start ();
@@ -5376,6 +5532,390 @@ let outer_waits_through how close expected finish =
               check "the end of its stream" expected (outer () ^ ", " ^ ints (calls ()));
               finish ())))
 
+let holder_entry = runtime_entry ~name:"Holder" (fun _ -> Ok (fun () -> element "section" [] [ runtime_slot None ]))
+
+let s_holder ?(key = "h") kids =
+  runtime_island ~persist:key ~name:"Holder" ~props:`Null (fun () -> element "section" [] [ runtime_slot (Some (fragment kids)) ])
+
+let s_keeper ?(key = "k") n =
+  runtime_island ~persist:key ~name:"Keeper" ~props:(`Assoc [ ("n", `Int n) ]) (fun () ->
+      element "button" [ Yuka.attr "id" "k" ] [ text ("0/" ^ ints n) ])
+
+let s_probe n = runtime_island ~name:"Probe" ~props:(`Int n) (fun () -> element "span" [] [ text "p" ])
+
+let printed nodes =
+  Private.print (Private.session ~streaming:false ~islands_only:true) (fun () -> Private.node (fragment nodes))
+
+let nested_page nodes =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="two" href="/two">two</a>|} ^ printed nodes);
+  render ~islands:(runtime_registry [ keeper_entry "Keeper"; holder_entry; probe_entry ]) ()
+
+let nested_swap nodes = resolve_call (calls () - 1) (doc "Two" (printed nodes)) ""
+
+let persist_route_context finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a><yuka-island data-name="Rt" data-id="i1" data-persist="r" style="display:contents" data-ctx="yuka.route=route"><b>start 1</b></yuka-island>|}
+    ^ route_script "/start?x=1" ^ props "i1");
+  render ~islands:(runtime_registry [ runtime_entry ~name:"Rt" (fun _ -> Ok rt_view) ]) ();
+  hold_node "b";
+  ignore (click "#two" "");
+  resolve_call 0
+    (doc "Two"
+       ({|<p id="two-page">two</p><yuka-island data-name="Rt" data-id="i1" data-persist="r" style="display:contents" data-ctx="yuka.route=route"><b>two</b></yuka-island>|}
+       ^ route_script "/two" ^ props "i1"))
+    "";
+  tick (fun () ->
+      check "the island is kept" "true|two-page" (bools (same_node "b") ^ "|" ^ attr "#two-page" "id");
+      check "a kept island reads the route of the new page" "two" (attr_text "b");
+      check "one route script in the document" "1" (ints (count_selector {|script[data-yuka-context="route"]|}));
+      finish ())
+
+let capture_logs : unit -> unit =
+  [%mel.raw
+    "function () { const l = globalThis.__logs = []; globalThis.__logs0 = [console.warn, console.error]; console.warn = console.error = function (m) { l.push(String(m)) } }"]
+
+(* The warnings and errors since [restart]. *)
+let logs : unit -> string =
+  [%mel.raw "function () { console.warn = globalThis.__logs0[0]; console.error = globalThis.__logs0[1]; return globalThis.__logs.join('|') }"]
+
+(* The id is also a text, which hydration compares. *)
+let uid_view () =
+  with_unique_id (fun id -> element "label" [ Yuka.attr "for" id ] [ text id; element "input" [ Yuka.attr "id" id ] [] ])
+
+let uid_entries = [ runtime_entry ~name:"Uid" (fun _ -> Ok uid_view) ]
+let uid_html nodes = Private.print (Private.session ~streaming:false ~islands_only:true) (fun () -> Private.node (fragment nodes))
+let s_uid ?persist () = runtime_island ?persist ~name:"Uid" ~props:`Null uid_view
+
+let ids_of : unit -> string =
+  [%mel.raw "function () { return Array.from(document.querySelectorAll('yuka-island label'), function (l) { return l.getAttribute('for') + '=' + l.querySelector('input').id }).join(' ') }"]
+
+let unique : string -> bool = [%mel.raw "function (ids) { const l = ids.split(' '); return new Set(l).size === l.length }"]
+
+let persist_unique_ids finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="two" href="/two">two</a>|} ^ uid_html [ s_uid ~persist:"my key" () ]);
+  render ~islands:(runtime_registry uid_entries) ();
+  hold_node "input";
+  ignore (click "#two" "");
+  resolve_call 0 (doc "Two" (uid_html [ s_uid (); s_uid ~persist:"my key" () ])) "";
+  tick (fun () ->
+      let ids = ids_of () in
+      check "the island is kept" "true" (bools (same_node "yuka-island[data-persist] input"));
+      check "the kept island and the new one have different element ids" "true" (bools (unique ids) ^ (if unique ids then "" else " " ^ ids));
+      Yuka.stop ();
+      capture_logs ();
+      render ~islands:(runtime_registry uid_entries) ();
+      check "after Yuka.stop and a new start, the ids are the same, with no mismatch" (ids ^ "|") (ids_of () ^ "|" ^ logs ());
+      finish ())
+
+let persist_child_ids_unique finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="two" href="/two">two</a>|} ^ uid_html [ s_holder [ s_uid (); s_uid () ] ]);
+  render ~islands:(runtime_registry (holder_entry :: uid_entries)) ();
+  hold_node "section input";
+  ignore (click "#two" "");
+  resolve_call 0 (doc "Two" (uid_html [ s_uid (); s_uid (); s_uid (); s_holder [ s_uid (); s_uid () ] ])) "";
+  tick (fun () ->
+      let ids = ids_of () in
+      check "the islands in the holder are kept" "true" (bools (same_node "section input"));
+      check "the islands in the kept holder and the new islands have different element ids" "true"
+        (bools (unique ids) ^ (if unique ids then "" else " " ^ ids));
+      Yuka.stop ();
+      capture_logs ();
+      render ~islands:(runtime_registry (holder_entry :: uid_entries)) ();
+      check "after Yuka.stop and a new start, the ids are the same, with no mismatch" (ids ^ "|") (ids_of () ^ "|" ^ logs ());
+      finish ())
+
+let input_ids : unit -> string = [%mel.raw "function () { return Array.from(document.querySelectorAll('input'), function (i) { return i.id }).join(' ') }"]
+let plain_holder kids = runtime_island ~name:"Holder" ~props:`Null (fun () -> element "section" [] [ runtime_slot (Some (fragment kids)) ])
+
+let persist_slot_ids_unique finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="two" href="/two">two</a>|} ^ uid_html [ s_holder [ uid_view (); plain_holder [ uid_view () ] ] ]);
+  render ~islands:(runtime_registry (holder_entry :: uid_entries)) ();
+  hold_node "section input";
+  ignore (click "#two" "");
+  resolve_call 0 (doc "Two" (uid_html [ uid_view (); uid_view (); s_holder [ uid_view (); plain_holder [ uid_view () ] ] ])) "";
+  tick (fun () ->
+      let ids = input_ids () in
+      check "the holder is kept" "true" (bools (same_node "section input"));
+      check "the server content in a kept island and the new page have different element ids" "true"
+        (bools (unique ids) ^ (if unique ids then "" else " " ^ ids));
+      finish ())
+
+let persist_streamed_keep finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="two" href="/two">two</a>|} ^ uid_html [ s_holder [ s_uid (); s_uid () ] ]);
+  render ~islands:(runtime_registry (holder_entry :: uid_entries)) ();
+  hold_node "section input";
+  ignore (click "#two" "");
+  let async, resolve, _ = Async.make () in
+  let session = Private.session ~streaming:true ~islands_only:true in
+  let wait = Await.make ~async ~loading:(text "wait") ~children:(fun () -> s_uid ()) () in
+  let shell = Private.print session (fun () -> Private.node (fragment [ s_uid (); s_holder [ s_uid (); wait; s_uid () ] ])) in
+  let pending = Private.take_pending session in
+  resolve ();
+  capture_logs ();
+  resolve_stream 0 [||];
+  push_text 0 (json_line (doc "Two" shell));
+  tick (fun () ->
+      check "the holder is kept with its islands" "true|filling" (bools (same_node "section input") ^ "|" ^ stream_state ());
+      List.iter (function Private.Pending_await { id; fill; _ } -> push_text 0 (part_line id (fill ())) | _ -> ()) pending;
+      push_text 0 "[]\n";
+      push_end 0;
+      tick (fun () ->
+          let ids = ids_of () in
+          check "the part for its place is dropped, the stream ends, nothing is logged" "true|2|done|true|"
+            (bools (same_node "section input") ^ "|" ^ ints (count_selector "section input") ^ "|" ^ stream_state () ^ "|"
+           ^ bools (unique ids) ^ "|" ^ logs ());
+          Yuka.stop ();
+          capture_logs ();
+          render ~islands:(runtime_registry (holder_entry :: uid_entries)) ();
+          check "after Yuka.stop and a new start, the ids are the same, with no mismatch" (ids ^ "|") (ids_of () ^ "|" ^ logs ());
+          finish ()))
+
+(* Yuka.stop, then a new start of the islands of the page as it is. *)
+let restart entries =
+  Yuka.stop ();
+  capture_logs ();
+  render ~islands:(runtime_registry entries) ()
+
+let th_view () =
+  let st = Context.get theme_ctx in
+  element "b" [] [ hole (fun () -> text (match st with Some s -> State.get s | None -> "none")) ]
+
+let th_island ?(persist = true) ?(key = "th") id ctx value =
+  {|<yuka-island data-name="Th" data-id="|} ^ id ^ {|"|} ^ (if persist then {| data-persist="|} ^ key ^ {|"|} else "")
+  ^ {| data-ctx="t=|} ^ ctx ^ {|" style="display:contents"><b>|} ^ value ^ {|</b></yuka-island>|}
+
+let persist_outlet_context finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents">|} ^ th_island "i1" "c1" "dark"
+    ^ context_script "c1" {|"dark"|} ^ props "i1" ^ "</yuka-outlet>");
+  render ~islands:(runtime_registry [ runtime_entry ~name:"Th" (fun _ -> Ok th_view) ]) ();
+  hold_node "b";
+  ignore (click "#two" "");
+  resolve_headers 0
+    (th_island "L0-i1" "L0-c1" "light" ^ context_script "L0-c1" {|"light"|} ^ props "L0-i1"
+    ^ th_island ~persist:false "L0-i2" "c1" "blue" ^ context_script "c1" {|"blue"|} ^ props "L0-i2")
+    200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "the island is kept" "true" (bools (same_node "yuka-island[data-persist] b"));
+      check "it reads the context of the new page, which has another id there" "light"
+        (attr_text "yuka-island[data-persist] b");
+      check "a new island whose context had the old id reads its own" "blue"
+        (attr_text "yuka-island:not([data-persist]) b");
+      check "the kept island keeps its id of the context" "t=c1" (attr "yuka-island[data-persist]" "data-ctx");
+      check "one script per id: the kept island's, the other one under a new id, the new page's" "1 1 1"
+        (String.concat " "
+           [ ints (count_selector {|script[data-yuka-context="c1"]|});
+             ints (count_selector {|script[data-yuka-context^="~"]|});
+             ints (count_selector {|script[data-yuka-context="L0-c1"]|}) ]);
+      restart [ runtime_entry ~name:"Th" (fun _ -> Ok th_view) ];
+      check "after Yuka.stop and a new start, the islands read the same values, with no mismatch" "light|blue|"
+        (attr_text "yuka-island[data-persist] b" ^ "|" ^ attr_text "yuka-island:not([data-persist]) b" ^ "|" ^ logs ());
+      finish ())
+
+let persist_moved_context finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a><a id="three" href="/three">three</a><yuka-outlet data-k="L0" style="display:contents"><div>|}
+    ^ th_island "i1" "c1" "dark" ^ context_script "c1" {|"dark"|} ^ props "i1" ^ "</div></yuka-outlet>");
+  render ~islands:(runtime_registry [ runtime_entry ~name:"Th" (fun _ -> Ok th_view) ]) ();
+  hold_node "b";
+  let answer value = "<section>" ^ th_island "L0-i1" "L0-c1" value ^ context_script "L0-c1" ({|"|} ^ value ^ {|"|}) ^ props "L0-i1" ^ "</section>" in
+  ignore (click "#two" "");
+  resolve_headers 0 (answer "light") 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "the island moved into the other path, and reads the new value" "true|1|light"
+        (bools (same_node "b") ^ "|" ^ ints (count_selector "section yuka-island") ^ "|" ^ attr_text "b");
+      check "it keeps its id of the context" "t=c1" (attr "yuka-island" "data-ctx");
+      ignore (click "#three" "");
+      resolve_headers 1 (answer "red") 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "the next navigation still reaches it" "true|red|t=c1" (bools (same_node "b") ^ "|" ^ attr_text "b" ^ "|" ^ attr "yuka-island" "data-ctx");
+          finish ()))
+
+let persist_contexts_become_one finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents">|} ^ th_island "i1" "c1" "dark"
+    ^ context_script "c1" {|"dark"|} ^ props "i1" ^ th_island ~key:"th2" "i2" "c2" "navy" ^ context_script "c2" {|"navy"|}
+    ^ props "i2" ^ "</yuka-outlet>");
+  render ~islands:(runtime_registry [ runtime_entry ~name:"Th" (fun _ -> Ok th_view) ]) ();
+  ignore (click "#two" "");
+  resolve_headers 0
+    (th_island "L0-i1" "L0-c1" "light" ^ context_script "L0-c1" {|"light"|} ^ props "L0-i1" ^ th_island ~key:"th2" "L0-i2" "L0-c1" "light"
+    ^ props "L0-i2")
+    200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "two kept islands whose contexts are one in the new page both read it" "light|light"
+        (attr_text {|yuka-island[data-persist="th"] b|} ^ "|" ^ attr_text {|yuka-island[data-persist="th2"] b|});
+      restart [ runtime_entry ~name:"Th" (fun _ -> Ok th_view) ];
+      check "after Yuka.stop and a new start, both still read it, with no mismatch" "light|light|"
+        (attr_text {|yuka-island[data-persist="th"] b|} ^ "|" ^ attr_text {|yuka-island[data-persist="th2"] b|} ^ "|" ^ logs ());
+      finish ())
+
+let persist_nested_context finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  let page href value =
+    printed
+      [ element "a" [ Yuka.attr "id" "go"; Yuka.attr "href" href ] [ text "go" ];
+        s_holder
+          [ Context.provide theme_ctx (State.read_only (State.make value)) (fun () ->
+                runtime_island ~persist:"th" ~name:"Th" ~props:`Null th_view) ] ]
+  in
+  set_body (page "/two" "dark");
+  render ~islands:(runtime_registry [ holder_entry; runtime_entry ~name:"Th" (fun _ -> Ok th_view) ]) ();
+  check "the context script is inside the holder" "1|dark" (ints (count_selector "section script[data-yuka-context]") ^ "|" ^ attr_text "b");
+  hold_node "b";
+  ignore (click "#go" "");
+  resolve_call 0 (doc "Two" (page "/three" "light")) "";
+  tick (fun () ->
+      check "a kept island in a kept island reads the context of the new page, whose script stays out" "true|light"
+        (bools (same_node "b") ^ "|" ^ attr_text "b");
+      ignore (click "#go" "");
+      resolve_call 1 (doc "Three" (page "/four" "red")) "";
+      tick (fun () ->
+          check "and on the next navigation" "true|red" (bools (same_node "b") ^ "|" ^ attr_text "b");
+          restart [ holder_entry; runtime_entry ~name:"Th" (fun _ -> Ok th_view) ];
+          check "after Yuka.stop and a new start, it reads the same value, with no mismatch" "red|" (attr_text "b" ^ "|" ^ logs ());
+          finish ()))
+
+let persist_children_restart finish =
+  State.set probe_runs 0;
+  nested_page [ s_holder [ s_probe 1 ] ];
+  ignore (click "#two" "");
+  nested_swap [ s_probe 5; s_holder [ s_probe 6 ] ];
+  tick (fun () ->
+      log_clear ();
+      restart [ keeper_entry "Keeper"; holder_entry; probe_entry ];
+      check "after Yuka.stop and a new start, the island in the kept holder starts with its props, the new one with its own"
+        "g0/1|g0/5|" (String.concat "|" (List.sort compare (String.split_on_char '|' (log_g ()))) ^ "|" ^ logs ());
+      finish ())
+
+let fire_over : string -> unit =
+  [%mel.raw "function (sel) { document.querySelector(sel).dispatchEvent(new window.Event('pointerover', { bubbles: true })) }"]
+
+let persist_waiting_child finish =
+  State.set probe_runs 0;
+  let probe n = runtime_island ~start:`Interaction ~name:"Probe" ~props:(`Int n) (fun () -> element "span" [] [ text "p" ]) in
+  nested_page [ s_holder [ probe 1 ] ];
+  check "the island in the holder waits" "" (log_g ());
+  ignore (click "#two" "");
+  capture_logs ();
+  nested_swap [ s_probe 5; s_holder [ probe 6 ] ];
+  tick (fun () ->
+      check "the new island starts" "g0/5" (log_g ());
+      fire_over "section span";
+      check "the island that waits in the kept holder starts at its trigger, with its props"
+        "g0/1|g0/5|" (String.concat "|" (List.sort compare (String.split_on_char '|' (log_g ()))) ^ "|" ^ logs ());
+      finish ())
+
+let persist_child_ids_restart finish =
+  setup "";
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="two" href="/two">two</a>|} ^ printed [ s_holder [ s_uid () ] ]);
+  render ~islands:(runtime_registry (holder_entry :: uid_entries)) ();
+  ignore (click "#two" "");
+  nested_swap [ s_uid (); s_holder [ s_uid () ] ];
+  tick (fun () ->
+      let ids = ids_of () in
+      check "the ids are unique" "true" (bools (unique ids) ^ (if unique ids then "" else " " ^ ids));
+      restart (holder_entry :: uid_entries);
+      check "after Yuka.stop and a new start, an island in a kept island builds the ids of its DOM" (ids ^ "|") (ids_of () ^ "|" ^ logs ());
+      finish ())
+
+let persist_nested_props_restart finish =
+  nested_page [ s_holder [ s_keeper 1 ] ];
+  ignore (click "#two" "");
+  nested_swap [ s_holder [ s_keeper 5 ] ];
+  tick (fun () ->
+      check "the kept island in the kept holder has its new props" "0/5" (attr_text "#k");
+      restart [ keeper_entry "Keeper"; holder_entry; probe_entry ];
+      check "after Yuka.stop and a new start, it starts with its new props" "0/5|" (attr_text "#k" ^ "|" ^ logs ());
+      ignore (click "#k" "");
+      check "and runs" "1/5" (attr_text "#k");
+      finish ())
+
+let persist_keeps_children finish =
+  State.set probe_runs 0;
+  nested_page [ s_holder [ s_probe 1 ] ];
+  check "the island inside the holder started" "g0/1" (log_g ());
+  hold_node "section span";
+  log_clear ();
+  ignore (click "#two" "");
+  nested_swap [ s_probe 9; s_probe 5; s_holder [ s_probe 6 ] ];
+  tick (fun () ->
+      check "the island inside the kept holder is kept" "true" (bools (same_node "section span"));
+      check "the new islands start with their own props, the one in the holder does not start again" "g0/9|g0/5" (log_g ());
+      log_clear ();
+      State.set probe_runs 1;
+      check "the kept one still runs" "g1/1|g1/5|g1/9" (String.concat "|" (List.sort compare (String.split_on_char '|' (log_g ()))));
+      finish ())
+
+let persist_nested_props finish =
+  nested_page [ s_holder [ s_keeper 1 ] ];
+  ignore (click "#k" "");
+  hold_node "#k";
+  ignore (click "#two" "");
+  nested_swap [ s_holder [ s_keeper 5 ] ];
+  tick (fun () ->
+      check "a kept island inside a kept island keeps its state and gets its new props" "true|1/5"
+        (bools (same_node "#k") ^ "|" ^ attr_text "#k");
+      finish ())
+
+let persist_nested_no_place finish =
+  nested_page [ s_keeper 1; s_holder [] ];
+  ignore (click "#k" "");
+  hold_node "#k";
+  ignore (click "#two" "");
+  nested_swap [ s_holder [ s_keeper 5 ] ];
+  tick (fun () ->
+      check "the place of the keeper went with the new holder, which the old one replaced" "0" (ints (count_selector "#k"));
+      check "the keeper that has no place stops" "false|true" (bools (held_connected ()) ^ "|" ^ bools (call_aborted 0));
+      finish ())
+
+let persist_outer_gone finish =
+  nested_page [ s_holder [ s_keeper 1 ] ];
+  ignore (click "#k" "");
+  hold_node "#k";
+  ignore (click "#two" "");
+  nested_swap [ s_keeper 5 ];
+  tick (fun () ->
+      check "a holder with no place goes, the keeper in it takes its own place" "0|true|1/5"
+        (ints (count_selector "section") ^ "|" ^ bools (same_node "#k") ^ "|" ^ attr_text "#k");
+      check "its query is not aborted" "false" (bools (call_aborted 0));
+      ignore (click "#k" "");
+      check "it still runs" "2/5" (attr_text "#k");
+      finish ())
+
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -5576,6 +6116,30 @@ let all =
     ("a pushState that throws", push_state_throws);
     ("a swap of the whole page does not abort an action call in flight", swap_keeps_actions);
     ("a swap of the whole page aborts the query calls of the islands it stops", swap_aborts_island_queries);
+    ("persist: a swap keeps the island with the key, its state, and gives its State props the new value", persist_keeps_island);
+    ("persist: an island whose key is not in the new page stops", persist_without_place);
+    ("persist: the key and the name must match", persist_other_name);
+    ("persist: an outlet swap keeps the island with the key", persist_in_outlet);
+    ("persist: the elements from the body down to a kept island stay, the rest is the new page", persist_in_place);
+    ("persist: on a path with other tags the kept island moves", persist_moves_on_other_path);
+    ("persist: two kept islands share their ancestors", persist_two_islands);
+    ("persist: a kept island reads the route of the new page after a swap of the whole page", persist_route_context);
+    ("persist: a kept island and a new island never have the same element ids", persist_unique_ids);
+    ("persist: the islands inside a kept island and the new islands never have the same element ids", persist_child_ids_unique);
+    ("persist: the server content in a kept island and the new page never have the same element ids", persist_slot_ids_unique);
+    ("persist: a streamed page keeps the island when a part for its place is still to come", persist_streamed_keep);
+    ("persist: a kept island in an outlet reads the context of the new page under its old id", persist_outlet_context);
+    ("persist: a kept island that moved keeps its id of the context over two navigations", persist_moved_context);
+    ("persist: two kept islands whose contexts are one in the new page both read it", persist_contexts_become_one);
+    ("persist: a kept island in a kept island reads the context whose script is inside the outer place", persist_nested_context);
+    ("persist: the islands inside a kept island keep running, the new page's islands get their own props", persist_keeps_children);
+    ("persist: a kept island inside a kept island gets its new props", persist_nested_props);
+    ("persist: after Yuka.stop, the islands inside a kept island start again with their props", persist_children_restart);
+    ("persist: after Yuka.stop, a kept island inside a kept island starts again with its new props", persist_nested_props_restart);
+    ("persist: an island that waits inside a kept island starts at its trigger", persist_waiting_child);
+    ("persist: after Yuka.stop, an island inside a kept island builds the element ids of its DOM", persist_child_ids_restart);
+    ("persist: a kept island whose place is inside another kept island's place stops", persist_nested_no_place);
+    ("persist: a kept island inside a kept island with no place takes its own place", persist_outer_gone);
     ("a navigation waits for the prefetch in flight", waits_for_prefetch);
     ("view transitions when enabled", transitions_on);
     ("no view transition by default or without the API", transitions_off);
