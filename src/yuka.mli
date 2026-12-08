@@ -493,13 +493,81 @@ module Action : sig
         detail is in the server log.
       - [Error (Network message)]: no answer. [message] is ["cancelled"] when {!stop}
         aborted the request; a query tied to an owner that {!stop} disposes stays [Pending].
-      - [Error (Protocol message)]: the answer or the output did not decode. *)
+      - [Error (Protocol message)]: the answer or the output did not decode, or
+        the output codec raised. *)
 
   val start : ('i, 'o, _) t -> 'i -> ('o, Status.error) result Async.t * (unit -> unit)
   (** Like {!call}, with the function that aborts the call, and with no tie to an
       owner. After the abort, the [Async] stays [Pending] and a late answer is
       dropped; an abort after the answer does nothing. The server may already
       have run the action. On the server, the abort only drops the answer. *)
+
+  type 'i pending = 'i Action.pending = {
+    input : 'i;  (** The input of the call. *)
+    phase : [ `Sending | `Reloading ];
+        (** [`Sending] until the answer. [`Reloading] after a success, while
+            the callbacks of the call run and then while a navigation is in
+            flight. *)
+  }
+
+  val pending : ('i, _, _) t -> 'i pending list State.read
+  (** The calls of this {!mutation} or form action that the page has made
+      and whose change the page may not show yet, oldest first, for an
+      optimistic view of them. They are the {!call}s and {!start}s of this
+      action value, and the submits of a {!Form.make} without [run], in the
+      browser. With [run], only the calls of the action that [run] makes are
+      in the list, each until its own answer and navigation. A {!query} is
+      never in it, and on the server it is always empty.
+
+      Call it in a component body. While an island hydrates, the list is
+      empty, as in the HTML of the server, and it has the calls in flight
+      right after, in the same task.
+
+      A call is [`Sending] until its answer. A failed call (an error or field
+      errors) leaves the list, then its callbacks run and its form shows the
+      error. The abort function of {!start}, before the answer, takes the
+      call out of the list, and its callbacks do not run. A call that succeeded becomes
+      [`Reloading], then its callbacks run: the callbacks of its [Async], or
+      for a form its [on_ok], [redirect] or {!Browser.refresh}. After them,
+      also when one raises, it leaves at once when no navigation is in
+      flight, else when none is in flight any more. That navigation is the
+      one that the callbacks started, or any other one, also one whose page
+      was requested before the answer. When another navigation replaces it,
+      the call stays until that one ends. When the callbacks keep the answer
+      in a State of their own, draw only the [`Sending] calls, so that the
+      change does not show twice.
+
+      A client navigation takes the call out of the list just before it puts
+      in the new page, in the same task. The browser does not paint between
+      the two, so when the new page has the change, the change shows with no
+      gap. An effect on the list still sees the old page then.
+
+      There is a gap, or the change does not show until the next navigation
+      or {!Browser.refresh} that brings it, in these cases:
+
+      - The new page does not replace the list: the form is in an overlay
+        over it, or the list is in a layout that stays.
+      - During the refresh, the user follows a link to a fragment of the
+        page, goes Back to an entry of the page shown, or opens or closes an
+        overlay: the refresh is aborted.
+      - The page streams and the list is in a pending {!Await}: the call
+        leaves at the first part of the page. [blocking=`Yes] makes the page
+        wait for the list.
+      - The navigation becomes a full page load (no client navigation, a URL
+        of another site, a failed fetch): the call leaves before the browser
+        leaves the page.
+      - The navigation in flight was requested before the change, and the
+        callbacks started none.
+      - The form is gone when its answer comes: it then runs no [on_ok],
+        follows no redirect, does not refresh and shows no error. So the view
+        of the list must not remove the form: hide it with [hidden]. The page
+        of a first submit also replaces the form of a second one that is
+        still [`Sending]; the second one stays in the list on the new page
+        and leaves at its answer, or, when it succeeded and a navigation is
+        in flight then, when none is in flight any more.
+
+      An exception of a reader of the list that no island and no {!Catch}
+      takes goes to [console.error]; the call goes on. *)
 end
 
 module Remote = Remote
@@ -576,9 +644,6 @@ type runtime_template
 (** A compiled element tree: the ppx makes one per lowercase JSX tree, at
     the top of the module. *)
 
-type 'kind runtime_part
-(** The value of one part of a {!type-runtime_template}. *)
-
 type runtime_entry
 (** What the browser knows about an island. The island modules expose it
     as [register]. *)
@@ -600,6 +665,13 @@ val runtime_hole_attr : string -> (unit -> string option) -> 'kind attribute
     not refuse [to], [from], [values] and [by], which are URL names only on
     SVG animation elements: there the client checks the value, or raises
     [Failure] when the app links no URL check. *)
+
+val runtime_attr_checked : string -> string -> 'kind attribute
+val runtime_hole_attr_checked : string -> (unit -> string option) -> 'kind attribute
+val runtime_call_attr_checked : string -> ('a -> string) -> 'a -> 'kind attribute
+(** {!runtime_attr}, {!runtime_hole_attr} and {!runtime_call_attr} without
+    the runtime name check, for a literal name that the ppx proved those
+    functions accept. *)
 
 val runtime_url_attr : string -> string -> string -> 'kind attribute
 val runtime_url_hole_attr : string -> string -> (unit -> string option) -> 'kind attribute
@@ -634,15 +706,6 @@ val runtime_template :
     The browser clones [html] as given and the server prints a fixed
     [srcdoc] or [base] [href] as given. The client decodes [code] only to
     hydrate and in a dev build. Part numbers count from 0. *)
-
-val runtime_child : 'kind element -> 'kind runtime_part
-val runtime_attribute : 'kind attribute -> 'kind runtime_part
-val runtime_attribute_option : 'kind attribute option -> 'kind runtime_part
-(** [None] writes no attribute. *)
-
-val runtime_instance : runtime_template -> 'kind runtime_part array -> 'kind element
-(** The tree of the template with its parts filled in. It prints and
-    hydrates as the same tree made with {!val-element}. *)
 
 val runtime_stylesheet : string -> stylesheet
 (** The sheet served at this URL. *)
@@ -954,7 +1017,7 @@ module Private : sig
     alt_key : Event.t -> bool;
     client_x : Event.t -> float;
     client_y : Event.t -> float;
-    navigate : replace:bool -> keep_scroll:bool -> string -> unit;
+    navigate : replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit;
     refresh : unit -> unit;
     focus : string -> unit;
     scroll_into_view : string -> unit;
@@ -1034,6 +1097,20 @@ module Private : sig
       name, the expected and the found node, and a short path. Returns a
       function that stops all effects and handlers. Browser only. *)
 end
+
+type 'kind runtime_part = private Private.part
+(** The value of one part of a {!type-runtime_template}. A private
+    abbreviation, so that the array of parts that the ppx writes is built
+    as an array of blocks, without the run-time check for floats. *)
+
+val runtime_child : 'kind element -> 'kind runtime_part
+val runtime_attribute : 'kind attribute -> 'kind runtime_part
+val runtime_attribute_option : 'kind attribute option -> 'kind runtime_part
+(** [None] writes no attribute. *)
+
+val runtime_instance : runtime_template -> 'kind runtime_part array -> 'kind element
+(** The tree of the template with its parts filled in. It prints and
+    hydrates as the same tree made with {!val-element}. *)
 
 (**/**)
 
@@ -1244,7 +1321,10 @@ val render :
       [data-yuka-replace] attribute replaces the current history entry, as
       [Browser.navigate ~replace:true]. A link with a [data-yuka-keep-scroll]
       attribute keeps the scroll position, as
-      [Browser.navigate ~keep_scroll:true]. The clicked link has a
+      [Browser.navigate ~keep_scroll:true]. A link with
+      [data-yuka-transition="off"] shows its page with no view transition,
+      as [Browser.navigate ~transition:false]; with another value it runs
+      one, as [Browser.navigate ~transition:true]. The clicked link has a
       [data-yuka-pending] attribute until the new page (or the first part
       of a streamed page) is shown, the navigation fails or becomes a full
       page load, or a newer navigation starts.
@@ -1376,7 +1456,9 @@ val render :
     updates the page.
 
     With [~transitions:true], where [document.startViewTransition] exists,
-    the page update runs inside a view transition, and [<html>] has
+    the page update runs inside a view transition (a navigation can
+    override it with [Browser.navigate ~transition] or a
+    [data-yuka-transition] link attribute), and [<html>] has
     [data-yuka-nav="push"], ["back"] or ["forward"] until the last one
     ends. The URL, history and navigation state change before the
     transition starts; an exception in the update is thrown again in a
@@ -1809,6 +1891,17 @@ module Server : sig
     | Stream of ((string -> unit Async.t) -> unit Async.t)
         (** The adapter calls the function with its write function and ends
             the response when the result settles. *)
+    | Fixed of { length : int; write : (string -> int -> int -> unit) -> unit }
+        (** A body of exactly [length] bytes, sent with [content-length] and
+            held in a pooled buffer: the cycle answers a settled page with it.
+            The adapter calls [write] once with a sink that copies [len] bytes
+            of the string from [off] before it returns; the buffer goes back
+            to the pool when [write] returns, so the string must not be kept.
+            An adapter that needs one string uses {!fixed_to_string}. *)
+
+  val fixed_to_string : length:int -> ((string -> int -> int -> unit) -> unit) -> string
+  (** [fixed_to_string ~length write]: the bytes of a [Fixed] body as one
+      string. It calls [write]. *)
 
   type response = private { status : int; headers : (string * string) list; body : body }
   (** A handler's answer. A header name may repeat (two [set-cookie]). A
@@ -2130,7 +2223,7 @@ module Server : sig
           ends the response normally. When the error page itself fails, the
           answer is a plain-text 500. Every answer to [HEAD] has an empty
           body. A [HEAD] on a page renders it as for [GET]: when the [GET]
-          answer is one string, [HEAD] has its [content-length]; when [GET]
+          answer is one string or [Fixed], [HEAD] has its [content-length]; when [GET]
           streams, so does [HEAD], with no body. For a file, the cycle
           answers 200 with the headers it knows (no [content-type] for a
           client or public file) when [exists] says so, else the plain 404.
@@ -2177,8 +2270,8 @@ module Server : sig
 
   (** {2 Prerender}
 
-      The pure parts of a prerender; [Yuka_dream.prerender] runs them with
-      a server. *)
+      The pure parts of a prerender; [Yuka_server.prerender] and
+      [Yuka_dream.prerender] run them with a server. *)
 
   module Prerender : sig
     val config : config -> config

@@ -69,9 +69,10 @@ demo-bundle: demo-build ## Bundle the demo client with esbuild
 	BUILD_DIR=$(BUILD_DIR) demo/async-feed/bundle.sh
 	BUILD_DIR=$(BUILD_DIR) demo/posters/bundle.sh
 	BUILD_DIR=$(BUILD_DIR) demo/infinite-scroll/bundle.sh
+	BUILD_DIR=$(BUILD_DIR) demo/crate/bundle.sh
 
 .PHONY: demo-serve
-demo-serve: demo-build ## Serve the demos on PORT: the list at /, Mini Linear at /mini-linear, Async at /async-feed, Posters at /posters, Infinite scroll at /infinite-scroll
+demo-serve: demo-build ## Serve the demos on PORT: the list at /, Mini Linear at /mini-linear, Async at /async-feed, Posters at /posters, Infinite scroll at /infinite-scroll, Crate at /crate
 	$(BUILD_DIR)/default/demo/mini-linear/server/demo_server.exe --port $(PORT) --base /mini-linear
 
 .PHONY: async-feed-serve
@@ -86,6 +87,10 @@ posters-serve: demo-build ## Serve the Posters demo alone, at the root, on PORT
 infinite-scroll-serve: demo-build ## Serve the Infinite scroll demo alone, at the root, on PORT
 	$(BUILD_DIR)/default/demo/infinite-scroll/server/infinite_scroll_server.exe --port $(PORT)
 
+.PHONY: crate-serve
+crate-serve: demo-build ## Serve the Crate demo alone, at the root, on PORT
+	$(BUILD_DIR)/default/demo/crate/server/crate_server.exe --port $(PORT)
+
 .PHONY: demo-dev
 demo-dev: ## Run the demo under yuka dev: rebuild, restart and reload the browser on change (PORT)
 	$(DUNE) build --profile=dev ./gen/yuka_cli.exe
@@ -95,6 +100,7 @@ demo-dev: ## Run the demo under yuka dev: rebuild, restart and reload the browse
 	  --assets $(BUILD_DIR)/default/demo/async-feed/static --assets $(BUILD_DIR)/default/demo/async-feed/client/out \
 	  --assets $(BUILD_DIR)/default/demo/posters/static --assets $(BUILD_DIR)/default/demo/posters/client/out \
 	  --assets $(BUILD_DIR)/default/demo/infinite-scroll/static --assets $(BUILD_DIR)/default/demo/infinite-scroll/client/out \
+	  --assets $(BUILD_DIR)/default/demo/crate/static --assets $(BUILD_DIR)/default/demo/crate/client/out \
 	  -- $(BUILD_DIR)/default/demo/mini-linear/server/demo_server.exe --port $(PORT) --base /mini-linear
 
 .PHONY: demo-test
@@ -208,11 +214,12 @@ dev-packages: ## List opam packages the benchmarks and the demo need that are no
 
 # dune 3.25.0 with https://github.com/ocaml/dune/pull/16699, 16939 and 16941; Melange 7.0.1-55 with
 # https://github.com/melange-re/melange/pull/2211, for https://github.com/ocaml/dune/issues/17020; ochre with
-# https://github.com/davesnx/ochre/pull/6, which ochre 1.1.0 lacks: its Oniguruma stubs return wrong matches after a GC
+# https://github.com/davesnx/ochre/pull/6, which ochre 1.1.0 lacks: its Oniguruma stubs return wrong matches after a GC;
+# ache at a commit, as its main changes Ache_lwt (the CI step "Rebuild ache at its pin" rebuilds a cached ache)
 .PHONY: pin-list
 pin-list: ## List pinned dependencies, one "<name> <target>" per line
-	@echo "ache git+https://github.com/davesnx/ache.git#main"
-	@echo "ache-lwt git+https://github.com/davesnx/ache.git#main"
+	@echo "ache git+https://github.com/davesnx/ache.git#bc21f0ea96318909e6cd8eedcde215d7877c63f9"
+	@echo "ache-lwt git+https://github.com/davesnx/ache.git#bc21f0ea96318909e6cd8eedcde215d7877c63f9"
 	@echo "cows git+https://github.com/syaiful6/cows.git#fc74ab9f372adf6b19d00feec60e4bc669ea10a8"
 	@echo "dune.3.25.0 git+https://github.com/davesnx/dune.git#1e6f26d4d6615e0d2770977a00d2f654fcc4dba3"
 	@echo "melange.7.0.1-55 git+https://github.com/davesnx/melange.git#16162e70268bf63cab1e12fd14f49f8d06983cf6"

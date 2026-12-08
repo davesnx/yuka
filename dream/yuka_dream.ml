@@ -60,6 +60,8 @@ module Adapter = struct
     to_async
       (match body with
       | Yuka.Server.String text -> Dream.respond ~code:status ~headers text
+      | Yuka.Server.Fixed { length; write } ->
+          Dream.respond ~code:status ~headers (Yuka.Server.fixed_to_string ~length write)
       | Yuka.Server.Stream f ->
           Dream.stream ~code:status ~headers (fun stream ->
               to_lwt
@@ -146,6 +148,7 @@ let is_html response =
 let drain (r : Yuka.Server.response) =
   match r.body with
   | Yuka.Server.String text -> Yuka.Async.return text
+  | Yuka.Server.Fixed { length; write } -> Yuka.Async.return (Yuka.Server.fixed_to_string ~length write)
   | Yuka.Server.Stream f ->
       let b = Buffer.create 4096 in
       Yuka.Async.map

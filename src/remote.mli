@@ -21,9 +21,14 @@ val make :
     is aborted.
 
     - The key of a request is the query name and the JSON of the input;
-      the query runs again only when the key changes. A new key,
-      {!refetch} or {!invalidate} aborts the request in flight, and only
-      the latest request writes the status.
+      the query runs again only when the key changes. The uses of a key
+      share one request in flight: a use that starts (mounted with no
+      answer in the page, enabled, a new key) waits on it, and
+      {!refetch} or {!invalidate} replaces it. After them, no use of the
+      key reads an answer sent before them, also one that a navigation or
+      a prefetch brings later, and also a use that starts later: it waits
+      on the request in flight or sends one. A use that moves on stops
+      waiting, and the request is aborted when no use waits on it.
     - [enabled ()] false gives [Idle] and aborts the request.
     - [Network] and [Server] errors are tried again by [retry] (default
       {!default_retry}); the others fail at once.
@@ -32,7 +37,13 @@ val make :
       [Loading None]. Inside an island the answer is written in the page
       ([<script data-yuka-answer>], after the island), and the client
       reads it on the first run instead of sending a request; a pending
-      answer is streamed later.
+      answer is streamed later, and the status is [Loading] until it
+      comes. If the stream ends without it, the client sends the request.
+      An island that a client navigation brings reads only the answers
+      of that navigation, not those of a kept layout. A use that stays on
+      the screen (in a kept layout) also reads an answer of its key that
+      came with the new content, also one streamed later; an error answer
+      does not replace its data.
     - Outside the browser and outside a render (tests), it calls the
       implementation directly. *)
 
@@ -41,10 +52,13 @@ val state : 'o t -> 'o Status.t State.read
     Read it with {!State.get}. *)
 
 val refetch : 'o t -> unit
-(** Sends the request again (the manual retry after [Failed]). *)
+(** Sends the request again (the manual retry after [Failed]), for every
+    use with the same key, with one request and this use's [retry]. *)
 
 val invalidate : (_, _, [ `Query ]) Action.t -> unit
-(** {!refetch} every mounted use of this query, for every input. *)
+(** Sends again every mounted use of this query, for every input, with one
+    request per key: the uses with the same input share it, with the
+    [retry] of the first. *)
 
 val optimistic :
   ?commit:('r -> 'o -> 'o) ->
@@ -57,4 +71,5 @@ val optimistic :
     removed and the data becomes [commit result data] (default
     [change data]); on [Error] or a failed [Async] the change is removed
     (rollback). A new answer while the change is pending gets the change
-    on top. The result is the [Async] of [run ()]. *)
+    on top. After [Ok], an answer of a navigation or a prefetch sent before
+    it is not read, as after {!refetch}. The result is the [Async] of [run ()]. *)

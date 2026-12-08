@@ -798,6 +798,65 @@ let partial finish =
       check "outer kept, inner stopped, new running" "g1/3|g1/1" (log_g ());
       finish ())
 
+let apps = Action.query ~name:"apps" ~input:Codec.string ~output:Codec.string
+
+let last_apps = ref None
+
+let apps_entry =
+  runtime_entry ~name:"Apps" (fun json ->
+      Result.map
+        (fun () () ->
+          let r = Remote.make apps (fun () -> "x") in
+          last_apps := Some r;
+          element "b" [ Yuka.attr "id" "apps" ]
+            [
+              hole (fun () ->
+                  text
+                    (match State.get (Remote.state r) with
+                    | Status.Ready { data; _ } -> "ready " ^ data
+                    | Status.Loading _ -> "loading"
+                    | Status.Failed _ -> "failed"
+                    | Status.Idle -> "idle"));
+            ])
+        (Codec.decode Codec.unit json))
+
+let apps_answer json = {|<script type="application/json" data-yuka-answer="r:apps &quot;x&quot;">|} ^ json ^ "</script>"
+
+let text_of : string -> string =
+  [%mel.raw "function (sel) { const e = document.querySelector(sel); return e ? e.textContent : 'none' }"]
+
+let kept_remote_adopts_answer finish =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a><yuka-island data-name="Apps" data-id="i1" style="display:contents"><b id="apps">ready OLD</b></yuka-island>|}
+    ^ apps_answer {|{"ok":"OLD"}|}
+    ^ {|<script type="application/json" data-yuka-props="i1">null</script><yuka-outlet data-k="L0" style="display:contents"><p>one</p></yuka-outlet>|}
+    );
+  render ~islands:(runtime_registry [ apps_entry ]) ();
+  let hydrated = text_of "#apps" in
+  ignore (click "#two" "");
+  resolve_headers 0
+    ({|<p>two</p><yuka-island data-name="Apps" data-id="L0-i1" style="display:contents"><b id="apps">ready NEW</b></yuka-island>|}
+    ^ apps_answer {|{"ok":"NEW"}|}
+    ^ {|<script type="application/json" data-yuka-props="L0-i1">null</script>|})
+    200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "hydrated from the first answer" "ready OLD" hydrated;
+      check "the kept island reads the navigation's answer" "ready NEW" (text_of "body > yuka-island #apps");
+      check "the new island reads it too" "ready NEW" (text_of "yuka-outlet #apps");
+      check "no fetch but the navigation" "1" (ints (calls ()));
+      ignore (click "#two" "");
+      resolve_headers 1
+        ({|<p>three</p>|} ^ apps_answer {|{"error":{"kind":"server"}}|})
+        200
+        [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "an error answer keeps the data" "ready NEW" (text_of "body > yuka-island #apps");
+          check "still no fetch" "2" (ints (calls ()));
+          finish ()))
+
 let count_selector : string -> int = [%mel.raw "function (sel) { return document.querySelectorAll(sel).length }"]
 
 let resolve_stream : int -> (string * string) array -> unit =
@@ -860,6 +919,30 @@ let pending_link finish =
               stop ();
               check "cleared by stop" "null" (pending "#home");
               finish ())))
+
+let kept_remote_adopts_streamed_answer finish =
+  Yuka.stop ();
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a><yuka-island data-name="Apps" data-id="i1" style="display:contents"><b id="apps">ready OLD</b></yuka-island>|}
+    ^ apps_answer {|{"ok":"OLD"}|}
+    ^ {|<script type="application/json" data-yuka-props="i1">null</script><yuka-outlet data-k="L0" style="display:contents"><p>one</p></yuka-outlet>|}
+    );
+  render ~islands:(runtime_registry [ apps_entry ]) ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0
+    (json_line {|<p id="new">two</p><script type="application/json" data-yuka-answer="r:apps &quot;x&quot;" data-pending></script>|});
+  tick (fun () ->
+      check "shell shown" "two" (text_of "#new");
+      check "a pending answer keeps the data" "ready OLD" (text_of "#apps");
+      push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|}));
+      tick (fun () ->
+          check "the kept island reads the streamed answer" "ready NEW" (text_of "#apps");
+          check "no fetch but the navigation" "1" (ints (calls ()));
+          push_end 0;
+          tick finish))
 
 let streamed finish =
   Yuka.stop ();
@@ -2425,6 +2508,38 @@ let cached_stale_build finish =
           check "another build is a full load" "assign" (log_read ());
           finish ()))
 
+let swap_keeps_actions finish =
+  setup links;
+  plain_start ();
+  let saved = Action.call act "x" in
+  ignore (click "#l" "");
+  resolve_call 1 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      check "the whole page was swapped" (page "<p>two</p>") (body_html ());
+      check "the call is not aborted" "false" (bools (call_aborted 0));
+      resolve_with 0 {|{"ok":"y"}|} "" 200 "application/json";
+      tick (fun () ->
+          check "the call gets its answer" "true" (bools (Async.status saved = Async.Done (Ok "y")));
+          let _ = Action.call act "z" in
+          Yuka.stop ();
+          check "Yuka.stop aborts a call in flight" "true" (bools (call_aborted 2));
+          finish ()))
+
+let swap_aborts_island_queries finish =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<a id="two" href="/two">two</a>|}
+    ^ {|<yuka-island data-name="Actor" data-id="i1" style="display:contents"><button id="outer">act</button></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|});
+  render ~islands:(runtime_registry [ actor_entry ]) ();
+  ignore (click "#outer" "");
+  ignore (click "#two" "");
+  resolve_call 1 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      check "the whole page was swapped" (page "<p>two</p>") (body_html ());
+      check "the query of the island it stopped is aborted" "true" (bools (call_aborted 0));
+      finish ())
+
 let action_clears finish =
   setup links;
   plain_start ();
@@ -2448,6 +2563,560 @@ let action_clears finish =
                   ignore (click "#l" "");
                   check "a successful action clears the cache" "5" (ints (calls ()));
                   finish ()))))
+
+let other_act = Action.mutation ~name:"other_act" ~input:Codec.string ~output:Codec.string
+
+let pending_calls pending =
+  String.concat ","
+    (List.map
+       (fun { Action.input; phase } -> input ^ match phase with `Sending -> ":sending" | `Reloading -> ":reloading")
+       (State.peek pending))
+
+let action_pending finish =
+  setup (page {|<h1 id="h">one</h1><a id="l" href="/two">two</a>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let shown () = pending_calls pending in
+  ignore (Action.call other_act "x");
+  let failed = Action.call act "a" in
+  check "only the calls of the action, sending until the answer" "a:sending" (shown ());
+  ignore (click "#l" "");
+  resolve_with 1 {|{"error":"no"}|} "" 400 "application/json";
+  tick (fun () ->
+      check "the call failed" "true" (bools (Async.status failed = Async.Done (Error (Status.Rejected "no"))));
+      check "a failed call leaves at once, also while a navigation runs" "" (shown ());
+      resolve_with 0 {|{"ok":"y"}|} "" 200 "application/json";
+      resolve_call 2 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          let _, abort = Action.start act "b" in
+          check "a start is sending" "b:sending" (shown ());
+          abort ();
+          check "an abort before the answer leaves at once" "" (shown ());
+          let ok, abort = Action.start act "c" in
+          Async.on_result ok (fun _ -> Browser.refresh ());
+          resolve_with 4 {|{"ok":"y"}|} "" 200 "application/json";
+          until "the refresh fetches" (fun () -> calls () > 5)
+            (fun () ->
+              check "a success that refreshes is reloading" "c:reloading" (shown ());
+              abort ();
+              check "an abort after the answer does nothing" "c:reloading" (shown ());
+              check "the old page is still shown" "two" (attr_text "#h");
+              resolve_call 5 (doc "Three" (page {|<h1 id="h">three</h1>|})) "";
+              tick (fun () ->
+                  check "the new page is shown" "three" (attr_text "#h");
+                  check "it leaves with the new page" "" (shown ());
+                  let _ = Action.call act "d" in
+                  resolve_with 6 {|{"ok":"y"}|} "" 200 "application/json";
+                  tick (fun () ->
+                      check "a success with no navigation leaves at once" "" (shown ());
+                      finish ())))
+            20))
+
+let action_pending_navigations finish =
+  setup (page {|<a id="l" href="/two">two</a>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let shown () = pending_calls pending in
+  let ok i = resolve_with i {|{"ok":"y"}|} "" 200 "application/json" in
+  ignore (click "#l" "");
+  ignore (Action.call act "a");
+  ok 1;
+  tick (fun () ->
+      check "a navigation that the call did not start holds it" "a:reloading" (shown ());
+      reject_call 0;
+      tick (fun () ->
+          check "it leaves when that navigation fails" "" (shown ());
+          let (), dispose = with_owner (fun () -> Browser.block (fun ~target:_ -> true)) in
+          Async.on_result (Action.call act "b") (fun _ -> Browser.navigate "/three");
+          ok 2;
+          tick (fun () ->
+              dispose ();
+              check "a blocked navigation does not hold it" "3," (ints (calls ()) ^ "," ^ shown ());
+              Async.on_result (Action.call act "c") (fun _ -> Browser.refresh ());
+              ok 3;
+              tick (fun () ->
+                  check "the refresh holds it" "5,c:reloading" (ints (calls ()) ^ "," ^ shown ());
+                  ignore (click "#l" "");
+                  check "the click replaces the refresh" "true" (bools (call_aborted 4));
+                  check "the click holds it" "c:reloading" (shown ());
+                  resolve_call 5 (doc "Two" (page "<p>two</p>")) "";
+                  tick (fun () ->
+                      check "it leaves with the page of the click" "" (shown ());
+                      ignore (Action.call act "d");
+                      Yuka.stop ();
+                      tick (fun () ->
+                          check "Yuka.stop ends a call in flight" "" (shown ());
+                          finish ()))))))
+
+let pending_entry =
+  runtime_entry ~name:"Pending" (fun json ->
+      Result.map
+        (fun (_ : int) () ->
+          let pending = Action.pending act in
+          element "p" [ Yuka.attr "id" "pending" ] [ hole (fun () -> text (String.concat "," (List.map (fun (p : _ Action.pending) -> p.input) (State.get pending)))) ])
+        (Codec.decode Codec.int json))
+
+let action_pending_next_page finish =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body {|<a id="l" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents"><p>one</p></yuka-outlet>|};
+  render ~islands:(runtime_registry [ pending_entry ]) ();
+  ignore (Action.call act "a");
+  ignore (click "#l" "");
+  resolve_headers 1
+    {|<yuka-island data-name="Pending" data-id="i1" style="display:contents"><p id="pending"><!--[--><!--]--></p></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
+    200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "an island of the next page draws a call still in flight" "a" (attr_text "#pending");
+      resolve_with 0 {|{"ok":"y"}|} "" 200 "application/json";
+      tick (fun () ->
+          check "it leaves at its answer" "" (attr_text "#pending");
+          finish ()))
+
+let capture_errors : unit -> unit =
+  [%mel.raw
+    "function () { globalThis.__error0 = console.error; globalThis.__caught = []; console.error = function (m) { globalThis.__caught.push(String(m)) } }"]
+
+let captured_errors : unit -> string =
+  [%mel.raw "function () { console.error = globalThis.__error0; return globalThis.__caught.join('|') }"]
+
+let catch_rejection : unit -> unit =
+  [%mel.raw
+    "function () { globalThis.__rejected = 0; process.once('unhandledRejection', function () { globalThis.__rejected++ }) }"]
+
+let rejections : unit -> int = [%mel.raw "function () { return globalThis.__rejected }"]
+let texts : string -> string =
+  [%mel.raw
+    {|function (sel) { return [].map.call(document.querySelectorAll(sel), function (e) { return e.textContent }).join(",") }|}]
+
+let links_of : string -> string =
+  [%mel.raw
+    {|function (sel) { return [].map.call(document.querySelectorAll(sel), function (e) { return e.textContent + "=" + e.getAttribute("href") }).join(",") }|}]
+
+let mark_node : string -> unit = [%mel.raw "function (sel) { document.querySelector(sel).__marked = true }"]
+let marked : string -> bool = [%mel.raw "function (sel) { return document.querySelector(sel).__marked === true }"]
+
+let submit_form : string -> unit =
+  [%mel.raw
+    {|function (v) {
+  const f = document.querySelector("form");
+  f.querySelector("input[name=body]").value = v;
+  f.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+}|}]
+
+let answer i json = resolve_with i json "" 200 "application/json"
+let jot = Forms_shared.Entry.jot
+
+let pending_jots () =
+  String.concat ","
+    (List.map
+       (fun (p : Forms_shared.Entry.note Action.pending) ->
+         p.input.body ^ match p.phase with `Sending -> ":sending" | `Reloading -> ":reloading")
+       (State.peek (Action.pending jot)))
+
+let stopped finish =
+  Yuka.stop ();
+  tick finish
+
+let unit_entry name view =
+  runtime_entry ~name (fun json -> Result.map (fun () () -> view ()) (Codec.decode Codec.unit json))
+
+let island_html name view = Server.to_string (fun () -> runtime_island ~name ~props:`Null view)
+
+let in_outlet html =
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body ({|<a id="l" href="/two">two</a><yuka-outlet data-k="L0" style="display:contents">|} ^ html ^ "</yuka-outlet>")
+
+let outlet i html = resolve_headers i html 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |]
+
+let joined_view () =
+  let pending = Action.pending act in
+  each ~key:Fun.id
+    (fun () -> Array.of_list (List.map (fun (p : _ Action.pending) -> p.input) (State.get pending) @ [ "a"; "b" ]))
+    (fun id -> element "a" [ Yuka.attr "class" "row"; Yuka.attr "href" ("/issue/" ^ id) ] [ text id ])
+
+let action_pending_hydration finish =
+  setup "";
+  let html = island_html "Joined" joined_view in
+  in_outlet "<p>one</p>";
+  render ~islands:(runtime_registry [ unit_entry "Joined" joined_view ]) ();
+  ignore (Action.call act "n");
+  ignore (click "#l" "");
+  capture_warn ();
+  outlet 1 html;
+  tick (fun () ->
+      check "each row has its own link while the call is in flight" "n=/issue/n,a=/issue/a,b=/issue/b" (links_of ".row");
+      check "the server HTML matches at hydration" "" (warns ());
+      resolve_with 0 {|{"error":"no"}|} "" 400 "application/json";
+      tick (fun () ->
+          check "and after it was refused" "a=/issue/a,b=/issue/b" (links_of ".row");
+          stopped finish))
+
+let action_pending_other_action finish =
+  let view () =
+    let pending = Action.pending act in
+    Effect.after (fun () -> match State.get pending with [] -> () | _ -> ignore (Action.call other_act "log"));
+    element "ul" []
+      [
+        hole (fun () ->
+            fragment
+              (List.map (fun (p : _ Action.pending) -> element "li" [ Yuka.attr "class" "row" ] [ text p.input ]) (State.get pending)));
+      ]
+  in
+  setup "";
+  let html = island_html "Rows" view in
+  in_outlet html;
+  render ~islands:(runtime_registry [ unit_entry "Rows" view ]) ();
+  ignore (Action.call act "a");
+  check "an effect on the list that calls another action runs once" "2" (ints (calls ()));
+  mark_node ".row";
+  ignore (Action.call other_act "x");
+  check "a call of another action keeps the row" "true" (bools (marked ".row"));
+  answer 0 {|{"ok":"y"}|};
+  tick (fun () ->
+      check "its answer too" "true 3" (bools (marked ".row") ^ " " ^ ints (calls ()));
+      stopped finish)
+
+let checked_output = Codec.map (fun s -> if s = "good" then s else invalid_arg "bad output") Fun.id Codec.string
+let strict_act = Action.mutation ~name:"strict_act" ~input:Codec.string ~output:checked_output
+
+let action_pending_decode_raises finish =
+  setup (page "<p>one</p>");
+  plain_start ();
+  let pending = Action.pending strict_act in
+  let result = Action.call strict_act "a" in
+  answer 0 {|{"ok":"other"}|};
+  tick (fun () ->
+      check "an exception of the output codec is a protocol error" "protocol"
+        (match Async.status result with
+        | Async.Done (Error (Status.Protocol _)) -> "protocol"
+        | Async.Pending -> "pending"
+        | _ -> "other");
+      check "the call leaves the list" "" (pending_calls pending);
+      stopped finish)
+
+let action_pending_reader_raises finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let (), dispose =
+    with_owner (fun () -> Effect.before (fun () -> match State.get pending with [] -> () | _ -> failwith "bad reader"))
+  in
+  capture_errors ();
+  let result = match Action.call act "a" with r -> Some r | exception _ -> None in
+  let reported = captured_errors () in
+  check "the call gives its Async and sends" "true 1" (bools (Option.is_some result) ^ " " ^ ints (calls ()));
+  check "the exception is reported" "true" (bools (Js.String.includes ~search:"bad reader" reported));
+  Option.iter (fun r -> Async.on_result r (fun _ -> Browser.refresh ())) result;
+  capture_errors ();
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          ignore (captured_errors ());
+          check "the new page shows and the call leaves" "two " (attr_text "#h" ^ " " ^ pending_calls pending);
+          dispose ();
+          stopped finish))
+    20
+
+let action_pending_reader_raises_at_swap finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let armed = ref false in
+  let (), dispose =
+    with_owner (fun () ->
+        Effect.before (fun () -> match State.get pending with [] when !armed -> failwith "bad reader" | _ -> ()))
+  in
+  Async.on_result (Action.call act "a") (fun _ -> Browser.refresh ());
+  armed := true;
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      capture_errors ();
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          let reported = captured_errors () in
+          check "a reader that raises when the call leaves does not stop the new page" "two" (attr_text "#h");
+          check "its exception is reported" "true" (bools (Js.String.includes ~search:"bad reader" reported));
+          dispose ();
+          stopped finish))
+    20
+
+let jot_form ?on_ok () =
+  Form.make ~action:jot ?on_ok
+    ~children:(fun form ->
+      fragment
+        [
+          element "input" [ Yuka.attr "name" "body" ] [];
+          Form.field_error_view form `Body (fun ~id m -> element "b" [ Yuka.attr "id" id ] [ text m ]);
+          Form.form_errors_view form (fun m -> element "u" [] [ text m ]);
+        ])
+    ()
+
+let start_form view =
+  setup "";
+  in_outlet ({|<h1 id="h">one</h1>|} ^ island_html "Jot" view);
+  render ~islands:(runtime_registry [ unit_entry "Jot" view ]) ()
+
+let action_pending_form finish =
+  start_form jot_form;
+  submit_form "a";
+  check "a submit is sending" "a:sending" (pending_jots ());
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      check "a success that refreshes is reloading on the old page" "a:reloading one" (pending_jots () ^ " " ^ attr_text "#h");
+      outlet 1 ({|<h1 id="h">two</h1>|} ^ island_html "Jot" jot_form);
+      tick (fun () ->
+          check "it leaves with the new page" " two" (pending_jots () ^ " " ^ attr_text "#h");
+          submit_form "b";
+          ignore (click "#l" "");
+          answer 2 {|{"ok":{"errors":[["body","Too short"]]}}|};
+          tick (fun () ->
+              check "field errors leave at once, also while a navigation runs" " Too short" (pending_jots () ^ " " ^ attr_text "b");
+              ignore (Action.call jot { body = "c" });
+              answer 4 {|{"ok":{"errors":[["body","Too short"]]}}|};
+              tick (fun () ->
+                  check "and those of a call of the form action" "" (pending_jots ());
+                  submit_form "d";
+                  resolve_with 5 {|{"error":"Refused"}|} "" 400 "application/json";
+                  tick (fun () ->
+                      check "a refused submit too" "" (pending_jots ());
+                      stopped finish)))))
+    20
+
+let action_pending_form_raises finish =
+  catch_rejection ();
+  start_form (jot_form ~on_ok:(fun _ -> Browser.refresh (); failwith "on_ok"));
+  submit_form "a";
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      check "an on_ok that refreshes, then raises: reloading" "a:reloading 1" (pending_jots () ^ " " ^ ints (rejections ()));
+      outlet 1 {|<h1 id="h">two</h1>|};
+      tick (fun () ->
+          check "it leaves with the new page" " two" (pending_jots () ^ " " ^ attr_text "#h");
+          stopped finish))
+    20
+
+let sending () = List.exists (fun (p : _ Action.pending) -> p.phase = `Sending) (State.peek (Action.pending jot))
+
+let action_pending_guard finish =
+  start_form jot_form;
+  let (), dispose = with_owner (fun () -> Browser.block (fun ~target:_ -> sending ())) in
+  submit_form "a";
+  check "a guard stops a navigation while the call is sending" "true 1"
+    (Browser.navigate "/three";
+     bools (sending ()) ^ " " ^ ints (calls ()));
+  answer 0 {|{"ok":{"value":1,"redirect":"/three"}}|};
+  tick (fun () ->
+      check "and lets the redirect of its answer pass" "a:reloading 2" (pending_jots () ^ " " ^ ints (calls ()));
+      dispose ();
+      stopped finish)
+
+let action_pending_form_decode_raises finish =
+  let strict = Form.action ~name:"strict_form" ~fields:Forms_shared.Entry.note_form ~output:checked_output in
+  let view () =
+    Form.make ~action:strict
+      ~children:(fun form ->
+        fragment
+          [
+            element "input" [ Yuka.attr "name" "body" ] [];
+            element "i" [] [ hole (fun () -> text (if State.get (Form.pending form) then "busy" else "idle")) ];
+            Form.form_errors_view form (fun m -> element "u" [] [ text m ]);
+          ])
+      ()
+  in
+  start_form view;
+  submit_form "a";
+  answer 0 {|{"ok":{"value":"other"}}|};
+  tick (fun () ->
+      check "the form is idle, with no call in the list" "idle 0"
+        (attr_text "i" ^ " " ^ ints (List.length (State.peek (Action.pending strict))));
+      check "it shows a protocol error" "true" (bools (Js.String.startsWith ~prefix:"protocol error: " (attr_text "u")));
+      stopped finish)
+
+let focused_name : unit -> string =
+  [%mel.raw {|function () { const a = document.activeElement; return a.localName + "/" + a.getAttribute("name") }|}]
+
+let pending_articles () =
+  let pending = Action.pending jot in
+  hole (fun () ->
+      fragment
+        (List.map
+           (fun (p : Forms_shared.Entry.note Action.pending) -> element "article" [] [ text p.input.body ])
+           (State.get pending)))
+
+let thread_entry =
+  let view saved () =
+    fragment (List.map (fun c -> element "article" [] [ text c ]) saved @ [ pending_articles (); jot_form () ])
+  in
+  let html saved =
+    Server.to_string (fun () ->
+        runtime_island ~name:"Thread" ~props:(Codec.encode (Codec.list Codec.string) saved) (view saved))
+  in
+  (runtime_entry ~name:"Thread" (fun json -> Result.map view (Codec.decode (Codec.list Codec.string) json)), html)
+
+let action_pending_focus content finish =
+  setup "";
+  let entry, _ = thread_entry in
+  let content = content () in
+  in_outlet ({|<h1 id="h">one</h1>|} ^ content [ "a" ]);
+  let refreshed = {|<h1 id="h">two</h1>|} ^ content [ "a"; "b" ] in
+  render ~islands:(runtime_registry [ entry ]) ();
+  focus_on "input[name=body]";
+  submit_form "b";
+  check "the pending row shows" "a,b" (texts "article");
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      outlet 1 refreshed;
+      tick (fun () ->
+          check "the new page shows the saved row" "two a,b" (attr_text "#h" ^ " " ^ texts "article");
+          check "the focus stays on the input" "input/body" (focused_name ());
+          stopped finish))
+    20
+
+let rows_apart () saved =
+  "<div>" ^ String.concat "" (List.map (fun c -> "<article>" ^ c ^ "</article>") saved) ^ "</div>" ^ snd thread_entry []
+
+let rows_together () saved = snd thread_entry saved
+
+let action_pending_focus_other_field finish =
+  setup "";
+  let entry, html = thread_entry in
+  in_outlet ({|<h1 id="h">one</h1>|} ^ html [ "a" ]);
+  render ~islands:(runtime_registry [ entry ]) ();
+  focus_on "input[name=body]";
+  submit_form "b";
+  answer 0 {|{"ok":{"value":1}}|};
+  until "the form refreshes" (fun () -> calls () > 1)
+    (fun () ->
+      outlet 1 {|<h1 id="h">two</h1><div><article>a</article><form><input type="hidden"><input name="search"></form></div>|};
+      tick (fun () ->
+          check "the new page is shown" "two" (attr_text "#h");
+          check "the heading takes the focus, not a field with another name" "h1/null" (focused_name ());
+          stopped finish))
+    20
+
+let navigate_once ready url =
+  let armed = ref true in
+  with_owner (fun () ->
+      Effect.after (fun () ->
+          if ready () && !armed then begin
+            armed := false;
+            Browser.navigate url
+          end))
+
+let action_pending_reader_navigates finish =
+  setup "";
+  in_outlet {|<h1 id="h">one</h1>|};
+  plain_start ();
+  let pending = Action.pending act in
+  ignore (Action.call act "a");
+  answer 0 {|{"ok":"y"}|};
+  ignore (click "#l" "");
+  tick (fun () ->
+      check "the navigation holds the call" "a:reloading" (pending_calls pending);
+      Browser.prefetch "/three";
+      outlet 2 {|<h1 id="h">three</h1>|};
+      tick (fun () ->
+          let (), dispose = navigate_once (fun () -> State.get pending = []) "/three" in
+          resolve_stream 1 [| ("yuka-outlet", "L0") |];
+          push_text 1 (json_line {|<h1 id="h">two</h1>|});
+          tick (fun () ->
+              dispose ();
+              check "the prefetched page is used" "3" (ints (calls ()));
+              check "the page of the newer navigation stays" "three /three" (attr_text "#h" ^ " " ^ location_ ());
+              check "the stream of the older page is aborted" "true" (bools (call_aborted 1));
+              check "nothing is in flight" "false " (navigating () ^ " " ^ pending_calls pending);
+              back (fun () ->
+                  check "Back loads the older page" "/two 4" (location_ () ^ " " ^ ints (calls ()));
+                  stopped finish))))
+
+let overlay_close_reader_navigates finish =
+  setup "";
+  outlet_page ();
+  plain_start ();
+  ignore (click "#two" "");
+  overlay_answer 0 {|<p id="ov">ov</p>|};
+  tick (fun () ->
+      Browser.prefetch "/three";
+      resolve_headers 1 {|<h1 id="h">three</h1>|} 200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Three"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          let was = ref false in
+          let (), dispose =
+            navigate_once
+              (fun () ->
+                let now = State.get Browser.navigating in
+                let ended = !was && not now in
+                was := now;
+                ended)
+              "/three"
+          in
+          back (fun () ->
+              dispose ();
+              check "the prefetched page is used" "2" (ints (calls ()));
+              check "the overlay is closed" "0" (ints (count_selector "yuka-overlay"));
+              check "the newer page keeps its title" "three Three /three" (attr_text "#h" ^ " " ^ title () ^ " " ^ location_ ());
+              stopped finish)))
+
+let action_pending_effect_order finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  let seen = ref [] in
+  let (), dispose =
+    with_owner (fun () ->
+        Effect.after (fun () -> seen := (ints (List.length (State.get pending)) ^ " " ^ attr_text "#h") :: !seen))
+  in
+  Async.on_result (Action.call act "a") (fun _ -> Browser.refresh ());
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          check "an effect on the list sees it empty just before the new page is put in" "0 one" (List.hd !seen);
+          check "the page is new" "two" (attr_text "#h");
+          dispose ();
+          stopped finish))
+    20
+
+let start_again_during_navigation finish =
+  setup (page {|<h1 id="h">one</h1>|});
+  plain_start ();
+  let pending = Action.pending act in
+  Async.on_result (Action.call act "a") (fun _ -> Browser.refresh ());
+  answer 0 {|{"ok":"y"}|};
+  until "the refresh fetches" (fun () -> calls () > 1)
+    (fun () ->
+      plain_start ();
+      check "a second render keeps the navigation in flight" "false true a:reloading"
+        (bools (call_aborted 1) ^ " " ^ navigating () ^ " " ^ pending_calls pending);
+      resolve_call 1 (doc "Two" (page {|<h1 id="h">two</h1>|})) "";
+      tick (fun () ->
+          check "its page shows and ends it" "two false " (attr_text "#h" ^ " " ^ navigating () ^ " " ^ pending_calls pending);
+          stopped finish))
+    20
+
+let history_throws : unit -> unit =
+  [%mel.raw "function () { window.history.pushState = function () { throw new Error('too many calls') } }"]
+
+let push_state_throws finish =
+  setup (page {|<a id="l" href="/two">two</a>|});
+  plain_start ();
+  history_throws ();
+  ignore (click "#l" "");
+  capture_errors ();
+  resolve_call 0 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      let reported = captured_errors () in
+      check "a pushState that throws becomes a full page load" "assign false" (log_read () ^ " " ^ navigating ());
+      check "the exception is reported" "true" (bools (Js.String.includes ~search:"too many calls" reported));
+      stopped finish)
 
 let waits_for_prefetch finish =
   setup links;
@@ -2496,6 +3165,36 @@ let transitions_off finish =
       tick (fun () ->
           check "no API: plain swap" (page "<p>two</p>") (body_html ());
           finish ()))
+
+let transitions_per_navigation finish =
+  setup {|<a id="l" href="/two" data-yuka-transition="off">two</a><a id="m" href="/three">three</a>|};
+  stub_transition ();
+  render ~islands:(runtime_registry []) ~transitions:true ();
+  ignore (click "#l" "");
+  resolve_call 0 (doc "Two" (page "<p>two</p>")) "";
+  tick (fun () ->
+      check "data-yuka-transition=off: no transition" "scroll:0" (log_read ());
+      log_clear ();
+      Browser.navigate ~transition:false "/three";
+      resolve_call 1 (doc "Three" (page "<p>three</p>")) "";
+      tick (fun () ->
+          check "~transition:false: no transition" "scroll:0" (log_read ());
+          check "~transition:false: shown" (page "<p>three</p>") (body_html ());
+          log_clear ();
+          Browser.navigate "/four";
+          resolve_call 2 (doc "Four" (page "<p>four</p>")) "";
+          tick (fun () ->
+              check "no override: the render default" "vt:push|scroll:0" (log_read ());
+              setup links;
+              stub_transition ();
+              plain_start ();
+              log_clear ();
+              Browser.navigate ~transition:true "/two";
+              resolve_call 0 (doc "Two" (page "<p>two</p>")) "";
+              tick (fun () ->
+                  check "~transition:true without ~transitions" "vt:push|scroll:0" (log_read ());
+                  check "attribute removed" "null" (nav_attr ());
+                  finish ()))))
 
 let down_cancels_hover finish =
   setup links;
@@ -4230,6 +4929,390 @@ let idle_loads_router finish =
   plain_start ();
   until "the page level idle loads the navigation code at start" router_loaded finish 100
 
+let apps_pending = {|<script type="application/json" data-yuka-answer="r:apps &quot;x&quot;" data-pending></script>|}
+
+let apps_island id shown =
+  {|<yuka-island data-name="Apps" data-id="|} ^ id ^ {|" style="display:contents"><b id="apps">|} ^ shown ^ {|</b></yuka-island>|}
+
+let apps_props id = {|<script type="application/json" data-yuka-props="|} ^ id ^ {|">null</script>|}
+let old_layout = apps_island "i1" "ready OLD" ^ apps_answer {|{"ok":"OLD"}|} ^ apps_props "i1"
+let new_pending_island = apps_island "L0-i1" "loading" ^ apps_pending ^ apps_props "L0-i1"
+
+let layout_page layout =
+  Yuka.stop ();
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  let outlet = {|<yuka-outlet data-k="L0" style="display:contents"><p>one</p></yuka-outlet>|} in
+  set_body
+    ({|<a id="two" href="/two">two</a><a id="three" href="/three">three</a>|}
+    ^ match layout with `Before -> old_layout ^ outlet | `After -> outlet ^ old_layout);
+  render ~islands:(runtime_registry [ apps_entry ]) ()
+
+let shown () = text_of "body > yuka-island #apps" ^ ", " ^ text_of "yuka-outlet #apps" ^ ", " ^ ints (calls ())
+
+let pending_answer_old_layout layout streamed expected finish =
+  layout_page layout;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      let before = text_of "yuka-outlet #apps" and fetches = calls () in
+      push_text 0 (part_line "" (apps_answer streamed));
+      push_end 0;
+      tick (fun () ->
+          check "before, fetches | after, fetches" ("loading, 1 | " ^ expected ^ ", 1")
+            (before ^ ", " ^ ints fetches ^ " | " ^ text_of "yuka-outlet #apps" ^ ", " ^ ints (calls ()));
+          finish ()))
+
+let pending_answer_never_comes layout close finish =
+  layout_page layout;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      check "waits while the stream is open" "ready OLD, loading, 1" (shown ());
+      close ();
+      tick (fun () ->
+          check "sends its own request at the end of the stream" "ready OLD, loading, 2" (shown ());
+          resolve_with 1 {|{"ok":"OWN"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "shows its answer" "ready OLD, ready OWN, 2" (shown ());
+              finish ())))
+
+let pending_answer_broken_before_swap finish =
+  layout_page `After;
+  stop ();
+  deferred_transitions ();
+  render ~islands:(runtime_registry [ apps_entry ]) ~transitions:true ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      push_error 0;
+      tick (fun () ->
+          run_transition 0;
+          tick (fun () ->
+              check "own request, not the old answer" "ready OLD, loading, 2" (shown ());
+              finish ())))
+
+let pending_answer_fill_before_marker finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line ({|<!--[L0-s1--><i>wait</i><!--]-->|} ^ {|<div id="second">|} ^ new_pending_island ^ "</div>"));
+  tick (fun () ->
+      push_text 0 (part_line "L0-s1" ({|<div id="first">|} ^ apps_island "L0-i2" "loading" ^ apps_props "L0-i2" ^ "</div>"));
+      tick (fun () ->
+          let both () = text_of "#first #apps" ^ ", " ^ text_of "#second #apps" ^ ", " ^ ints (calls ()) in
+          check "both wait for the answer they share" "loading, loading, 1" (both ());
+          push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|}));
+          tick (fun () ->
+              check "both read it" "ready NEW, ready NEW, 1" (both ());
+              push_text 0 "[]\n";
+              push_end 0;
+              tick finish)))
+
+let pending_answer_other_stream finish =
+  Yuka.stop ();
+  setup "";
+  nested_outlets ();
+  render ~islands:(runtime_registry [ apps_entry ]) ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0
+    (json_line
+       (apps_island "L0-i1" "loading" ^ apps_pending ^ apps_props "L0-i1"
+       ^ {|<yuka-outlet data-k="L1" style="display:contents"><p>inner</p></yuka-outlet>|}));
+  tick (fun () ->
+      ignore (click "#three" "");
+      resolve_stream 1 [| ("yuka-outlet", "L1") |];
+      push_text 1 (json_line (apps_island "L1-i1" "loading" ^ apps_pending ^ apps_props "L1-i1"));
+      let both () =
+        text_of {|yuka-island[data-id="L0-i1"] #apps|} ^ ", " ^ text_of {|yuka-island[data-id="L1-i1"] #apps|} ^ ", " ^ ints (calls ())
+      in
+      tick (fun () ->
+          check "both wait" "loading, loading, 2" (both ());
+          push_text 0 (part_line "" (apps_answer {|{"ok":"OUTER"}|}));
+          push_text 0 "[]\n";
+          push_end 0;
+          tick (fun () ->
+              check "the answer of the kept layout is not the answer of the new island" "ready OUTER, loading, 2" (both ());
+              push_text 1 (part_line "" (apps_answer {|{"ok":"INNER"}|}));
+              push_text 1 "[]\n";
+              push_end 1;
+              tick (fun () ->
+                  check "the newer answer reaches both" "ready INNER, ready INNER, 2" (both ());
+                  finish ()))))
+
+let navigation_replaces_invalidate finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  let _ = Action.call act "x" in
+  resolve_with 1 {|{"ok":"y"}|} "" 200 "application/json";
+  tick (fun () ->
+      Remote.invalidate apps;
+      resolve_headers 0 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|}) 200
+        [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          let aborted = call_aborted 2 in
+          resolve_with 2 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "final, refetch aborted" "ready CHANGED, false" (text_of "#apps" ^ ", " ^ bools aborted);
+              finish ())))
+
+let refetch_apps () = Option.iter Remote.refetch !last_apps
+
+let older_navigation again streamed finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  let answer = apps_answer {|{"ok":"OLDER"}|} in
+  let late =
+    if streamed then begin
+      resolve_stream 0 [| ("yuka-outlet", "L0") |];
+      push_text 0 (json_line ({|<p>two</p>|} ^ apps_pending));
+      fun () -> push_text 0 (part_line "" answer)
+    end
+    else fun () -> resolve_headers 0 ({|<p>two</p>|} ^ answer) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |]
+  in
+  tick (fun () ->
+      again ();
+      check "the request" "2" (ints (calls ()));
+      late ();
+      tick (fun () ->
+          check "not written, not aborted" "loading, false" (text_of "#apps" ^ ", " ^ bools (call_aborted 1));
+          resolve_with 1 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "the answer of the request" "ready CHANGED" (text_of "#apps");
+              ignore (click "#three" "");
+              resolve_headers 2 ({|<p>three</p>|} ^ apps_answer {|{"ok":"NEWER"}|}) 200
+                [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+              tick (fun () ->
+                  check "a navigation requested later is read" "ready NEWER" (text_of "#apps");
+                  finish ()))))
+
+let newer_navigation again streamed finish =
+  layout_page `Before;
+  again ();
+  ignore (click "#two" "");
+  let answer = apps_answer {|{"ok":"NEWER"}|} in
+  if streamed then begin
+    resolve_stream 1 [| ("yuka-outlet", "L0") |];
+    push_text 1 (json_line ({|<p>two</p>|} ^ apps_pending));
+    push_text 1 (part_line "" answer)
+  end
+  else resolve_headers 1 ({|<p>two</p>|} ^ answer) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "read, and the older request is aborted" "ready NEWER, true" (text_of "#apps" ^ ", " ^ bools (call_aborted 0));
+      finish ())
+
+let prefetched_before_invalidate finish =
+  layout_page `Before;
+  Browser.prefetch "/two";
+  Remote.invalidate apps;
+  resolve_headers 0 ({|<p id="new">two</p>|} ^ apps_answer {|{"ok":"OLDER"}|}) 200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  resolve_with 1 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+  tick (fun () ->
+      ignore (click "#two" "");
+      tick (fun () ->
+          check "the prefetched page is shown, its older answer is not" "two, ready CHANGED, 2"
+            (text_of "#new" ^ ", " ^ text_of "#apps" ^ ", " ^ ints (calls ()));
+          finish ()))
+
+let prefetched_after_invalidate finish =
+  layout_page `Before;
+  Remote.invalidate apps;
+  Browser.prefetch "/two";
+  resolve_with 0 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+  resolve_headers 1 ({|<p>two</p>|} ^ apps_answer {|{"ok":"NEWER"}|}) 200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      ignore (click "#two" "");
+      tick (fun () ->
+          check "the answer of the prefetched page is read" "ready NEWER, 2" (text_of "#apps" ^ ", " ^ ints (calls ()));
+          finish ()))
+
+let invalidate_while_answer_streams finish =
+  layout_page `After;
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0 (json_line new_pending_island);
+  tick (fun () ->
+      Remote.invalidate apps;
+      push_text 0 (part_line "" (apps_answer {|{"ok":"OLDER"}|}));
+      push_text 0 "[]\n";
+      push_end 0;
+      tick (fun () ->
+          check "one request, not aborted" "loading, loading, 2, false" (shown () ^ ", " ^ bools (call_aborted 1));
+          resolve_with 1 {|{"ok":"CHANGED"}|} "" 200 "application/json";
+          tick (fun () ->
+              check "both show its answer" "ready CHANGED, ready CHANGED, 2" (shown ());
+              finish ())))
+
+let whole i body = resolve_headers i body 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |]
+let answer_json i s = resolve_with i s "" 200 "application/json"
+
+let status_text r =
+  match State.peek (Remote.state r) with
+  | Status.Ready { data; _ } -> "ready " ^ data
+  | Status.Loading _ -> "loading"
+  | Status.Failed _ -> "failed"
+  | Status.Idle -> "idle"
+
+let new_old_island = apps_island "L0-i1" "ready OLD" ^ apps_answer {|{"ok":"OLD"}|} ^ apps_props "L0-i1"
+
+let older_page_new_island finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  let _ = Action.call act "x" in
+  answer_json 1 {|{"ok":"y"}|};
+  tick (fun () ->
+      Remote.invalidate apps;
+      whole 0 new_old_island;
+      tick (fun () ->
+          check "the new island joins the request" "loading, loading, 3" (shown ());
+          answer_json 2 {|{"ok":"CHANGED"}|};
+          tick (fun () ->
+              check "both show its answer" "ready CHANGED, ready CHANGED, 3" (shown ());
+              finish ())))
+
+let older_page_after_request finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  refetch_apps ();
+  answer_json 1 {|{"ok":"CHANGED"}|};
+  tick (fun () ->
+      whole 0 new_old_island;
+      tick (fun () ->
+          check "the new island sends a request" "ready CHANGED, loading, 3" (shown ());
+          answer_json 2 {|{"ok":"AGAIN"}|};
+          tick (fun () ->
+              check "and shows its answer" "ready CHANGED, ready AGAIN, 3" (shown ());
+              finish ())))
+
+let older_page_no_mounted_use finish =
+  Yuka.stop ();
+  setup "";
+  outlet_page ();
+  render ~islands:(runtime_registry [ apps_entry; probe_entry ]) ();
+  ignore (click "#two" "");
+  Remote.invalidate apps;
+  check "nothing to send again" "1" (ints (calls ()));
+  whole 0 new_old_island;
+  tick (fun () ->
+      check "the new island sends a request" "loading, 2" (text_of "yuka-outlet #apps" ^ ", " ^ ints (calls ()));
+      answer_json 1 {|{"ok":"CHANGED"}|};
+      tick (fun () ->
+          check "and shows its answer" "ready CHANGED" (text_of "yuka-outlet #apps");
+          finish ()))
+
+let older_page_joined_use finish =
+  layout_page `Before;
+  let k = State.make "z" in
+  let b, dispose = with_owner (fun () -> Remote.make apps (fun () -> State.get k)) in
+  answer_json 0 {|{"ok":"Z"}|};
+  tick (fun () ->
+      ignore (click "#two" "");
+      Option.iter Remote.refetch !last_apps;
+      State.set k "x";
+      check "the use joins the refetch" "loading, 3" (status_text b ^ ", " ^ ints (calls ()));
+      whole 1 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|});
+      tick (fun () ->
+          check "the older answer is not read" "loading, loading" (text_of "#apps" ^ ", " ^ status_text b);
+          answer_json 2 {|{"ok":"CHANGED"}|};
+          tick (fun () ->
+              check "both show the refetch" "ready CHANGED, ready CHANGED" (text_of "#apps" ^ ", " ^ status_text b);
+              dispose ();
+              finish ())))
+
+let older_page_many_keys finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  refetch_apps ();
+  answer_json 1 {|{"ok":"CHANGED"}|};
+  tick (fun () ->
+      let (), dispose =
+        with_owner (fun () ->
+            for i = 1 to 450 do
+              Remote.refetch (Remote.make apps (fun () -> "k" ^ ints i))
+            done)
+      in
+      dispose ();
+      whole 0 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|});
+      tick (fun () ->
+          check "the older answer is not read after many refetches of other keys" "ready CHANGED" (text_of "#apps");
+          finish ()))
+
+let older_page_optimistic finish =
+  layout_page `Before;
+  ignore (click "#two" "");
+  Option.iter
+    (fun r -> ignore (Remote.optimistic r ~change:(fun d -> d ^ "+change") (fun () -> Action.call act "x")))
+    !last_apps;
+  answer_json 1 {|{"ok":"y"}|};
+  tick (fun () ->
+      check "committed" "ready OLD+change" (text_of "#apps");
+      whole 0 ({|<p>two</p>|} ^ apps_answer {|{"ok":"OLD"}|});
+      tick (fun () ->
+          check "an older navigation keeps the commit" "ready OLD+change" (text_of "#apps");
+          ignore (click "#three" "");
+          whole 2 ({|<p>three</p>|} ^ apps_answer {|{"ok":"NEWER"}|});
+          tick (fun () ->
+              check "a newer one is read" "ready NEWER" (text_of "#apps");
+              finish ())))
+
+let cached_back_adopts finish =
+  layout_page `Before;
+  let page v = {|<p>p</p>|} ^ apps_answer ({|{"ok":"|} ^ v ^ {|"}|}) in
+  let h = [| ("yuka-outlet", "L0"); ("yuka-build", "b1"); ("cache-control", "max-age=60") |] in
+  ignore (click "#two" "");
+  resolve_headers 0 (page "ONE") 200 h;
+  tick (fun () ->
+      ignore (click "#three" "");
+      resolve_headers 1 (page "TWO") 200 h;
+      tick (fun () ->
+          check "the second page" "ready TWO" (text_of "#apps");
+          back (fun () ->
+              tick (fun () ->
+                  check "the cached page gives its answer" "ready ONE, 2" (text_of "#apps" ^ ", " ^ ints (calls ()));
+                  finish ()))))
+
+let no_answer_in_navigation layout finish =
+  layout_page layout;
+  ignore (click "#two" "");
+  whole 0 (apps_island "L0-i1" "loading" ^ apps_props "L0-i1");
+  tick (fun () ->
+      check "one request, no old answer" "ready OLD, loading, 2" (shown ());
+      answer_json 1 {|{"ok":"OWN"}|};
+      tick (fun () ->
+          check "its answer" "ready OLD, ready OWN, 2" (shown ());
+          finish ()))
+
+let outer_waits_through how close expected finish =
+  Yuka.stop ();
+  setup "";
+  nested_outlets ();
+  render ~islands:(runtime_registry [ apps_entry ]) ();
+  ignore (click "#two" "");
+  resolve_stream 0 [| ("yuka-outlet", "L0") |];
+  push_text 0
+    (json_line (new_pending_island ^ {|<yuka-outlet data-k="L1" style="display:contents"><p>inner</p></yuka-outlet>|}));
+  let outer () = text_of {|yuka-island[data-id="L0-i1"] #apps|} in
+  tick (fun () ->
+      ignore (click "#three" "");
+      (match how with
+      | `Inner -> resolve_headers 1 {|<p id="in">in</p>|} 200 [| ("yuka-outlet", "L1"); ("yuka-build", "b1") |]
+      | `Overlay -> overlay_answer 1 {|<p id="in">in</p>|}
+      | `Failed -> reject_call 1);
+      tick (fun () ->
+          check "the newer navigation" (match how with `Failed -> "none" | _ -> "in") (text_of "#in");
+          check "the outer island waits, its stream is open" "loading, 2, false"
+            (outer () ^ ", " ^ ints (calls ()) ^ ", " ^ bools (call_aborted 0));
+          close ();
+          tick (fun () ->
+              check "the end of its stream" expected (outer () ^ ", " ^ ints (calls ()));
+              finish ())))
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -4284,6 +5367,43 @@ let all =
     ("404 is shown in place", shown_in_place 404);
     ("500 is shown in place", shown_in_place 500);
     ("partial response replaces the outlet", partial);
+    ("a Remote of the kept layout reads the answer of its key that a navigation brings", kept_remote_adopts_answer);
+    ("a Remote of the kept layout reads an answer of its key streamed after the shell", kept_remote_adopts_streamed_answer);
+    ("a pending answer of a new island is not read from a kept layout after the outlet", pending_answer_old_layout `After {|{"ok":"NEW"}|} "ready NEW");
+    ("the same, and the streamed answer is an error", pending_answer_old_layout `After {|{"error":{"kind":"not_found"}}|} "failed");
+    ("a pending answer of a new island, with the kept layout before the outlet, sends no request", pending_answer_old_layout `Before {|{"ok":"NEW"}|} "ready NEW");
+    ("the same with a streamed error", pending_answer_old_layout `Before {|{"error":{"kind":"not_found"}}|} "failed");
+    ("a stream that breaks with the answer pending: the new island sends its request", pending_answer_never_comes `After (fun () -> push_error 0));
+    ("a stream that ends with the answer pending: the new island sends its request", pending_answer_never_comes `Before (fun () -> push_text 0 "[]\n"; push_end 0));
+    ("a stream that broke before the swap: the new island sends its request", pending_answer_broken_before_swap);
+    ("an island in a fill before the pending answer it shares waits for it", pending_answer_fill_before_marker);
+    ("a pending answer of a new island is not read from the stream of a kept layout", pending_answer_other_stream);
+    ("a navigation requested before an action does not replace the invalidate after it", navigation_replaces_invalidate);
+    ("an older navigation does not replace an invalidate", older_navigation (fun () -> Remote.invalidate apps) false);
+    ("an older navigation does not replace a refetch", older_navigation refetch_apps false);
+    ("a streamed part of an older navigation does not replace an invalidate", older_navigation (fun () -> Remote.invalidate apps) true);
+    ("a streamed part of an older navigation does not replace a refetch", older_navigation refetch_apps true);
+    ("a navigation requested after an invalidate is read", newer_navigation (fun () -> Remote.invalidate apps) false);
+    ("a navigation requested after a refetch is read", newer_navigation refetch_apps false);
+    ("a streamed part of a navigation requested after an invalidate is read", newer_navigation (fun () -> Remote.invalidate apps) true);
+    ("a page prefetched before an invalidate does not replace its answer", prefetched_before_invalidate);
+    ("a page prefetched after an invalidate is read", prefetched_after_invalidate);
+    ("an invalidate while the answer of a new island streams replaces it", invalidate_while_answer_streams);
+    ("a page older than an invalidate: its new island joins the request", older_page_new_island);
+    ("a page older than an answered refetch: its new island sends a request", older_page_after_request);
+    ("an invalidate with no mounted use counts for the island of an older page", older_page_no_mounted_use);
+    ("a use that joins a refetch does not read an older navigation", older_page_joined_use);
+    ("an older navigation is not read after many refetches of other keys", older_page_many_keys);
+    ("an older navigation does not remove an optimistic commit", older_page_optimistic);
+    ("Back to a cached page gives its answer to a kept layout", cached_back_adopts);
+    ("a new island with no answer in its navigation, after the layout: one request", no_answer_in_navigation `Before);
+    ("a new island with no answer in its navigation, before the layout: one request", no_answer_in_navigation `After);
+    ("an outer island waits through a newer navigation (inner) and reads its answer", outer_waits_through `Inner (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
+    ("an outer island waits through a newer navigation (inner), and its stream breaks", outer_waits_through `Inner (fun () -> push_error 0) "loading, 3");
+    ("an outer island waits through a newer navigation (overlay) and reads its answer", outer_waits_through `Overlay (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
+    ("an outer island waits through a newer navigation (overlay), and its stream breaks", outer_waits_through `Overlay (fun () -> push_error 0) "loading, 3");
+    ("an outer island waits through a newer navigation (failed) and reads its answer", outer_waits_through `Failed (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
+    ("an outer island waits through a newer navigation (failed), and its stream breaks", outer_waits_through `Failed (fun () -> push_error 0) "loading, 3");
     ("overlay: shown over the page, Back removes it with no request, Forward shows it", overlay);
     ("overlay: Routes.current and the focus follow the overlay", route_overlay);
     ("overlay: replaced from inside, Browser.back loads the background, a background link closes it", overlay_replaced);
@@ -4368,9 +5488,32 @@ let all =
     ("other outlet keys miss", keys_miss);
     ("a cached answer of another build is a full load", cached_stale_build);
     ("a successful action clears the cache", action_clears);
+    ("Action.pending keeps a call until the page it reloads is shown", action_pending);
+    ("Action.pending: another navigation, a blocked one, a replaced one and Yuka.stop", action_pending_navigations);
+    ("Action.pending: an island of the next page draws a call still in flight", action_pending_next_page);
+    ("Action.pending: rows keep their links when an island hydrates with a call in flight", action_pending_hydration);
+    ("Action.pending: a call of another action changes nothing", action_pending_other_action);
+    ("Action.pending: an output codec that raises", action_pending_decode_raises);
+    ("Action.pending: a reader that raises at the send", action_pending_reader_raises);
+    ("Action.pending: a reader that raises at the new page", action_pending_reader_raises_at_swap);
+    ("Action.pending: a form submit until its new page, and its failures", action_pending_form);
+    ("Action.pending: an on_ok that raises after its navigation", action_pending_form_raises);
+    ("Action.pending: a guard on sending calls lets the redirect pass", action_pending_guard);
+    ("Action.pending: an output codec of a form that raises", action_pending_form_decode_raises);
+    ("Action.pending: the focus stays, with the saved rows in another element", action_pending_focus rows_apart);
+    ("Action.pending: the focus stays, with the saved rows before the pending ones", action_pending_focus rows_together);
+    ("Action.pending: a field with another name does not take the focus", action_pending_focus_other_field);
+    ("Action.pending: an effect on the list runs before the new page", action_pending_effect_order);
+    ("Action.pending: an effect on the list that navigates to a prefetched page", action_pending_reader_navigates);
+    ("an effect that navigates to a prefetched page when an overlay closes", overlay_close_reader_navigates);
+    ("render ~islands again during a navigation", start_again_during_navigation);
+    ("a pushState that throws", push_state_throws);
+    ("a swap of the whole page does not abort an action call in flight", swap_keeps_actions);
+    ("a swap of the whole page aborts the query calls of the islands it stops", swap_aborts_island_queries);
     ("a navigation waits for the prefetch in flight", waits_for_prefetch);
     ("view transitions when enabled", transitions_on);
     ("no view transition by default or without the API", transitions_off);
+    ("view transition chosen per navigation", transitions_per_navigation);
     ("stop aborts prefetches and clears the cache", unmount_clears);
     ("a navigation cancels the hover timer", down_cancels_hover);
     ("at most 30 entries, the oldest goes first", thirty_entries);

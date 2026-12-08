@@ -49,7 +49,8 @@ let post (_ : Yuka.Server.request) ~slug =
 - `Router.route Name ~path ~page`: a page. `?overlay:Pages.dialog` adds
   an overlay page (see "Overlay routes").
 - `Router.get Name ~path ~handler`: a response that is not a page, such
-  as JSON or a file. It answers `GET` and `HEAD`.
+  as JSON or a file. It answers `GET` and `HEAD`. `~search` gives it typed
+  search fields, as on a route.
 - `Router.post Name ~path ~handler`, and `Router.put`, `Router.patch` and
   `Router.delete` with the same arguments: a handler for that method, for
   a request that changes data. The answer is never cached.
@@ -60,6 +61,9 @@ let post (_ : Yuka.Server.request) ~slug =
 These five are the method nodes. Two method nodes can have the same path
 when their methods are different, each with its own name. A request with
 another method gets `405` with the methods of the path in `allow`.
+The most specific path is chosen before the method: with `Router.post` at
+`/blog/new` and a route at `/blog/:slug<string>`, `GET /blog/new` gets
+`405`, not the page with the slug `new`.
 `Router.endpoint` and `Router.action` were removed: they are build errors
 that name the method nodes.
 
@@ -137,7 +141,21 @@ Router.route Issue ~path:"/issue/:id<string>/:tab<Model.tab>" ~page:Pages.issue
 `optional T` gives a `T option`, `default T fallback` gives a `T` (`fallback` when the
 param is absent), and `many T` gives a `T list`. `T` is `string`, `int`,
 `bool` or your own type with its module path, as in a path. A value that
-does not decode counts as absent. Search fields go on a route or a group.
+does not decode counts as absent. Search fields go on a route, a group or
+a method node. A method node gets the search fields of the groups above it
+too, so a page and a handler that read the same query can share them in a
+group:
+
+```ocaml
+Router.group ~path:"/" ~search:{ seed = optional int; kind = optional Model.kind }
+  [
+    Router.route Home ~path:"/" ~page:Pages.home;
+    Router.get Poster ~path:"/poster.svg" ~handler:Handlers.poster;
+  ]
+```
+
+`Handlers.poster req ~seed ~kind` gets the decoded fields, and
+`Routes.poster ?seed ?kind ()` builds the link with the query.
 
 ## Attachments
 
@@ -156,13 +174,15 @@ and `Yuka_dream.request req` a `Dream.request option`.
 | `~layout` | make, group | `~params ~loaded ~children () -> Yuka.server Yuka.element` |
 | `~loader` | group, route | `req -> ~params -> ('a, Yuka.Server.stop) result Yuka.Async.t` |
 | `~guard` | all but redirect | `req -> ~params -> (unit, Yuka.Server.stop) result Yuka.Async.t` |
-| `~handler` | method nodes | `req -> ~params -> Yuka.Server.response Yuka.Async.t` |
+| `~handler` | method nodes | `req -> ~params -> ~search -> Yuka.Server.response Yuka.Async.t` |
 | `~not_found` | make, group | `~params ~path () -> Yuka.Server.page` |
 | `~error` | make, group | `~params () -> Yuka.Server.page` |
 
 - `~params` are the path params of the node and the groups above it. A
   layout gets those of its group, and a client navigation keeps it only
   while they do not change.
+- `~search` are the search fields of the node and the groups above it,
+  after the params.
 - `~loaded` are the loader results. Each result is labelled with the last
   name of the loader: `~loader:Loaders.post` gives `~post`. A layout gets
   the results of the loaders on its group and above. The loaders run on
@@ -316,7 +336,7 @@ With a base:
   and prefetch take only URLs under the base; another link, GET form,
   `Browser.navigate` or redirect is a full page load, and
   `Browser.prefetch` of it does nothing.
-- A prerender (`Yuka_dream.prerender`) requests each page under the base
+- A prerender (`Yuka_server.prerender`) requests each page under the base
   and writes files without it: serve the output directory at the base.
 
 On the server, `Yuka.Router.url` uses the base of the request that it
@@ -389,6 +409,41 @@ Yuka.Effect.after ~cleanup:(fun stop -> stop ()) (fun () ->
 ```
 
 The Infinite scroll demo (`demo/infinite-scroll`) does this.
+
+`Yuka.render ~transitions:true` runs each client navigation in a view
+transition, where the browser has `document.startViewTransition`. While
+it runs, `<html>` has `data-yuka-nav="push"`, `"back"` or `"forward"`,
+so CSS can animate each direction:
+
+```css
+html[data-yuka-nav="back"]::view-transition-old(root) { animation-name: slide-out-right; }
+```
+
+An element with the same `view-transition-name` on the old and the new
+page moves from its place on one to its place on the other, so a cover
+in a grid can grow into the large cover of its page. The name must be
+unique on a page, or the browser skips the view transition.
+
+To choose for one navigation, pass `~transition` to
+`Yuka.Browser.navigate`, or give the link a `data-yuka-transition`
+attribute. `~transition:false` and `data-yuka-transition="off"` show the
+new page with no view transition; `~transition:true` and another value
+of the attribute run one, also without `~transitions:true`. With
+neither, `render ~transitions` decides. An infinite list turns it off
+for its next page, so the whole page does not cross-fade each time a
+page loads:
+
+```ocaml
+Yuka.Browser.navigate ~replace:true ~keep_scroll:true ~transition:false next
+```
+
+```ocaml
+<a href=(Routes.blog ~tag:"bug" ()) data_yuka_transition="off">(Yuka.text "Bugs")</a>
+```
+
+The Crate demo (`demo/crate`) does all of this: its covers move between
+the shelf and the album pages, the page slides with the direction, and
+a click on a track has `data-yuka-transition="off"`.
 
 A form with `method="get"` (or with no method) is also a client
 navigation. When the user submits it, Yuka makes the URL from the action

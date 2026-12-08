@@ -115,7 +115,8 @@ val handler :
     answer that ache cannot send (a status out of 200-599, a header name
     that is not a token) becomes a plain 500 and a log message.
 
-    Files: [content-type] from the file name ([text/html] gets
+    Files (a [public] file, and a page of the [prerendered] directory that
+    {!prerender} wrote): [content-type] from the file name ([text/html] gets
     [charset=utf-8]) unless the cycle gave one, [content-length] from the
     file, sent in parts of 64 KiB. The file is closed when the answer ends,
     also when the client leaves.
@@ -140,8 +141,9 @@ val connection :
     Time limits, in seconds:
     - A request head must be complete 10 seconds after its first byte (else
       408).
-    - A connection with no request for 60 seconds is closed, and so is a
-      request body that sends no byte for 60 seconds.
+    - A connection with no request for 60 seconds (or [live_timeout], when
+      longer) is closed, and so is a request body that sends less than 2048
+      bytes in 60 seconds of waiting.
     - [write_timeout] (default: 30): a write of an answer (its head, a part
       of a file, a part of a stream or a live message) that sends no byte
       for that long closes the connection; the file of the answer is closed
@@ -151,7 +153,7 @@ val connection :
       that long is closed. The browser client of {!Yuka.Live} sends a ping
       every 25 seconds, so a client that is gone without closing the socket
       is closed after at most this time. The server sends no WebSocket
-      ping: [Ache_lwt.Websocket] has no way to send one. *)
+      ping. *)
 
 val serve :
   ?interface:string ->
@@ -193,6 +195,8 @@ val serve :
 val run :
   ?interface:string ->
   ?port:int ->
+  ?listening:(int -> unit) ->
+  ?workers:int ->
   ?sessions:sessions ->
   ?node:Yuka.Server.Live.node ->
   ?log_requests:bool ->
@@ -205,12 +209,90 @@ val run :
   unit
 (** [serve] of {!handler} under [Lwt_main.run], until SIGINT or SIGTERM.
     The first signal starts the drain of {!serve} and returns when it ends;
-    a second signal exits the process at once with code 1. *)
+    a second signal exits the process at once with code 1. [listening] is
+    called once with the real port, when the server accepts connections.
+
+    [workers] (default: 1) is the number of server processes. With 1, the
+    server runs in this process as above. With more, [run] binds the port
+    (so port 0 gets one real port), then starts [workers] processes with
+    [Lwt_unix.fork], before any Lwt loop of theirs. Each one listens on the
+    same port with [SO_REUSEPORT], so Linux spreads the new connections
+    evenly over them, and serves as {!serve}. On macOS and the BSDs,
+    [SO_REUSEPORT] does not balance: the connections may all go to one
+    worker. [SO_REUSEPORT] also lets another process of the same user (a
+    second instance started by mistake, for example) bind the same port
+    and share its connections, where [workers = 1] fails with
+    [EADDRINUSE]. [listening] is called in this
+    process once all workers listen. This process serves nothing and
+    supervises:
+    - SIGINT or SIGTERM is sent to each worker as SIGTERM (a worker ignores
+      SIGINT, so a Ctrl-C to the process group counts once); each worker
+      drains as above; [run] returns when all have ended. A second signal
+      is sent on too, and exits at once with code 1 (a worker that gets a
+      second SIGTERM leaves at once with code 1 too).
+    - A worker that ends without a signal is logged at [`Error] and
+      replaced by a new one. A worker that ends less than 1 second after
+      its start (a bind that fails, an exception at start), or a 11th
+      worker end within 60 seconds, stops the others, and [run] fails
+      with [Failure] once they have ended.
+    - A worker leaves with [Unix._exit] after flushing the standard
+      channels: functions of [at_exit] run in this process only.
+    - When this process ends without stopping them (SIGKILL), each worker
+      sees it and drains as on SIGTERM.
+
+    Per worker: [max_connections] is the limit of each worker (the server
+    holds up to [workers * max_connections] connections), and so is the
+    [ulimit -n] that it must stay under. When a worker ends, the
+    connections still in its accept queue are reset. Sessions are signed
+    cookies, so any worker reads them. The Live [node] is per process: the
+    default in-process node only reaches the live clients of the same
+    worker; a publish that must reach every client needs a node with a bus
+    ({!Yuka.Server.Live.use_bus}), such as the Postgres bus of
+    [yuka-live-pg].
+
+    The handler, and the [node] and any bus, are built in this process
+    before the fork, and each worker gets a copy. So with more than one
+    worker, an app must not open connections (a database, a bus) or start
+    threads or domains before [run]: a forked connection is shared by every
+    worker, and a forked process has no copy of the other threads.
+    [Lwt_unix.fork] fails after a [Domain.spawn]. Raises [Invalid_argument] as {!serve}
+    does, and when [workers] is less than 1. *)
+
+val prerender :
+  out:string -> Yuka.Server.config -> Yuka.Server.app -> (unit, string) result Lwt.t
+(** Writes the pages of the app to the directory [out], with no socket:
+
+    - It starts from [Yuka.Server.Prerender.seeds] and renders each path
+      with a [GET] through the request cycle. A 2xx answer is written to
+      [Yuka.Server.Prerender.file]; any other status prints a warning on
+      stderr and is skipped.
+    - In each HTML answer it follows [Yuka.Server.Prerender.links]: a path
+      is added when [Yuka.Server.Prerender.prerenderable] says so. Each path
+      is rendered once.
+    - It writes [404.html] ([Yuka.Server.Prerender.missing_page]) and the
+      sheets of [Yuka.Server.Prerender.css_files], and copies
+      [Yuka.Server.Prerender.served_dirs] under their prefixes.
+    - With a [base] in the config, it requests each path under the base
+      ([Yuka.Server.Prerender.target]) and follows only links under it
+      ([Yuka.Server.Prerender.path]); file names do not have the base, so
+      [out] is the site to serve at the base.
+
+    A request of a prerender has no headers, no session and no CSRF token.
+    It renders with [Yuka.Server.Prerender.config]: dev mode is off, and a
+    page that renders a [Yuka.Live.make] is a 500 with a log message, so it
+    is not written. A file in the [prerendered] directory of the config is
+    not read. Files already in [out] are replaced; running it twice gives
+    the same files. Gives [Error] with a message that names the directory,
+    and writes nothing, when [out] is inside a directory of
+    [Yuka.Server.Prerender.served_dirs].
+
+    {!handler} with [prerendered] set to [out] serves the pages it wrote. *)
 
 val request : Yuka.Server.request -> Ache.Request_descriptor.t option
 (** The ache request of a request that {!handler} made, for a loader,
-    guard, handler or action that needs it. [None] for a request from
-    another adapter or from [Yuka.Server.Testing.request]. *)
+    guard, handler or action that needs it. [None] for a request of
+    {!prerender}, from another adapter or from
+    [Yuka.Server.Testing.request]. *)
 
 val to_async : 'a Lwt.t -> 'a Yuka.Async.t
 (** A failed promise gives a failed [Async] with the exception text. *)

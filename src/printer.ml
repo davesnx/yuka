@@ -1,28 +1,11 @@
-module Buffer = Stdlib.Buffer
+module Buffer = Host.Out
 
 open Types
 open Base
 
   let escape = Template_build.escape
 
-  let put b s start i entity =
-    Buffer.add_substring b s start (i - start);
-    Buffer.add_string b entity;
-    i + 1
-
-  let add_escaped b ~quote s =
-    let n = String.length s in
-    let start = ref 0 and i = ref (Host.skip_clean s 0) in
-    while !i < n do
-      (match String.unsafe_get s !i with
-      | '&' -> start := put b s !start !i "&amp;"
-      | '<' -> start := put b s !start !i "&lt;"
-      | '>' when not quote -> start := put b s !start !i "&gt;"
-      | '"' when quote -> start := put b s !start !i "&quot;"
-      | _ -> ());
-      i := Host.skip_clean s (!i + 1)
-    done;
-    Buffer.add_substring b s !start (n - !start)
+  let add_escaped = Buffer.add_escaped
 
   let blocked_logged = ref false
 
@@ -35,15 +18,18 @@ open Base
   (* The attribute names printed last, checked once: most names come back on
      every element. [plain] means that Url.check gives back the value
      unchanged whatever the tag. *)
-  type known = { name : string; lname : string; plain : bool }
+  type known = { name : string; lname : string; plain : bool; prefix : string }
 
-  let known = Array.make 16 { name = ""; lname = ""; plain = false }
+  let known = Array.make 16 { name = ""; lname = ""; plain = false; prefix = "" }
   let known_slot name = (String.length name + Char.code (String.unsafe_get name 0)) land 15
 
   let learn name =
     if not (Url.valid_name name) then invalid_arg ("Yuka: refused attribute name " ^ String.escaped name);
     let lname = Host.lowercase name in
-    let k = { name; lname; plain = not (Url.url_name lname || lname = "srcdoc" || Url.animation_name lname) } in
+    let k =
+      { name; lname; plain = not (Url.url_name lname || lname = "srcdoc" || Url.animation_name lname);
+        prefix = " " ^ name ^ "=\"" }
+    in
     Array.unsafe_set known (known_slot name) k;
     k
 
@@ -51,19 +37,30 @@ open Base
     if String.length name = 0 then learn name
     else
       let k = Array.unsafe_get known (known_slot name) in
-      if String.equal k.name name then k else learn name
+      if k.name == name || String.equal k.name name then k else learn name
+
+  (* The tag lowercased last: the tags of an element come back as the same
+     string, most of them literals. One pair, replaced as a whole. *)
+  let last_tag = ref ("", "")
+
+  let lower_tag tag =
+    let t, lt = !last_tag in
+    if t == tag then lt
+    else begin
+      let lt = Host.lowercase tag in
+      last_tag := (tag, lt);
+      lt
+    end
 
   let add_attr b ?(literal = false) ~tag name value =
     let k = lookup name in
     let value =
       if k.plain then value
       else
-        let tag = Host.lowercase tag in
+        let tag = lower_tag tag in
         if literal && Url.html_sink ~tag k.lname then value else Url.check ~tag ~log:log_blocked k.lname value
     in
-    Buffer.add_char b ' ';
-    Buffer.add_string b name;
-    Buffer.add_string b "=\"";
+    Buffer.add_string b k.prefix;
     add_escaped b ~quote:true value;
     Buffer.add_char b '"'
 
@@ -268,7 +265,7 @@ open Base
   let kept_buffer = 1_048_576
   let rendering = Host.local (fun () -> Atomic.make 0)
 
-  let rec print ?env ?frame s build =
+  let rec print ?env ?frame ?keep s build =
     let owner = new_owner () in
     Option.iter (fun e -> owner.env <- e) env;
     let scoped e f =
@@ -348,11 +345,14 @@ open Base
       end
     in
     let rec unwrap n =
-      match sheet_of n with
-      | Some (href, body) ->
-          use_sheet href;
-          unwrap body
-      | None -> n
+      match n with
+      | Fragment [ Element _; _ ] -> (
+          match sheet_of n with
+          | Some (href, body) ->
+              use_sheet href;
+              unwrap body
+          | None -> n)
+      | _ -> n
     in
     let rec go n =
       match unwrap n with
@@ -844,11 +844,21 @@ open Base
       | None -> Buffer.contents b
       | Some (before, after) ->
           let n = Buffer.length b and k = String.length before in
-          let out = Bytes.create (k + n + String.length after) in
+          let length = k + n + String.length after in
+          let pooled = Option.is_some keep && length <= kept_buffer in
+          let out = if pooled then Host.take_bytes length else Bytes.create length in
           Bytes.blit_string before 0 out 0 k;
           Buffer.blit b 0 out k n;
           Bytes.blit_string after 0 out (k + n) (String.length after);
-          Bytes.unsafe_to_string out
+          (match keep with
+          | Some keep when pooled ->
+              let used = ref false in
+              keep length (fun write ->
+                  if !used then invalid_arg "Yuka.Server: a Fixed body was written twice";
+                  used := true;
+                  Fun.protect ~finally:(fun () -> Host.give_bytes out) (fun () -> write (Bytes.unsafe_to_string out) 0 length));
+              ""
+          | _ -> Bytes.unsafe_to_string out)
     in
     release ();
     html

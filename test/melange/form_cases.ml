@@ -144,6 +144,12 @@ let button_view () =
     ~children:(fun _ -> element "button" [ attr "type" "submit"; attr "name" "body"; attr "value" "from-button" ] [ text "go" ])
     ()
 
+let locked_view () =
+  let pending = Action.pending jot in
+  element "fieldset"
+    [ hole_attr "disabled" (fun () -> match State.get pending with [] -> None | _ -> Some "") ]
+    [ view () ]
+
 let tick = State.make 0
 
 let toggled_view () =
@@ -162,6 +168,7 @@ let entries =
     entry_of "Redirect" redirect_view;
     entry_of "Author" author_view;
     entry_of "Toggled" toggled_view;
+    entry_of "Locked" locked_view;
     entry_of "Invalid" Forms_shared.Invalid.view;
   ]
 
@@ -172,7 +179,7 @@ let record_navigation () =
   Private.platform :=
     {
       !Private.platform with
-      navigate = (fun ~replace:_ ~keep_scroll:_ u -> navigated := !navigated @ [ u ]);
+      navigate = (fun ~replace:_ ~keep_scroll:_ ~transition:_ u -> navigated := !navigated @ [ u ]);
       refresh = (fun () -> navigated := !navigated @ [ "refresh" ]);
     }
 
@@ -235,6 +242,49 @@ let async =
                 check "pending" "pending" during;
                 check "idle after" "idle" (text_of "i");
                 check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
+                Yuka.stop ())) );
+    ( "form: Action.pending has a submit until its answer",
+      fun finish ->
+        start (Server.to_string island);
+        let pending = Action.pending jot in
+        let shown () =
+          String.concat ","
+            (List.map
+               (fun (p : _ Action.pending) -> match p.phase with `Sending -> "sending" | `Reloading -> "reloading")
+               (State.peek pending))
+        in
+        set_input "body" "x";
+        ignore (submit ());
+        let sending = shown () in
+        respond 0 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
+        after_ms 10 (fun () ->
+            let after_errors = shown () in
+            ignore (submit ());
+            respond 1 400 {|{"error":"Refused"}|};
+            after_ms 10 (fun () ->
+                let after_400 = shown () in
+                ignore (submit ());
+                respond 2 200 {|{"ok":{"value":5}}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "sending" "sending" sending;
+                        check "field errors leave" "" after_errors;
+                        check "a 400 leaves" "" after_400;
+                        check "a success with no navigation leaves" "" (shown ());
+                        check "on_ok" "5" (match !ok_value with Some n -> string_of_int n | None -> "none");
+                        Yuka.stop ())))) );
+    ( "form: field errors take the focus in a form that Action.pending locks",
+      fun finish ->
+        start (Server.to_string (fun () -> island_of "Locked" locked_view));
+        set_input "body" "x";
+        ignore (submit ());
+        let during = attribute "fieldset" "disabled" in
+        respond 0 200 {|{"ok":{"errors":[["body","Too short"]]}}|};
+        after_ms 10 (fun () ->
+            finish (fun () ->
+                check "locked while it waits" "" during;
+                check "unlocked after" "none" (attribute "fieldset" "disabled");
+                check "the focus is on the wrong field" "body" (focused_name ());
                 Yuka.stop ())) );
     ( "form: a 400 from the server shows its message",
       fun finish ->
@@ -356,10 +406,14 @@ let async =
         set_input "body" "x";
         ignore (submit ());
         State.update tick succ;
+        let pending = Action.pending jot in
+        let before = List.length (State.peek pending) in
         respond 0 200 {|{"ok":{"value":1,"redirect":"/gone"}}|};
         after_ms 10 (fun () ->
             finish (fun () ->
-                check "not followed" "" (String.concat "," !navigated);
+                check "not followed, no refresh" "" (String.concat "," !navigated);
+                check "Action.pending has it until its answer" "1,0"
+                  (string_of_int before ^ "," ^ string_of_int (List.length (State.peek pending)));
                 Yuka.stop ())) );
     ( "form: with no redirect and no on_ok, refresh the page URL",
       fun finish ->

@@ -477,6 +477,8 @@ let batch f =
       (try finish () with _ -> ());
       raise e
 
+let batch_reported f = try batch f with e -> Host.console_error ("yuka: " ^ Host.exn_to_string e)
+
 let fresh n =
   if n.state <> 0 && (n.head != None || !(listener ()) != None) then batch (fun () -> settle 100 n)
 

@@ -1,4 +1,4 @@
-type found = Found of (Json.t, Status.error) result | Pending | Absent
+type found = Found of (Json.t, Status.error) result | Pending of ((unit -> unit) -> unit -> unit) | Absent
 
 let key name input = "r:" ^ name ^ " " ^ Json.to_string input
 
@@ -44,25 +44,72 @@ let of_json text =
 let mine key elements =
   List.filter (fun el -> Web.DOM.Element.getAttribute "data-yuka-answer" el = Some key) elements
 
-let full key elements =
-  match List.find_opt (fun el -> Web.DOM.Element.getAttribute "data-pending" el = None) (mine key elements) with
-  | Some el -> of_json (Web.DOM.Node.textContent el)
-  | None -> None
+let ready el = Web.DOM.Element.getAttribute "data-pending" el = None
 
-let find key =
-  let elements = Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "script[data-yuka-answer]" Web.DOM.document)) in
-  match full key elements with
-  | Some r -> Found r
-  | None when mine key elements <> [] && Host.ready_state () = "loading" -> Pending
-  | None -> Absent
+let first_ready answers =
+  match List.find_opt ready answers with Some el -> of_json (Web.DOM.Node.textContent el) | None -> None
 
-let find_added key nodes =
-  full key
-    (List.concat_map
-       (fun n ->
-         (if Web.DOM.Element.localName n = "script" then [ n ] else [])
-         @ Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Element.querySelectorAll "script[data-yuka-answer]" n)))
-       (Array.to_list nodes))
+let render island =
+  let rec above el =
+    match Host.get_prop el Platform.render_key with
+    | Some (r : Platform.render) -> Some r
+    | None -> up (Web.DOM.Node.parentElement el)
+  and up = function Some el -> above el | None -> None in
+  up (Web.DOM.Document.querySelector ({|script[data-yuka-props="|} ^ island ^ {|"]|}) Web.DOM.document)
+
+let ordered ?island ?render key =
+  let all selector =
+    Array.to_list
+      (Web.DOM.NodeList.toArray
+         (match render with
+         | Some (r : Platform.render) -> Web.DOM.Element.querySelectorAll selector r.root
+         | None -> Web.DOM.Document.querySelectorAll selector Web.DOM.document))
+  in
+  match island with
+  | None -> mine key (all "script[data-yuka-answer]")
+  | Some id -> (
+      let elements = all "script[data-yuka-answer],script[data-yuka-props]" in
+      let rec split before = function
+        | [] -> None
+        | el :: rest when Web.DOM.Element.getAttribute "data-yuka-props" el = Some id -> Some (before, mine key rest)
+        | el :: rest -> split (if mine key [ el ] <> [] then el :: before else before) rest
+      in
+      match split [] elements with
+      | None -> mine key elements
+      | Some ((nearest :: _ as before), after) -> if ready nearest then before @ after else nearest :: after
+      | Some ([], after) -> after)
+
+let find ?island ?render key =
+  let answers = ordered ?island ?render key in
+  match (first_ready answers, answers, render) with
+  | Some r, _, _ -> Found r
+  | None, _ :: _, Some ({ waiting = Some _; _ } as r) ->
+      Pending
+        (fun f ->
+          r.waiting <- Some (f :: Option.value r.waiting ~default:[]);
+          ignore)
+  | None, _ :: _, None when Host.ready_state () = "loading" -> Pending Host.on_dom_ready
+  | None, _, _ -> Absent
+
+let in_region region =
+  List.filter_map
+    (fun el ->
+      match (Web.DOM.Element.getAttribute "data-yuka-answer" el, of_json (Web.DOM.Node.textContent el)) with
+      | Some key, Some r -> Some (key, r)
+      | _ -> None)
+    (Array.to_list
+       (Web.DOM.NodeList.toArray (Web.DOM.Element.querySelectorAll "script[data-yuka-answer]:not([data-pending])" region)))
+
+let in_html html =
+  let mark = "data-yuka-answer" in
+  let n = String.length mark in
+  let rec has i = i + n <= String.length html && (String.sub html i n = mark || has (i + 1)) in
+  if not (has 0) then []
+  else begin
+    let parsed = Web.DOM.Document.createElement "div" Web.DOM.document in
+    Web.DOM.Element.setInnerHTML parsed html;
+    in_region parsed
+  end
 
 let slot key =
   match !(Types.current_session ()) with

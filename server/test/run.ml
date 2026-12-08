@@ -82,8 +82,10 @@ let exchange ?(ended = true) handler text =
   let sent = write_all client text in
   let* output = bounded "the answer" (read_all client) in
   let* () = bounded "the request" sent in
-  let* () = if ended then bounded "the end of the connection" served else Lwt.return_unit in
+  (* The client closes once it has the whole answer: ache waits for that before
+     it closes its own end (lingering close, RFC 9112 9.6). *)
   let* () = Lwt_unix.close client in
+  let* () = if ended then bounded "the end of the connection" served else Lwt.return_unit in
   Lwt.return output
 
 type response = { status : int; headers : (string * string) list; body : string }
@@ -215,9 +217,106 @@ let with_stderr f =
     f;
   In_channel.with_open_bin file In_channel.input_all
 
+let site_static =
+  let dir = Filename.temp_dir "yuka_static" "" in
+  Out_channel.with_open_bin (Filename.concat dir "s.css") (fun oc -> output_string oc "body{}");
+  dir
+
+let site_config ?base () =
+  Yuka.Server.config ?base ~public:[ ("/static", site_static) ] ~css:[ ("w-0a1b.css", ".w_0a1b{}") ] ()
+
+let rec files_of dir prefix =
+  Sys.readdir dir |> Array.to_list |> List.sort compare
+  |> List.concat_map (fun name ->
+         let path = Filename.concat dir name and rel = prefix ^ name in
+         if Sys.is_directory path then files_of path (rel ^ "/")
+         else [ (rel, In_channel.with_open_bin path In_channel.input_all) ])
+
+let prerender ?(config = site_config ()) out =
+  with_stderr (fun () ->
+      match Lwt_main.run (Yuka_server.prerender ~out config Yuka_routes.app) with
+      | Ok () -> ()
+      | Error m -> Alcotest.fail m)
+
+let site_files =
+  [
+    "404.html";
+    "_yuka/css/w-0a1b.css";
+    "docs/index.html";
+    "feed.xml";
+    "guide/index.html";
+    "index.html";
+    "post/hello/index.html";
+    "post/world/index.html";
+    "static/s.css";
+    "target.txt";
+  ]
+
+let pages () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let warnings = prerender out in
+  let written = files_of out "" in
+  Alcotest.(check (list string)) "files" site_files (List.map fst written);
+  let file name = List.assoc name written in
+  check_true "home" (contains (file "index.html") "<title>Home</title>");
+  check_true "crawled from a crawled page" (contains (file "post/world/index.html") "post world");
+  check_true "rule header page" (contains (file "post/hello/index.html") "class=\"root\"");
+  Alcotest.(check string) "endpoint" "<rss/>" (file "feed.xml");
+  Alcotest.(check string) "the request of a prerender" "/target.txt no ache request" (file "target.txt");
+  check_true "404 page" (contains (file "404.html") "missing /404.html");
+  Alcotest.(check string) "static copied" "body{}" (file "static/s.css");
+  Alcotest.(check string) "css sheet written" ".w_0a1b{}" (file "_yuka/css/w-0a1b.css");
+  check_true "warning for the 404 link" (contains warnings "yuka-server prerender: /post/missing answered 404");
+  check_true "no warning for links that are not prerendered" (not (contains warnings "/secret"));
+  check_true "files are not crawled" (not (contains warnings "/_yuka"));
+  check_true "a path that cannot be a file name"
+    (contains warnings "yuka-server prerender: /a%2Fb answered 200 but cannot be a file name, not written")
+
+let based () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let warnings = prerender ~config:(site_config ~base:"/demo/x" ()) out in
+  let written = files_of out "" in
+  Alcotest.(check (list string)) "files have no base" site_files (List.map fst written);
+  let file name = List.assoc name written in
+  check_true "links have the base" (contains (file "index.html") {|<a href="/demo/x/post/hello">|});
+  check_true "crawled from a crawled page" (contains (file "post/world/index.html") "post world");
+  Alcotest.(check string) "the target without the base" "/target.txt no ache request" (file "target.txt");
+  check_true "404 page" (contains (file "404.html") "missing /404.html");
+  check_true "warning names the path of the app" (contains warnings "/post/missing answered 404")
+
+let twice () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  ignore (prerender out);
+  let first = files_of out "" in
+  ignore (prerender out);
+  Alcotest.(check (list (pair string string))) "same files" first (files_of out "")
+
+let prerender_dev_off () =
+  Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
+  let out = Filename.temp_dir "yuka_out" "" in
+  ignore (prerender ~config:(Yuka.Server.config ~dev:true ()) out);
+  let read name = In_channel.with_open_bin (Filename.concat out name) In_channel.input_all in
+  check_true "a page" (contains (read "index.html") "<title>Home</title>");
+  check_true "no dev script in a page" (not (contains (read "index.html") "EventSource"));
+  check_true "no dev script in 404.html" (not (contains (read "404.html") "EventSource"))
+
+let out_inside_a_served_dir () =
+  let dir = Filename.temp_dir "yuka_static" "" in
+  Out_channel.with_open_bin (Filename.concat dir "s.css") (fun oc -> output_string oc "x");
+  let config = Yuka.Server.config ~public:[ ("/static", dir) ] () in
+  List.iter
+    (fun out ->
+      match Lwt_main.run (Yuka_server.prerender ~out config Yuka_routes.app) with
+      | Ok () -> Alcotest.failf "%s accepted" out
+      | Error m -> check_true "names the directory" (contains m dir))
+    [ Filename.concat dir "site"; dir; Filename.concat dir "a/../site" ];
+  Alcotest.(check (list string)) "nothing written" [ "s.css" ] (List.map fst (files_of dir ""))
+
 let serve () =
   let out = Filename.temp_dir "yuka_out" "" in
-  Sys.mkdir (Filename.concat out "docs") 0o755;
+  ignore (prerender out);
+  let r = call (make (Yuka.Server.config ~prerendered:out ())) "/post/hello" in
+  Alcotest.(check string) "a prerendered page" (In_channel.with_open_bin (Filename.concat out "post/hello/index.html") In_channel.input_all) r.body;
   Out_channel.with_open_bin (Filename.concat out "docs/index.html") (fun oc -> output_string oc "from disk");
   let handler = make (Yuka.Server.config ~prerendered:out ()) in
   let r = call handler "/docs" in
@@ -293,8 +392,8 @@ let streamed () =
        let shell = Buffer.contents seen in
        open_gate ();
        let* rest = bounded "the rest" (read_all client) in
-       let* () = bounded "the end of the connection" served in
        let* () = Lwt_unix.close client in
+       let* () = bounded "the end of the connection" served in
        Lwt.return (shell, shell ^ rest))
   in
   check_true "the shell arrives before the await settles" (not (contains shell "gated data"));
@@ -412,8 +511,8 @@ let expect_continue () =
      let* rest = bounded "the answer" (read_all client) in
      let r = one ~head:false rest in
      Alcotest.(check (pair int string)) "then the answer" (200, {|{"ok":2}|}) (r.status, r.body);
-     let* () = bounded "the end of the connection" served in
-     Lwt_unix.close client);
+     let* () = Lwt_unix.close client in
+     bounded "the end of the connection" served);
   let refused = Lwt_main.run (exchange ~ended:false handler (head ^ "Content-Length: 2000000\r\n\r\n")) in
   check_true "no 100 Continue for a body that is refused" (not (contains refused "100 Continue"));
   Alcotest.(check int) "a body over the limit" 413 (one ~head:false refused).status
@@ -972,8 +1071,8 @@ let slow_reader () =
        in
        let* () = bounded "the slow download" (next ()) in
        let elapsed = Unix.gettimeofday () -. started in
-       let* () = bounded "the end of the connection" served in
        let* () = Lwt_unix.close client in
+       let* () = bounded "the end of the connection" served in
        Lwt.return (Buffer.contents buffer, elapsed))
   in
   check_true (Printf.sprintf "longer than the write timeout (%.1f s)" elapsed) (elapsed > 1.2);
@@ -1052,7 +1151,10 @@ let absolute_limit () =
     else use (match set_cookies r with [] -> cookie | _ -> cookie_of r)
   in
   let at, r = use (cookie_of r) in
-  check_true (Printf.sprintf "a new session after the absolute limit, not before (%.1f s)" at) (at >= 2.9);
+  let limit = 3. -. Float.rem started 1. in
+  check_true
+    (Printf.sprintf "a new session after the absolute limit, not before (%.2f s, limit %.2f s)" at limit)
+    (at >= limit -. 0.1);
   check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 4.);
   Alcotest.(check string) "the new session is kept" r.body (fst (session_id handler (with_cookie (cookie_of r))))
 
@@ -1141,6 +1243,7 @@ let bad_arguments () =
       ("a live timeout of nan", fun () -> ignore (Yuka_server.serve ~live_timeout:Float.nan (make config)));
       ("a negative drain timeout", fun () -> ignore (Yuka_server.serve ~drain_timeout:(-1.) (make config)));
       ("no connection", fun () -> ignore (Yuka_server.serve ~max_connections:0 (make config)));
+      ("no worker", fun () -> Yuka_server.run ~workers:0 config Yuka_routes.app);
       ( "a connection with a write timeout of 0",
         fun () ->
           let a, b = Lwt_unix.socketpair Unix.PF_UNIX Unix.SOCK_STREAM 0 in
@@ -1325,8 +1428,9 @@ let drain () =
      let* rest = within 3. "the end of the answer in progress" (read_all busy) in
      let r = one ~head:false (Buffer.contents seen ^ rest) in
      check_true "the answer in progress ends whole" (r.status = 200 && contains r.body "<p>gated data</p>" && String.ends_with ~suffix:"</body></html>" r.body);
-     let* () = within 3. "the end of serve" server in
-     Lwt_list.iter_s Lwt_unix.close [ busy; idle; live ])
+     (* The clients close: each connection waits for that after its last answer. *)
+     let* () = Lwt_list.iter_s Lwt_unix.close [ busy; idle; live ] in
+     within 3. "the end of serve" server)
 
 let drain_failed_stop () =
   Lwt_main.run
@@ -1379,11 +1483,20 @@ let emfile_child () =
        let* socket = connect port in
        let* () = Lwt_unix.sleep 0.5 in
        List.iter Unix.close (List.tl spare);
-       let* () = write_all socket "GET /feed.xml HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n" in
+       let request = "GET /feed.xml HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n" in
+       let* () = write_all socket request in
        let* output = bounded "the answer" (read_all socket) in
+       (* Linux keeps the connection that accept could not take, and the server answers it
+          once descriptors are free. macOS closes it in the failed accept, so there the
+          server must answer the next connection. *)
+       let* output = if output = "" then tcp port request else Lwt.return output in
        Lwt.return (String.starts_with ~prefix:"HTTP/1.1 200" output))
   in
   exit (if ok then 0 else 1)
+
+(* A blocking waitpid that goes on after EINTR: Lwt_main.run installs a SIGCHLD
+   handler, and on macOS the end of the child interrupts the waitpid. *)
+let rec reap pid = match Unix.waitpid [] pid with _ -> () | exception Unix.Unix_error (Unix.EINTR, _, _) -> reap pid
 
 let wait_child pid =
   let deadline = Unix.gettimeofday () +. bound in
@@ -1394,7 +1507,7 @@ let wait_child pid =
         wait ()
     | 0, _ ->
         Unix.kill pid Sys.sigkill;
-        ignore (Unix.waitpid [] pid);
+        reap pid;
         Alcotest.fail "the server process did not end"
     | _, status -> status
   in
@@ -1440,7 +1553,7 @@ let with_child pid f =
       match Unix.waitpid [ Unix.WNOHANG ] pid with
       | 0, _ ->
           Unix.kill pid Sys.sigkill;
-          ignore (Unix.waitpid [] pid)
+          reap pid
       | _ -> ()
       | exception Unix.Unix_error (Unix.ECHILD, _, _) -> ())
     f
@@ -1507,6 +1620,103 @@ let second_signal () =
   | Unix.WEXITED n -> Alcotest.failf "the server process exited with %d, not 1" n
   | Unix.WSIGNALED n | Unix.WSTOPPED n -> Alcotest.failf "the server process got signal %d" n
 
+let workers_child () =
+  Sys.set_signal Sys.sigpipe Sys.Signal_default;
+  Yuka_server.run ~workers:2 ~port:0
+    ~listening:(fun port ->
+      print_endline (string_of_int port);
+      flush stdout)
+    ~sessions (Yuka.Server.config ()) Yuka_routes.app;
+  exit 0
+
+let children pid =
+  let file = Printf.sprintf "/proc/%d/task/%d/children" pid pid in
+  if not (Sys.file_exists file) then None
+  else
+    let ic = open_in file in
+    let line = Fun.protect ~finally:(fun () -> close_in ic) (fun () -> try input_line ic with End_of_file -> "") in
+    Some (List.filter_map int_of_string_opt (String.split_on_char ' ' line))
+
+let workers () =
+  let out, into = Unix.pipe ~cloexec:true () in
+  let pid =
+    Unix.create_process Sys.executable_name [| Sys.executable_name; "workers-child" |] Unix.stdin into
+      (Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0)
+  in
+  Unix.close into;
+  let ic = Unix.in_channel_of_descr out in
+  Fun.protect ~finally:(fun () -> close_in ic) @@ fun () ->
+  with_child pid @@ fun () ->
+  let port = int_of_string (input_line ic) in
+  check_true "a real port" (port > 0);
+  let get () =
+    let s = connect_child port 0 in
+    let request = "GET /feed.xml HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" in
+    ignore (Unix.write_substring s request 0 (String.length request));
+    let chunk = Bytes.create 4096 in
+    let n = Unix.read s chunk 0 4096 in
+    Unix.close s;
+    String.starts_with ~prefix:"HTTP/1.1 200" (Bytes.sub_string chunk 0 n)
+  in
+  check_true "every worker answers once listening is called" (List.for_all Fun.id (List.init 20 (fun _ -> get ())));
+  let gone worker = match Unix.kill worker 0 with () -> false | exception Unix.Unix_error (Unix.ESRCH, _, _) -> true in
+  let all_workers =
+    match children pid with
+    | None -> []
+    | Some first ->
+        Alcotest.(check int) "two worker processes" 2 (List.length first);
+        Unix.sleepf 1.1;
+        let killed = List.hd first in
+        Unix.kill killed Sys.sigkill;
+        let deadline = Unix.gettimeofday () +. bound in
+        let rec replaced () =
+          match children pid with
+          | Some now when List.length now = 2 && not (List.mem killed now) -> now
+          | _ when Unix.gettimeofday () < deadline ->
+              Unix.sleepf 0.05;
+              replaced ()
+          | _ -> Alcotest.fail "a killed worker is not replaced"
+        in
+        let now = replaced () in
+        check_true "the workers answer after a replacement" (List.for_all Fun.id (List.init 10 (fun _ -> get ())));
+        now
+  in
+  Unix.kill pid Sys.sigterm;
+  exited_0 (wait_child pid);
+  check_true "every worker ended with the parent" (List.for_all gone all_workers)
+
+let workers_orphaned () =
+  let out, into = Unix.pipe ~cloexec:true () in
+  let pid =
+    Unix.create_process Sys.executable_name [| Sys.executable_name; "workers-child" |] Unix.stdin into
+      (Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0)
+  in
+  Unix.close into;
+  let ic = Unix.in_channel_of_descr out in
+  Fun.protect ~finally:(fun () -> close_in ic) @@ fun () ->
+  with_child pid @@ fun () ->
+  ignore (int_of_string (input_line ic));
+  match children pid with
+  | None -> ()
+  | Some workers ->
+      Alcotest.(check int) "two worker processes" 2 (List.length workers);
+      Unix.kill pid Sys.sigkill;
+      reap pid;
+      let gone worker = match Unix.kill worker 0 with () -> false | exception Unix.Unix_error (Unix.ESRCH, _, _) -> true in
+      let deadline = Unix.gettimeofday () +. 5. in
+      let rec wait () =
+        if List.for_all gone workers then ()
+        else if Unix.gettimeofday () < deadline then begin
+          Unix.sleepf 0.05;
+          wait ()
+        end
+        else begin
+          List.iter (fun w -> try Unix.kill w Sys.sigkill with Unix.Unix_error _ -> ()) workers;
+          Alcotest.fail "the workers serve on after their parent was killed"
+        end
+      in
+      wait ()
+
 let serve_failures () =
   Lwt_main.run
     (let taken = Lwt_unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
@@ -1555,13 +1765,22 @@ let () =
   (match Array.to_list Sys.argv with
   | [ _; "emfile-child" ] -> emfile_child ()
   | [ _; "run-child"; port ] -> run_child (int_of_string port)
+  | [ _; "workers-child" ] -> workers_child ()
   | _ -> ());
   let case name f = Alcotest.test_case name `Quick f in
   Alcotest.run "yuka-server"
     [
+      ( "prerender",
+        [
+          case "seeds, crawled links, 404.html, assets" pages;
+          case "twice gives the same files" twice;
+          case "under a base: requests and links have it, file names do not" based;
+          case "the handler serves prerendered files" serve;
+          case "a prerender with ~dev:true writes no dev script" prerender_dev_off;
+          case "out inside a served directory is refused" out_inside_a_served_dir;
+        ] );
       ( "cycle",
         [
-          case "prerendered files, a query, the 404 page" serve;
           case "HEAD" head;
           case "HEAD then GET, two GETs on one connection" one_connection;
           case "a PATCH endpoint" patch;
@@ -1630,6 +1849,8 @@ let () =
           case "a publish to a client that left" live_publish_after_client_left;
           case "run until SIGTERM" run_stops;
           case "a second signal exits at once" second_signal;
+          case "run with two workers on port 0" workers;
+          case "the workers end when their parent is killed" workers_orphaned;
           case "a client that never reads is closed" never_reads;
           case "a slow reader gets the whole answer" slow_reader;
           case "the connection limit" connection_limit;

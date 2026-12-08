@@ -1,0 +1,15 @@
+(* The "All records" link of an album page. When the history entry before this page is the shelf,
+   it does [history.back()], which shows the shelf as it was, with its genre and scroll, in a view
+   transition with data-yuka-nav="back". Previous, Next, the arrow keys and the tracks replace the
+   entry of the album page, so the entry before it stays the same. Otherwise it is a link to the
+   shelf. *)
+
+let[@client] make ~(href : string) () =
+  <a class_="back" href
+     on_click=(fun event ->
+       if Previous_entry.path () = Some href then begin
+         Yuka.Event.prevent_default event;
+         Yuka.Browser.back ()
+       end)>
+    (Yuka.text {js|← All records|js})
+  </a>

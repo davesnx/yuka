@@ -83,7 +83,7 @@ type stream = {
   mutable cancel : unit -> unit;
 }
 
-type answer = { final : string; status : int; header : string -> string option; text : string; stream : stream option }
+type answer = { sent : int; final : string; status : int; header : string -> string option; text : string; stream : stream option }
 
 let stream cancel = { parts = []; result = None; next = ignore; cancel }
 
@@ -95,6 +95,10 @@ let ended s broke complete =
   s.result <- Some complete;
   if not complete then broke ();
   s.next None
+
+let tick () =
+  incr Platform.clock;
+  !Platform.clock
 
 let swappable a =
   let stale = match a.header "yuka-build" with Some b -> not (is b (build ())) | None -> false in
@@ -227,10 +231,10 @@ let rec start (trigger : Prefetch.level) key url =
       List.iter (fun f -> f a) (List.rev w);
       pump ()
     in
-    let s = stream ignore in
+    let s = stream ignore and sent = tick () in
     Navigation_web.fetch_page (url, keys (), Prefetch.name trigger, low, e.controller, true)
       (fun final status header text streamed ->
-        let a = { final; status; header; text; stream = (if streamed then Some s else None) } and waited = match e.waiters with [] -> false | _ -> true in
+        let a = { sent; final; status; header; text; stream = (if streamed then Some s else None) } and waited = match e.waiters with [] -> false | _ -> true in
         if status = 204 then begin
           drop e;
           Option.iter
@@ -346,7 +350,8 @@ let break root =
   Navigation_web.adopt_stylesheets ();
   broken := root :: !broken
 
-let follow root place s =
+let follow (render : Platform.render) place s =
+  let root = render.root in
   incr owners;
   let owner = !owners and live = ref true and place = ref place in
   let unlisten = ref ignore in
@@ -356,16 +361,19 @@ let follow root place s =
     following := without (fun (_, f) -> f == stop) !following;
     s.next <- ignore;
     s.cancel ();
+    render.waiting <- None;
     Navigation_web.hold root owner true
   in
   let put (id, html) =
     Client.stop_within (Navigation_web.put root id html);
-    Navigation_web.adopt_stylesheets ()
+    Navigation_web.adopt_stylesheets ();
+    !Platform.answered render.sent (Platform.Part html)
   in
   List.iter put (List.rev s.parts);
   (match s.result with Some false -> break root | _ -> ());
   !place ();
   if Option.is_none s.result then begin
+    render.waiting <- Some [];
     Navigation_web.hold root owner false;
     following := (root, stop) :: !following;
     unlisten := Navigation_web.on_input (fun () -> place := ignore);
@@ -386,12 +394,22 @@ let follow root place s =
               following := without (fun (_, f) -> f == stop) !following;
               (match s.result with Some false -> break root | _ -> ());
               Navigation_web.hold root owner true;
+              let waiting = Option.value render.waiting ~default:[] in
+              render.waiting <- None;
+              List.iter (fun f -> f ()) waiting;
               !start_islands ();
               report ())
   end;
   report ()
 
-let show ~dir ~push ~replace ~restore ~refresh url a =
+let ending = ref false
+
+let set_idle () =
+  ending := true;
+  Navigation_state.set None;
+  ending := false
+
+let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
   let final =
     match hash_of url with
     | "" -> a.final
@@ -401,7 +419,7 @@ let show ~dir ~push ~replace ~restore ~refresh url a =
   | None -> assign ~replace final
   | Some target ->
       let over = is "overlay" (a.header "yuka-layer") in
-      if push then begin
+      let record () =
         let key = Host.fresh_key () in
         if over then
           overlays :=
@@ -425,16 +443,26 @@ let show ~dir ~push ~replace ~restore ~refresh url a =
         else Host.history_push_key key final;
         current_key := key;
         Navigation_stub.at := Host.history_at ()
-      end;
+      in
+      let recorded =
+        match if push then record () with
+        | () -> true
+        | exception e ->
+            Host.console_error ("yuka: navigation: " ^ Host.exn_to_string e);
+            false
+      in
+      if not recorded then assign ~replace final
+      else
       let gen = !nav in
       let apply () =
         if !nav = gen then begin
-          let kept = if refresh then Navigation_web.hold_focus () else fun () -> false in
+          let hold = if refresh then Navigation_web.hold_focus () else fun () () -> false in
           (* Read before the swap, which can move the scroll. *)
           let restore = match restore with Some y -> Some (y ()) | None -> None in
           loaded := Host.current_url ();
           shown_key := !current_key;
-          Navigation_state.set None;
+          set_idle ();
+          let kept = hold () in
           let target =
             if over then begin
               let el = Navigation_web.layer () in
@@ -467,17 +495,20 @@ let show ~dir ~push ~replace ~restore ~refresh url a =
                 ignore
             | false, None, h -> fun () -> Navigation_web.scroll_to_hash h
           in
-          (match a.stream with Some s -> follow root place s | None -> place ());
+          let render = { Platform.root; sent = a.sent; waiting = None } in
+          Host.set_prop root Platform.render_key render;
+          (match a.stream with Some s -> follow render place s | None -> place ());
           !Platform.swapped target;
+          !Platform.answered a.sent (Platform.Region root);
           !start_islands ();
           Navigation_web.live ();
           if not (kept ()) then Navigation_web.settle root (hash_of final) (not refresh)
         end
         else Option.iter (fun s -> s.cancel ()) a.stream
       in
-      if !transitions_on then Navigation_web.transition dir apply else apply ()
+      if Option.value transition ~default:!transitions_on then Navigation_web.transition dir apply else apply ()
 
-let load ~overlay ~dir ~push ~replace ~restore ~refresh url =
+let load ?transition ~overlay ~dir ~push ~replace ~restore ~refresh url =
   if not !started then assign ~replace url
   else begin
     cancel_pending ();
@@ -487,19 +518,19 @@ let load ~overlay ~dir ~push ~replace ~restore ~refresh url =
     let gen = !nav in
     let apply = function
       | _ when !nav <> gen -> ()
-      | Some a -> show ~dir ~push ~replace ~restore ~refresh url a
+      | Some a -> show ~dir ~push ~replace ~restore ~refresh ~transition url a
       | None -> assign ~replace url
     in
     let key = page_key url in
     take key;
     let fetch () =
       let controller = Navigation_web.new_controller () in
-      let asked = !era and s = stream (fun () -> Navigation_web.abort controller) and cached = ref None in
+      let asked = !era and s = stream (fun () -> Navigation_web.abort controller) and cached = ref None and sent = tick () in
       pending := Some controller;
       Navigation_web.fetch_page (url, keys (), "", false, controller, overlay)
         (fun final status header text streamed ->
           pending := None;
-          let a = { final; status; header; text; stream = (if streamed then Some s else None) } in
+          let a = { sent; final; status; header; text; stream = (if streamed then Some s else None) } in
           if max_age header > 0 && asked = !era then begin
             let e = { key; answer = Some a; waiters = []; controller; at = Navigation_web.now (); prefetched = false; overlay; warm = false } in
             s.cancel <- ignore;
@@ -523,16 +554,17 @@ let load ~overlay ~dir ~push ~replace ~restore ~refresh url =
               apply a
         in
         match e.answer with
+        | Some _ as a when !ending -> Host.microtask (fun () -> use a)
         | Some _ -> use e.answer
         | None -> e.waiters <- use :: e.waiters)
     | None -> fetch ()
   end
 
-let go ~replace ~keep_scroll ~refresh url =
+let go ?transition ~replace ~keep_scroll ~refresh url =
   save_scroll ();
-  load ~overlay:true ~dir:"push" ~push:true ~replace ~restore:(if keep_scroll then Some Host.scroll_y else None) ~refresh url
+  load ?transition ~overlay:true ~dir:"push" ~push:true ~replace ~restore:(if keep_scroll then Some Host.scroll_y else None) ~refresh url
 
-let navigate ~replace ~keep_scroll url = go ~replace ~keep_scroll ~refresh:false url
+let navigate ~replace ~keep_scroll ~transition url = go ?transition ~replace ~keep_scroll ~refresh:false url
 let refresh () = go ~replace:true ~keep_scroll:true ~refresh:true (Host.current_url ())
 
 let back () =
@@ -601,7 +633,7 @@ let on_popstate _ =
     shown_key := next;
     cancel_pending ();
     incr nav;
-    Navigation_state.set None;
+    set_idle ();
     Option.iter
       (fun o ->
         hide ();
@@ -639,7 +671,6 @@ let handle e =
   | _ -> on_out e
 
 let boot (transitions, islands) =
-  cancel_pending ();
   started := true;
   shown_key := !current_key;
   Host.table_clear (limits ());
