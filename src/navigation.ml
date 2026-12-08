@@ -21,6 +21,7 @@ let assign ~replace url =
   Host.navigate replace url
 
 let save_scroll = Navigation_stub.save_scroll
+let ending = Navigation_stub.ending
 
 let hash_of = Navigation_web.hash_of
 let outlets () = Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "yuka-outlet" Web.DOM.document)
@@ -401,8 +402,6 @@ let follow (render : Platform.render) place s =
               report ())
   end;
   report ()
-
-let ending = ref false
 
 let set_idle () =
   ending := true;

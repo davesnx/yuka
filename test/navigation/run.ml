@@ -3064,6 +3064,69 @@ let overlay_close_reader_navigates finish =
               check "the newer page keeps its title" "three Three /three" (attr_text "#h" ^ " " ^ title () ^ " " ^ location_ ());
               stopped finish)))
 
+let scroll_moves : unit -> unit =
+  [%mel.raw
+    {|function () { window.scrollTo = function (x, y) { window.scrollY = y; globalThis.__log.push("scroll:" + y); }; }|}]
+
+let at_end act =
+  let was = ref false and armed = ref true in
+  with_owner (fun () ->
+      Effect.after (fun () ->
+          let now = State.get Browser.navigating in
+          let ended = !was && not now in
+          was := now;
+          if ended && !armed then begin
+            armed := false;
+            act ()
+          end))
+
+let reader_navigates_scroll prefetched finish =
+  setup "";
+  scroll_moves ();
+  in_outlet {|<h1 id="h">one</h1>|};
+  plain_start ();
+  set_scroll 300.;
+  ignore (click "#l" "");
+  if prefetched then Browser.prefetch "/three";
+  let three () = outlet 1 {|<h1 id="h">three</h1>|} in
+  if prefetched then three ();
+  tick (fun () ->
+      let (), dispose = at_end (fun () -> Browser.navigate "/three") in
+      outlet 0 {|<h1 id="h">two</h1>|};
+      tick (fun () ->
+          dispose ();
+          if not prefetched then three ();
+          tick (fun () ->
+              check "the reader navigated" "three /three 2" (attr_text "#h" ^ " " ^ location_ () ^ " " ^ ints (calls ()));
+              log_clear ();
+              back (fun () ->
+                  outlet 2 {|<h1 id="h">two</h1>|};
+                  tick (fun () ->
+                      check "Back opens the second page" "two /two" (attr_text "#h" ^ " " ^ location_ ());
+                      check "at the top, where it was" "scroll:0" (log_scrolls ());
+                      stopped finish)))))
+
+let reader_pushes_scroll finish =
+  setup "";
+  scroll_moves ();
+  in_outlet {|<h1 id="h">one</h1>|};
+  plain_start ();
+  set_scroll 300.;
+  ignore (click "#l" "");
+  let (), dispose = at_end (fun () -> Yuka.runtime_route_push "/two?x=1") in
+  outlet 0 {|<h1 id="h">two</h1>|};
+  tick (fun () ->
+      dispose ();
+      check "the reader pushed an entry" "two /two?x=1" (attr_text "#h" ^ " " ^ location_ ());
+      set_scroll 50.;
+      log_clear ();
+      back (fun () ->
+          outlet 1 {|<h1 id="h">two</h1>|};
+          tick (fun () ->
+              check "Back to the entry it left" "two /two" (attr_text "#h" ^ " " ^ location_ ());
+              check "at the top, where it was" "scroll:0" (log_scrolls ());
+              stopped finish)))
+
 let action_pending_effect_order finish =
   setup (page {|<h1 id="h">one</h1>|});
   plain_start ();
@@ -5506,6 +5569,9 @@ let all =
     ("Action.pending: an effect on the list runs before the new page", action_pending_effect_order);
     ("Action.pending: an effect on the list that navigates to a prefetched page", action_pending_reader_navigates);
     ("an effect that navigates to a prefetched page when an overlay closes", overlay_close_reader_navigates);
+    ("Back to a page whose end made a reader navigate: prefetched", reader_navigates_scroll true);
+    ("Back to a page whose end made a reader navigate: fetched", reader_navigates_scroll false);
+    ("Back to a page whose end made a reader call Routes.push", reader_pushes_scroll);
     ("render ~islands again during a navigation", start_again_during_navigation);
     ("a pushState that throws", push_state_throws);
     ("a swap of the whole page does not abort an action call in flight", swap_keeps_actions);
