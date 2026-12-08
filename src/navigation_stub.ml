@@ -12,9 +12,13 @@ let table r =
       t
 
 let scroll_table : float Host.table option ref = ref None
+let ending = ref false
+
 let save_scroll () =
   Host.scroll_restoration "manual";
-  Host.table_set (table scroll_table) !shown_key (Host.scroll_y ())
+  let key = !shown_key in
+  let save () = Host.table_set (table scroll_table) key (Host.scroll_y ()) in
+  if !ending then Host.microtask save else save ()
 
 let loaded = Platform.loaded
 let on = ref false
