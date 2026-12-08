@@ -61,6 +61,9 @@ let post (_ : Yuka.Server.request) ~slug =
 These five are the method nodes. Two method nodes can have the same path
 when their methods are different, each with its own name. A request with
 another method gets `405` with the methods of the path in `allow`.
+The most specific path is chosen before the method: with `Router.post` at
+`/blog/new` and a route at `/blog/:slug<string>`, `GET /blog/new` gets
+`405`, not the page with the slug `new`.
 `Router.endpoint` and `Router.action` were removed: they are build errors
 that name the method nodes.
 

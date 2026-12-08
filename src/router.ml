@@ -18,7 +18,9 @@ let hex = function
   | 'A' .. 'F' as c -> Some (Char.code c - 55)
   | _ -> None
 
-let decode ~plus text =
+let has c text = Option.is_some (String.index_opt text c)
+
+let unescape ~plus text =
   let n = String.length text in
   let b = Buffer.create n in
   let i = ref 0 in
@@ -35,6 +37,8 @@ let decode ~plus text =
     incr i
   done;
   Buffer.contents b
+
+let decode ~plus text = if has '%' text || (plus && has '+' text) then unescape ~plus text else text
 
 let escaped text =
   let n = String.length text in

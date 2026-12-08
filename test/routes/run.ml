@@ -323,6 +323,12 @@ let router_cases =
     t "encode" (fun () ->
         check string "reserved" "a%2Fb%20c%3F%23%C3%A9%26%3D%2B" (Router.encode "a/b c?#\xc3\xa9&=+");
         check string "unreserved" "AZaz09-._~" (Router.encode "AZaz09-._~"));
+    t "query decoding" (fun () ->
+        check
+          (list (pair string string))
+          "pairs"
+          [ ("plain", "text"); ("plus", "a b"); ("percent", "a+b"); ("both", "a b/c"); ("a b", ""); ("bad", "%zz%2") ]
+          (Yuka.Private.query "/?plain=text&plus=a+b&percent=a%2Bb&both=a+b%2Fc&a+b&bad=%zz%2"));
     t "segment" (fun () ->
         check string "encoded" "a%2Fb" (Router.segment "a/b");
         List.iter
