@@ -364,8 +364,10 @@ module Context : sig
       [provide] in one island does not reach another. A [provide] on the page reaches the
       islands below it only for a context made with a [codec]: in the browser, {!get} decodes
       the value that the server wrote, at the first read, and all islands under one [provide]
-      share the decoded value. For a value that must follow a client navigation, use
-      {!Codec.state}. A context without a codec does not reach an island; pass the value as a
+      share one State: a {!set} in one island shows in the others. A client navigation that
+      renders the [provide] again sets that State to the new server value only when its
+      encoded text differs from the last one the server sent; otherwise the value that the
+      user set stays. A context without a codec does not reach an island; pass the value as a
       prop. The children that the page gives to an island belong to the page: they see what
       the page provided.
 
@@ -388,7 +390,8 @@ module Context : sig
 
   val set : 'a t -> 'a -> unit
   (** Writes the State that {!get} reads at the same place: the State of the nearest
-      {!provide} above, or the page-wide State of the context. Readers of that State run
+      {!provide} above (in an island, also a [provide] on the page), or the page-wide State of
+      the context. Readers of that State run
       again; other [provide]s of the context and the default do not change. In an event
       handler it writes for the element that has the handler.
 

@@ -163,12 +163,18 @@ let names () =
   check "a valid name" "made" (refused (Some "app.theme_2-x"))
 
 let state_codec () =
-  let st : string State.read Context.t = Context.make ~name:"st" ~codec:(Codec.state Codec.string) () in
-  let html = print (fun () -> Context.provide st (State.read_only (State.make "v")) (fun () -> quiet ())) in
-  check "Codec.state writes the value of the State" "true" (string_of_bool (Cases.contains html (script "c1" "st" {|"v"|})));
-  match Codec.decode (Codec.state Codec.string) (`String "w") with
-  | Ok s -> check "Codec.state decodes to a State" "w" (State.peek s)
-  | Error m -> raise (Cases.Failed m)
+  let st : string Context.t = Context.make ~name:"st" ~codec:Codec.string () in
+  let read = ref "" in
+  let html =
+    print (fun () ->
+        Context.provide st "v" (fun () ->
+            Context.update st (fun v -> v ^ "w");
+            island (fun () ->
+                read := show st;
+                empty)))
+  in
+  check "a codec context: the script holds the current value" "true" (string_of_bool (Cases.contains html (script "c1" "st" {|"vw"|})));
+  check "the island reads the current value" "vw" !read
 
 let current_value () =
   let html =
@@ -192,6 +198,6 @@ let all =
     ("shared context: escaping", escaped);
     ("shared context: slot content", slot);
     ("shared context: names", names);
-    ("shared context: Codec.state", state_codec);
+    ("shared context: a codec context holds the current value", state_codec);
     ("shared context: the script reads the current value", current_value);
   ]

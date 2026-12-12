@@ -307,7 +307,6 @@ type Scheduler.binding += Coded of { name : string; json : unit -> Json.t; inner
 
 let route_name = "yuka.route"
 let config_base = ref ""
-let state_target : ((Json.t -> unit) -> unit) ref = ref ignore
 
 let async_source : (string -> Json.t Async.t) ref =
   ref (fun _ -> Async.failed "no async transport")

@@ -110,7 +110,7 @@ let id_in scope name =
 let reader name (codec : 'a Codec.t) =
   Platform.swapped := swapped;
   Platform.cleared := clear;
-  let cache : 'a Host.table option ref = ref None in
+  let cache : 'a Signal.t Host.table option ref = ref None in
   fun scope ->
     match id_in scope name with
     | None -> None
@@ -123,19 +123,16 @@ let reader name (codec : 'a Codec.t) =
             match Host.table_get t id with
             | None -> None
             | Some e -> (
-                let fail m =
-                  Host.console_error ("yuka: context " ^ name ^ " (" ^ id ^ "): " ^ m);
-                  None
-                in
-                match Json.of_string e.text with
-                | Error m -> fail m
-                | Ok j -> (
-                    Types.state_target := (fun f -> e.change <- Some f);
-                    let r = match Codec.decode codec j with r -> r | exception x -> Error (Host.exn_to_string x) in
-                    Types.state_target := ignore;
-                    match r with
-                    | Error m -> fail m
-                    | Ok v ->
-                        Host.table_set values id v;
-                        e.drops <- (fun () -> Host.table_delete values id) :: e.drops;
-                        Some v))))
+                let report m = Host.console_error ("yuka: context " ^ name ^ " (" ^ id ^ "): " ^ m) in
+                let decode j = match Codec.decode codec j with r -> r | exception x -> Error (Host.exn_to_string x) in
+                match Result.bind (Json.of_string e.text) decode with
+                | Error m ->
+                    report m;
+                    None
+                | Ok v ->
+                    let s = Signal.make v in
+                    Host.table_set values id s;
+                    e.change <-
+                      Some (fun j -> match decode j with Ok v -> Signal.set s v | Error m -> report m);
+                    e.drops <- (fun () -> Host.table_delete values id) :: e.drops;
+                    Some s)))

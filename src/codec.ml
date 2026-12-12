@@ -126,17 +126,3 @@ let async c : 'a Async.t t =
           | _ -> Error "bad async reference")
       | j -> mismatch "async reference" j);
   }
-
-let state c : 'a State.read t =
-  {
-    encode = (fun s -> c.encode (State.peek s));
-    decode =
-      (fun j ->
-        Result.map
-          (fun v ->
-            let s = State.make v in
-            !state_target (fun j ->
-                match c.decode j with Ok v -> State.set s v | Error m -> Host.console_error ("yuka: Codec.state: " ^ m));
-            State.read_only s)
-          (c.decode j));
-  }

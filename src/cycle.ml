@@ -496,8 +496,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
         ^ extra)
       ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles ()
   in
-  let route = State.read_only (State.make env.route) in
-  let routed body () = Kind.to_node (Element.Context.provide (Route.get ()) route (fun () -> Kind.of_node (body ()))) in
+  let routed body () = Kind.to_node (Element.Context.provide (Route.get ()) env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in

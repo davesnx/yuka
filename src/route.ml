@@ -1,10 +1,10 @@
-let context : string State.read Element.Context.t option ref = ref None
+let context : string Element.Context.t option ref = ref None
 
 let get () =
   match !context with
   | Some c -> c
   | None ->
-      let c = Element.Context.make ~name:Types.route_name ~codec:(Codec.state Codec.string) () in
+      let c = Element.Context.make ~name:Types.route_name ~codec:Codec.string () in
       context := Some c;
       c
 
@@ -18,8 +18,8 @@ let typed find url =
       | Router.Wrong_method _ | Router.Redirect _ | Router.Missing -> None)
 
 let current find =
-  match Element.Context.get (get ()) with
-  | Some url -> State.memo (fun () -> typed find (State.get url))
+  match Element.context_state (get ()) with
+  | Some url -> State.memo (fun () -> typed find (Signal.get url))
   | None -> State.read_only (State.make None)
 
 let pending find =

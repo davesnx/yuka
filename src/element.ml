@@ -161,7 +161,7 @@ type 'a context = {
   name : string;
   inj : 'a Signal.t -> Scheduler.binding;
   prj : Scheduler.binding -> 'a Signal.t option;
-  page : (string -> 'a option) option;
+  page : (string -> 'a Signal.t option) option;
   default : 'a option Signal.t;
 }
 
@@ -169,6 +169,15 @@ let bound c env = find_binding c.prj (Option.is_some c.page) env
 let tracked s = if Dev.on then Scheduler.with_body false (fun () -> Signal.get s) else Signal.get s
 let serving () = (not Host.in_browser) && Scheduler.serving ()
 let page_default c = if serving () then Signal.peek c.default else tracked c.default
+
+let page_state c env =
+  match c.page with
+  | Some read when Host.in_browser -> ( match root env with Some r -> read r | None -> None)
+  | _ -> None
+
+let context_state c =
+  let env = context_env () in
+  match bound c env with Some s -> Some s | None -> page_state c env
 
 let page_wide what c =
   if serving () then
@@ -199,14 +208,7 @@ module Context = struct
 
   let provide c v children = provide_bindings [ (fun () -> c.inj (Signal.make v)) ] children
 
-  let get c =
-    let env = context_env () in
-    match bound c env with
-    | Some s -> Some (tracked s)
-    | None -> (
-        match (c.page, root env) with
-        | Some read, Some r -> ( match read r with None -> page_default c | v -> v)
-        | _ -> page_default c)
+  let get c = match context_state c with Some s -> Some (tracked s) | None -> page_default c
 
   let get_exn c =
     match get c with
@@ -223,12 +225,12 @@ module Context = struct
           else "")
 
   let set c v =
-    match bound c (context_env ()) with
+    match context_state c with
     | Some s -> Signal.set s v
     | None -> Signal.set (page_wide "set" c) (Some v)
 
   let update c f =
-    match bound c (context_env ()) with
+    match context_state c with
     | Some s -> Signal.update s f
     | None -> (
         let d = page_wide "update" c in

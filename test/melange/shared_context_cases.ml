@@ -9,16 +9,16 @@ let counted =
       incr decodes;
       Codec.decode Codec.string j)
 
-let theme : string State.read Context.t = Context.make ~name:"t.theme" ~codec:(Codec.state counted) ()
+let theme : string Context.t = Context.make ~name:"t.theme" ~codec:counted ()
 let label : int Context.t = Context.make ~name:"t.label" ~codec:Codec.int ()
 let plain : int Context.t = Context.make ~name:"plain" ()
-let seen = ref []
 
 let view () =
-  let st = Context.get theme in
-  Option.iter (fun s -> seen := s :: !seen) st;
   let n = match (Context.get label, Context.get plain) with Some n, None -> ints n | _, Some _ -> "plain" | None, None -> "none" in
-  element "p" [] [ text n; hole (fun () -> text (match st with Some s -> " " ^ State.get s | None -> " none")) ]
+  element "p" []
+    [ text n;
+      hole (fun () -> text (match Context.get theme with Some s -> " " ^ s | None -> " none"));
+      element "button" [ on "click" (fun _ -> Context.set theme "blue") ] [] ]
 
 let entry = runtime_entry ~name:"Th" (fun _ -> Ok view)
 let island () = runtime_island ~name:"Th" ~props:`Null view
@@ -27,12 +27,11 @@ let page v =
   Island_cases.page
     [ Context.provide plain 1 (fun () ->
           Context.provide label 4 (fun () ->
-              Context.provide theme (State.read_only (State.make v)) (fun () -> fragment [ island (); island () ])));
+              Context.provide theme v (fun () -> fragment [ island (); island () ])));
       island () ]
 
 let start c =
   decodes := 0;
-  seen := [];
   check "no decode before the first read" "0" (ints !decodes);
   Dom_cases.capture_warnings ();
   Island_cases.capture_errors ();
@@ -46,9 +45,11 @@ let shared () =
   check "the islands show the server values; the island outside the provider reads None" "4 dark,4 dark,none none"
     (Dom_cases.texts c "p");
   check "one decode for two islands" "1" (ints !decodes);
-  (match !seen with
-  | [ a; b ] -> check "two islands under one provider get one State" "true" (string_of_bool (a == b))
-  | l -> check "States read" "2" (ints (List.length l)));
+  Dom_cases.click (Dom_cases.query c "button");
+  check "a set in one island shows in the other; the island outside does not change" "4 blue,4 blue,none none"
+    (Dom_cases.texts c "p");
+  check "no decode for the set" "1" (ints !decodes);
+  check "the page-wide State does not change" "none" (match Context.get theme with Some s -> s | None -> "none");
   Island_cases.reset_body ()
 
 let restart () =
@@ -71,6 +72,6 @@ let bad_json () =
   Island_cases.reset_body ()
 
 let all =
-  [ ("shared context: two islands share one State, hydration, lazy decode", shared);
+  [ ("shared context: two islands share one State and its writes, hydration, lazy decode", shared);
     ("shared context: stop clears the page values", restart);
     ("shared context: a value that does not decode", bad_json) ]

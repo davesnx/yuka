@@ -1345,14 +1345,13 @@ let attr_text : string -> string =
   [%mel.raw "function (sel) { const e = document.querySelector(sel); return e ? e.textContent : 'none' }"]
 
 
-let theme_ctx : string State.read Context.t = Context.make ~name:"t" ~codec:(Codec.state Codec.string) ()
+let theme_ctx : string Context.t = Context.make ~name:"t" ~codec:Codec.string ()
 let lay_runs = ref 0
-let theme_text () = match Context.get theme_ctx with Some s -> State.peek s | None -> "none"
+let theme_text () = match Context.get theme_ctx with Some s -> s | None -> "none"
 
 let lay_view () =
   incr lay_runs;
-  let st = Context.get theme_ctx in
-  element "b" [] [ hole (fun () -> text (match st with Some s -> State.get s | None -> "none")) ]
+  element "b" [] [ hole (fun () -> text (theme_text ())); element "button" [ Yuka.attr "id" "mine"; on "click" (fun _ -> Context.set theme_ctx "mine") ] [] ]
 
 let pg_view () = element "i" [] [ text (theme_text ()) ]
 let theme_entries = [ runtime_entry ~name:"Lay" (fun _ -> Ok lay_view); runtime_entry ~name:"Pg" (fun _ -> Ok pg_view) ]
@@ -1363,7 +1362,7 @@ let theme_page () =
   set_body
     (Private.print (Private.session ~streaming:false ~islands_only:true) (fun () ->
          Private.node
-           (Context.provide theme_ctx (State.read_only (State.make "dark")) (fun () ->
+           (Context.provide theme_ctx "dark" (fun () ->
                 fragment
                   [ element "nav" [] [ element "a" [ Yuka.attr "id" "two"; Yuka.attr "href" "/two" ] [ text "two" ] ];
                     runtime_island ~name:"Lay" ~props:`Null lay_view;
@@ -1394,6 +1393,28 @@ let context_navigation finish =
         (attr_text "b" ^ " " ^ ints !lay_runs);
       check "the new island reads the new value" "light" (attr_text "i");
       check "one script per id in the document" "1" (ints (count_selector {|script[data-yuka-context="c1"]|}));
+      finish ())
+
+let user_then_navigate server finish =
+  setup "";
+  theme_page ();
+  ignore (click "#mine" "");
+  check "a set in the layout island shows there" "mine" (attr_text "b");
+  ignore (click "#two" "");
+  resolve_headers 0
+    (pg_island ~ctx:"t=c1" server ^ context_script "c1" ("\"" ^ server ^ "\"") ^ props "L0-i1")
+    200
+    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  tick (fun () -> finish (attr_text "b" ^ " " ^ attr_text "i" ^ " " ^ ints !lay_runs))
+
+let context_same_text finish =
+  user_then_navigate "dark" (fun shown ->
+      check "the server sent the same text: the user value stays in the kept island and reaches the new one" "mine mine 1" shown;
+      finish ())
+
+let context_new_text finish =
+  user_then_navigate "light" (fun shown ->
+      check "the server sent another text: its value wins in the kept island and in the new one" "light light 1" shown;
       finish ())
 
 let capture_warn : unit -> unit =
@@ -5508,6 +5529,8 @@ let all =
     ("intent starts at once with 4 open; only visible requests are low priority", intent_skips_limit);
     ("a hover on a waiting link starts it once", hover_queued);
     ("a navigation sets the State of a context with a codec in a layout island", context_navigation);
+    ("a navigation with the same server text keeps the value a user set", context_same_text);
+    ("a navigation with another server text replaces the value a user set", context_new_text);
     ("a navigation to a page without the provider", context_missing);
     ("an island reads the route; a layout island follows a navigation", route_island);
     ("Routes.replace and Routes.push set the route with no load; Back and Forward", route_replace_push);
