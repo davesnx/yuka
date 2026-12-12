@@ -170,6 +170,16 @@ let state_codec () =
   | Ok s -> check "Codec.state decodes to a State" "w" (State.peek s)
   | Error m -> raise (Cases.Failed m)
 
+let current_value () =
+  let html =
+    print (fun () ->
+        Context.provide theme "a" (fun () ->
+            Context.set theme "b";
+            quiet ()))
+  in
+  check "the script has the value of the provide when the island prints" "true"
+    (string_of_bool (Cases.contains html (script "c1" "theme" {|"b"|})))
+
 let all =
   [
     ("shared context: two islands, one script", two_islands);
@@ -183,4 +193,5 @@ let all =
     ("shared context: slot content", slot);
     ("shared context: names", names);
     ("shared context: Codec.state", state_codec);
+    ("shared context: the script reads the current value", current_value);
   ]

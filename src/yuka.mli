@@ -323,17 +323,23 @@ module Context : sig
       components between. Make a context once, at the top of a module. Two contexts are never
       the same, also when they hold the same type. *)
 
-  val make : ?name:string -> ?codec:'a Codec.t -> unit -> 'a t
-  (** A new context. [name] is for the message of {!get_exn}. Write the type where you make it:
-      [let theme : Theme.t Context.t = Context.make ~name:"theme" ()].
+  val make : ?name:string -> ?codec:'a Codec.t -> ?default:'a -> unit -> 'a t
+  (** A new context. [name] is for the messages of {!get_exn}, {!set} and {!update}. Write the
+      type where you make it: [let theme : Theme.t Context.t = Context.make ~name:"theme" ()].
+
+      The context has one State for the whole page. It holds [default], or no value without
+      [default]. {!get} reads it, and {!set} and {!update} write it, where no {!provide} is
+      above. In the browser, {!Yuka.stop} sets it to [default] again. On the server the process
+      has one copy for every request: see {!set}.
 
       With [codec], the value also reaches the islands below a {!provide} on the page: the
-      server writes [Codec.encode codec value] into the HTML once per [provide], and an island reads
-      it with {!get}. [name] is then required: it is the key of the value in the HTML, made of
-      [a-z], [0-9], [.], [_] and [-], the same on the server and in the browser, and unique among
-      the contexts with a codec. Raises [Invalid_argument] for a codec with no [name] or with
-      another character. Anyone who loads the page can read the value: never give a secret, and
-      check the user again in guards, loaders and actions. *)
+      server writes [Codec.encode codec value] into the HTML once per [provide], with the value
+      that the [provide] has when the island prints, and an island reads it with {!get}. [name]
+      is then required: it is the key of the value in the HTML, made of [a-z], [0-9], [.], [_]
+      and [-], the same on the server and in the browser, and unique among the contexts with a
+      codec. Raises [Invalid_argument] for a codec with no [name] or with another character.
+      Anyone who loads the page can read the value: never give a secret, and check the user
+      again in guards, loaders and actions. *)
 
   val provide : 'a t -> 'a -> (unit -> 'k element) -> 'k element
   (** [provide context value children] gives [value] to [children]. In mlx:
@@ -345,8 +351,10 @@ module Context : sig
       they run again later. The nearest [provide] of a context wins. Outside [children]
       nothing changes.
 
-      The value is fixed. To give a value that changes, give a State and read it in a hole:
-      only that hole runs again.
+      Each time it runs, a [provide] makes a new State that starts at [value]. {!set} and
+      {!update} below it write that State. A hole that reads the context with {!get} runs again
+      when the value changes; the component functions do not. A [provide] hides the default of
+      [make].
 
       An element built before [children] ran (an argument of the component that calls
       [provide], for example) has already run its component functions; they saw the values
@@ -365,15 +373,32 @@ module Context : sig
       printed as a hole. *)
 
   val get : 'a t -> 'a option
-  (** The value of the nearest {!provide} above the code that runs now, or [None]. Call it in a
-      component function, a hole, a list row or an effect, and keep the result. In an event
-      handler it answers for the element that has the handler. In a timer, in a callback of an
-      {!Async} and in server code outside a render no place of the tree runs: [None]. In the
-      function of a {!State.memo} it answers for the code that reads the memo; read the
-      context outside the memo. *)
+  (** The value of the State of the nearest {!provide} above the code that runs now. With no
+      [provide] above, the value of the page-wide State of the context: [default], or [None]
+      with no default and no {!set}. Call it in a component function, a hole, a list row or an
+      effect. The read is tracked, as {!State.get}: a hole, an effect or a memo that reads it
+      runs again when the value changes. In an event handler it answers for the element that
+      has the handler. In a timer, in a callback of an {!Async} and in server code outside a
+      render no place of the tree runs: it reads the page-wide State. In the function of a
+      {!State.memo} it answers for the code that reads the memo; read the context outside the
+      memo. *)
 
   val get_exn : 'a t -> 'a
   (** As {!get}. With no value, raises [Invalid_argument] with the name of the context. *)
+
+  val set : 'a t -> 'a -> unit
+  (** Writes the State that {!get} reads at the same place: the State of the nearest
+      {!provide} above, or the page-wide State of the context. Readers of that State run
+      again; other [provide]s of the context and the default do not change. In an event
+      handler it writes for the element that has the handler.
+
+      On the server, with no [provide] above, raises [Invalid_argument] after the first server
+      render or request of the process: the page-wide State is shared by every request. A
+      write to the value of a [provide] in a render is allowed. *)
+
+  val update : 'a t -> ('a -> 'a) -> unit
+  (** Like {!set}, with a function of the current value. With no value, raises
+      [Invalid_argument] with the name of the context. *)
 
   type binding
 

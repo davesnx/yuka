@@ -181,7 +181,8 @@ let render ?islands ?navigation ?transitions ?on_error ?root () =
 
 let stop () =
   Client.stop_roots ();
-  Navigation_stub.stop ()
+  Navigation_stub.stop ();
+  !Platform.reset_contexts ()
 
 type runtime_template = Template.t
 type 'kind runtime_part = 'kind Template.part

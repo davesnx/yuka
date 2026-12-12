@@ -47,6 +47,7 @@ let js = Obj.is_int (Obj.repr 0.5)
 let ids = ref 0
 let sealed = ref (-1)
 let seal () = if (not js) && !sealed < 0 then sealed := !ids
+let serving () = (not js) && !sealed >= 0
 let stack = ref 0
 let listener = ref None
 let queue = ref []

@@ -5,6 +5,9 @@ let ints = string_of_int
 
 let num : int Context.t = Context.make ~name:"num" ()
 let other : int Context.t = Context.make ~name:"other" ()
+let dflt : int Context.t = Context.make ~name:"dflt" ~default:7 ()
+let shared : int Context.t = Context.make ~name:"shared" ()
+let nothing : int Context.t = Context.make ~name:"nothing" ()
 let show c = match Context.get c with Some n -> ints n | None -> "none"
 let later c = hole (fun () -> text (show c))
 let shown = Dom_cases.text_content
@@ -226,6 +229,66 @@ let provide_all () =
   check "outside" "nonenonenonenone" (shown (Dom_cases.query c "b"));
   dispose ()
 
+let click_writes_nearest () =
+  let comp = ref 0 in
+  let c, dispose =
+    render (fun () ->
+        Dom_cases.div []
+          [ Context.provide num 1 (fun () ->
+                element "p" []
+                  [ element "i" [] [ later num ];
+                    Context.provide num 2 (fun () ->
+                        incr comp;
+                        element "b" []
+                          [ later num;
+                            element "button" [ attr "id" "up"; on "click" (fun _ -> Context.update num (fun n -> n * 10)) ] [];
+                            element "button" [ attr "id" "set"; on "click" (fun _ -> Context.set num 5) ] [] ]) ]);
+            Context.provide dflt 1 (fun () ->
+                element "u" [] [ later dflt; element "button" [ attr "id" "d"; on "click" (fun _ -> Context.set dflt 9) ] [] ]) ])
+  in
+  let b = Dom_cases.query c "b" in
+  Dom_cases.click (Dom_cases.query c "#up");
+  check "update in a handler writes the nearest provide" "20" (shown (Dom_cases.query c "b"));
+  Dom_cases.click (Dom_cases.query c "#set");
+  check "set in a handler writes the nearest provide" "5" (shown (Dom_cases.query c "b"));
+  check "the outer provide keeps its value" "1" (shown (Dom_cases.query c "i"));
+  Dom_cases.same "the element around the hole is kept" b (Dom_cases.query c "b");
+  check "the component function ran once" "1" (ints !comp);
+  Dom_cases.click (Dom_cases.query c "#d");
+  check "a provide of a context with a default takes the write" "9" (shown (Dom_cases.query c "u"));
+  check "the default does not change" "7 none" (show dflt ^ " " ^ show num);
+  dispose ()
+
+let writer () = element "button" [ on "click" (fun _ -> Context.set shared 4) ] []
+let reader () = element "s" [] [ later shared ]
+let writer_entry = runtime_entry ~name:"W" (fun _ -> Ok writer)
+let reader_entry = runtime_entry ~name:"R" (fun _ -> Ok reader)
+
+let page_wide_islands () =
+  let c =
+    Island_cases.setup_page
+      (Island_cases.page [ runtime_island ~name:"W" ~props:`Null writer; runtime_island ~name:"R" ~props:`Null reader ])
+  in
+  Island_cases.start_islands [ writer_entry; reader_entry ];
+  check "no value before the write" "none" (Dom_cases.texts c "s");
+  Dom_cases.click (Dom_cases.query c "button");
+  check "a write with no provide and no default reaches another island" "4" (Dom_cases.texts c "s");
+  check "get outside the islands reads it too" "4" (show shared);
+  Island_cases.reset_body ();
+  check "Yuka.stop empties it again" "none" (show shared)
+
+let update_no_value () =
+  check "update with no value raises with the name" "Yuka.Context.update: no value for nothing"
+    (raises (fun () -> Context.update nothing succ));
+  check "no value after the raise" "none" (show nothing)
+
+let stop_resets () =
+  Context.set dflt 8;
+  Context.update dflt succ;
+  check "set and update with no provide write the page-wide State" "9" (show dflt);
+  Yuka.stop ();
+  check "Yuka.stop gives the default back" "7" (show dflt)
+
 let all =
   [ ("context: root render", root_render);
     ("context: a hole that runs again, a State in the value", hole_again);
@@ -236,6 +299,10 @@ let all =
     ("context: hydration of server HTML", hydration);
     ("context: an island started on a page with a provide", island_start);
     ("context: an island started inside a scope", island_start_in_scope);
-    ("context: provide_all with two contexts", provide_all) ]
+    ("context: provide_all with two contexts", provide_all);
+    ("context: a handler writes the nearest provide", click_writes_nearest);
+    ("context: a page-wide write reaches another island", page_wide_islands);
+    ("context: update with no value raises", update_no_value);
+    ("context: Yuka.stop gives the default back", stop_resets) ]
 
 let async = [ ("context: a timer after the render", timer_after) ]

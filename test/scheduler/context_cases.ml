@@ -5,6 +5,8 @@ let log = Cases.log
 
 let num : int Context.t = Context.make ~name:"num" ()
 let other : int Context.t = Context.make ~name:"other" ()
+let dflt : int Context.t = Context.make ~name:"dflt" ~default:7 ()
+let js = Obj.is_int (Obj.repr 0.5)
 let show c = match Context.get c with Some n -> string_of_int n | None -> "none"
 let read c = text (show c)
 let later c = hole (fun () -> read c)
@@ -209,6 +211,61 @@ let later_effect () =
   check "an effect made in a later run of an effect sees the value" "1" (read ());
   dispose ()
 
+let default_value () =
+  check "get with no provide gives the default" "7" (show dflt);
+  check "a render with no provide prints the default" "<!--[-->7<!--]-->" (render (fun () -> later dflt))
+
+let provide_replaces_default () =
+  check "a provide replaces the default below it only"
+    "<!--[-->7<!--]--><!--[--><!--[-->3<!--]--><!--]--><!--[-->7<!--]-->"
+    (render (fun () -> fragment [ later dflt; Context.provide dflt 3 (fun () -> later dflt); later dflt ]))
+
+let tracked_get () =
+  let comp = ref 0 in
+  let add, read = log () in
+  let (), dispose =
+    with_owner (fun () ->
+        Private.with_context [ Context.bind num 1 ] (fun () ->
+            incr comp;
+            Effect.before (fun () -> add (show num));
+            Context.set num 2;
+            Context.update num succ))
+  in
+  check "an effect that reads the context runs again after set and update" "1 2 3" (read ());
+  check "the function that provides ran once" "1" (string_of_int !comp);
+  dispose ()
+
+let nearest_write () =
+  let seen = ref [] in
+  let add s = seen := s :: !seen in
+  Private.with_context [ Context.bind dflt 1 ] (fun () ->
+      Private.with_context [ Context.bind dflt 2 ] (fun () ->
+          Context.set dflt 5;
+          add (show dflt);
+          Context.update dflt succ;
+          add (show dflt));
+      add (show dflt));
+  add (show dflt);
+  check "set and update write the nearest provide, not an outer one or the default" "5 6 1 7"
+    (String.concat " " (List.rev !seen))
+
+let server_write () =
+  if not js then begin
+    ignore (render (fun () -> empty));
+    let message what =
+      "Yuka.Context." ^ what
+      ^ ": no Provide of dflt above, so the write goes to its default, which the server process shares between requests. Provide a value above, or write in the browser."
+    in
+    check "set with no provide raises on the server" (message "set") (raises (fun () -> Context.set dflt 1));
+    check "update with no provide raises on the server" (message "update") (raises (fun () -> Context.update dflt succ));
+    check "the default is unchanged" "7" (show dflt);
+    check "a set on a provided value in a render is allowed" "<!--[--><!--[-->2<!--]--><!--]-->"
+      (render (fun () ->
+           Context.provide num 1 (fun () ->
+               Context.set num 2;
+               later num)))
+  end
+
 let all =
   [
     ("context: the nearest provide wins", nearest_wins);
@@ -225,4 +282,9 @@ let all =
     ("context: a detached owner keeps its value", detached_owner_keeps);
     ("context: no value outside a scope", none_outside);
     ("context: an effect made in a later run", later_effect);
+    ("context: the default with no provide", default_value);
+    ("context: a provide replaces the default", provide_replaces_default);
+    ("context: get is tracked", tracked_get);
+    ("context: set and update write the nearest provide", nearest_write);
+    ("context: a server write with no provide raises", server_write);
   ]

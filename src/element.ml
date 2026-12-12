@@ -136,14 +136,14 @@ let coded name codec inj =
     when name <> ""
          && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '.' || c = '_' || c = '-') name ->
       ( name,
-        (fun v -> Types.Coded { name; json = (fun () -> Codec.encode codec v); inner = inj v }),
+        (fun s -> Types.Coded { name; json = (fun () -> Codec.encode codec (Signal.peek s)); inner = inj s }),
         Some (Page_context.reader name codec) )
   | _ ->
       invalid_arg
         ("Yuka.Context.make: a context with a codec needs a ~name of a-z, 0-9, '.', '_' and '-', got "
         ^ Option.value name ~default:"no name")
 
-let add_bindings bindings env = List.fold_left (fun e b -> Scheduler.Bound (b, e)) env bindings
+let add_bindings bindings env = List.fold_left (fun e b -> Scheduler.Bound (b (), e)) env bindings
 
 let provide_bindings bindings children =
   let add = add_bindings bindings in
@@ -157,26 +157,56 @@ let provide_bindings bindings children =
   Client.use_catch ();
   Kind.of_node (Provide { add; children = Kind.fn children; client })
 
-module Context = struct
-  type binding = Scheduler.binding
-  type 'a t = { name : string; inj : 'a -> binding; prj : binding -> 'a option; page : (string -> 'a option) option }
+type 'a context = {
+  name : string;
+  inj : 'a Signal.t -> Scheduler.binding;
+  prj : Scheduler.binding -> 'a Signal.t option;
+  page : (string -> 'a option) option;
+  default : 'a option Signal.t;
+}
 
-  let make (type a) ?name ?codec () : a t =
-    let module M = struct type Scheduler.binding += B of a end in
-    let inj v = M.B v and prj = function M.B v | Types.Coded { inner = M.B v; _ } -> Some v | _ -> None in
+let bound c env = find_binding c.prj (Option.is_some c.page) env
+let tracked s = if Dev.on then Scheduler.with_body false (fun () -> Signal.get s) else Signal.get s
+let serving () = (not Host.in_browser) && Scheduler.serving ()
+let page_default c = if serving () then Signal.peek c.default else tracked c.default
+
+let page_wide what c =
+  if serving () then
+    invalid_arg
+      ("Yuka.Context." ^ what ^ ": no Provide of " ^ c.name
+     ^ " above, so the write goes to its default, which the server process shares between requests. Provide a value above, or write in the browser.");
+  c.default
+
+module Context = struct
+  type binding = unit -> Scheduler.binding
+  type 'a t = 'a context
+
+  let make (type a) ?name ?codec ?default () : a t =
+    let module M = struct type Scheduler.binding += B of a Signal.t end in
+    let inj s = M.B s and prj = function M.B s | Types.Coded { inner = M.B s; _ } -> Some s | _ -> None in
+    let d = Signal.make default in
+    (if Host.in_browser then
+       let reset = !Platform.reset_contexts in
+       Platform.reset_contexts :=
+         fun () ->
+           reset ();
+           Signal.set d default);
     match codec with
-    | None -> { name = Option.value name ~default:"a context with no name"; inj; prj; page = None }
+    | None -> { name = Option.value name ~default:"a context with no name"; inj; prj; page = None; default = d }
     | Some codec ->
         let name, inj, page = coded name codec inj in
-        { name; inj; prj; page }
+        { name; inj; prj; page; default = d }
 
-  let provide c v children = provide_bindings [ c.inj v ] children
+  let provide c v children = provide_bindings [ (fun () -> c.inj (Signal.make v)) ] children
 
   let get c =
     let env = context_env () in
-    match (find_binding c.prj (Option.is_some c.page) env, c.page) with
-    | None, Some read -> ( match root env with Some r -> read r | None -> None)
-    | v, _ -> v
+    match bound c env with
+    | Some s -> Some (tracked s)
+    | None -> (
+        match (c.page, root env) with
+        | Some read, Some r -> ( match read r with None -> page_default c | v -> v)
+        | _ -> page_default c)
 
   let get_exn c =
     match get c with
@@ -192,7 +222,21 @@ module Context = struct
             "; a context without a codec does not reach an island"
           else "")
 
-  let bind c v = c.inj v
+  let set c v =
+    match bound c (context_env ()) with
+    | Some s -> Signal.set s v
+    | None -> Signal.set (page_wide "set" c) (Some v)
+
+  let update c f =
+    match bound c (context_env ()) with
+    | Some s -> Signal.update s f
+    | None -> (
+        let d = page_wide "update" c in
+        match Signal.peek d with
+        | Some v -> Signal.set d (Some (f v))
+        | None -> invalid_arg ("Yuka.Context.update: no value for " ^ c.name))
+
+  let bind c v () = c.inj (Signal.make v)
   let provide_all = provide_bindings
 end
 
