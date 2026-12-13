@@ -70,6 +70,7 @@ val scroll_y : unit -> float
 val scroll_to : float -> unit
 val scroll_box_to : float -> unit
 val set_cookie : string -> unit
+val document_cookie : unit -> string
 val history_at : unit -> int
 val history_go : int -> unit
 val history_back : unit -> unit
