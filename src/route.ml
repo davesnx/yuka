@@ -1,12 +1,18 @@
-let context : string State.read Element.Context.t option ref = ref None
+type Scheduler.binding += Url of string
 
-let get () =
-  match !context with
-  | Some c -> c
+let provide url children = Element.provide_bindings [ Url url ] children
+let request_url () = Element.find_binding (function Url u -> Some u | _ -> None) true (Element.context_env ())
+let page : string State.t option ref = ref None
+let moved () = Option.iter (fun s -> State.set s (Host.current_url ())) !page
+
+let page_url () =
+  match !page with
+  | Some s -> s
   | None ->
-      let c = Element.Context.make ~name:Types.route_name ~codec:(Codec.state Codec.string) () in
-      context := Some c;
-      c
+      let s = State.make (Host.current_url ()) in
+      page := Some s;
+      Platform.moved := moved;
+      s
 
 let typed find url =
   match Site.strip (Site.base ()) url with
@@ -18,15 +24,19 @@ let typed find url =
       | Router.Wrong_method _ | Router.Redirect _ | Router.Missing -> None)
 
 let current find =
-  match Element.Context.get (get ()) with
-  | Some url -> State.memo (fun () -> typed find (State.get url))
-  | None -> State.read_only (State.make None)
+  match request_url () with
+  | Some url -> State.read_only (State.make (typed find url))
+  | None -> (
+      match Element.root (Element.context_env ()) with
+      | Some _ ->
+          let url = page_url () in
+          State.memo (fun () -> typed find (State.get url))
+      | None -> State.read_only (State.make None))
 
 let pending find =
   State.memo (fun () ->
       match State.get Browser.navigation with Some n -> typed find n.Browser.url | None -> None)
 
-let moved () = Page_context.set "route" Types.route_name (`String (Host.current_url ()))
 let same_page url = String.equal (fst (Router.split_target url)) (fst (Router.split_target (Host.current_url ())))
 
 let replace url =
@@ -46,7 +56,6 @@ let push url =
     Navigation_stub.at := Host.history_at ();
     Navigation_stub.shown_key := key;
     Platform.kept := key :: before :: !Platform.kept;
-    Platform.moved := moved;
     Platform.loaded := Host.current_url ();
     moved ()
   end

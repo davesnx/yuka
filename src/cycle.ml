@@ -496,13 +496,12 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
         ^ extra)
       ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles ()
   in
-  let route = State.read_only (State.make env.route) in
-  let routed body () = Kind.to_node (Element.Context.provide (Route.get ()) route (fun () -> Kind.of_node (body ()))) in
+  let routed body () = Kind.to_node (Route.provide env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
-  let respond ?id_prefix ?route_printed ?entry ?frame ?keep build =
-    Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?route_printed ?form:env.form ?csrf:env.csrf
+  let respond ?id_prefix ?entry ?frame ?keep build =
+    Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
       ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
   in
   let streamed first piece last rest write =
@@ -521,7 +520,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
   | Some sent -> (
       let headers = set_header ("yuka-build", env.build) headers in
       let keys = List.map (fun (l : layer) -> l.key) layers in
-      let answer headers wrap ?id_prefix ?route_printed ?entry build =
+      let answer headers wrap ?id_prefix ?entry build =
         Async.map
           (function
             | Server.Settled { body; _ } -> { status; headers; body = String (wrap body) }
@@ -531,7 +530,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
                   merge_headers [ headers; [ ("yuka-stream", "1"); ("content-type", "application/x-ndjson; charset=utf-8") ] ]
                 in
                 { status; headers; body = Stream (streamed (Server.line (`String (wrap shell))) piece (fun _ -> Server.line (`List [])) rest) })
-          (respond ?id_prefix ?route_printed ?entry build)
+          (respond ?id_prefix ?entry build)
       in
       match shared sent layers with
       | 0 -> answer headers (fun body -> String.concat "" [ head ""; body; "</body></html>" ]) ?entry build
@@ -555,12 +554,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
                    ^ "\"> is inside an island or a list: this page renders without the values that its layouts provide");
                 routed (nest (List.filteri (fun i _ -> i >= n) layers) page.body) ()
           in
-          let script = Printer.context_script "route" Types.route_name (`String env.route) in
-          answer headers
-            (fun body -> script ^ body)
-            ~id_prefix:(if overlay then "overlay-" else outlet ^ "-")
-            ~route_printed:true
-            below)
+          answer headers Fun.id ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
   | None ->
       let close islands =
         (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"

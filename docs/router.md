@@ -766,9 +766,8 @@ let[@client] make () =
 `Yuka.Browser.replace_url` changes the URL only: islands that read
 `Routes.current` do not see the change.
 
-The framework writes the route into the HTML of each page with an island
-(about 70 bytes), and at the start of each client navigation answer that
-replaces the inside of a layout.
+In the browser, `Routes.current` reads the URL of the page, so the HTML
+has no route value. On the server it reads the URL of the request.
 
 ## Prefetch
 

@@ -1405,14 +1405,12 @@ let rt_view () =
   let r = Yuka.runtime_route_current rt_find in
   element "b" [] [ hole (fun () -> text (rt_show (State.get r))) ]
 
-let route_script url = {|<script type="application/json" data-yuka-context="route" data-name="yuka.route">"|} ^ url ^ {|"</script>|}
-
 let route_page () =
   Yuka.stop ();
   set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
   set_body
-    ({|<nav><a id="two" href="/two">two</a></nav><yuka-island data-name="Rt" data-id="i1" style="display:contents" data-ctx="yuka.route=route"><b>start 1</b></yuka-island>|}
-    ^ route_script "/start?x=1" ^ props "i1"
+    ({|<nav><a id="two" href="/two">two</a></nav><yuka-island data-name="Rt" data-id="i1" style="display:contents"><b>start 1</b></yuka-island>|}
+    ^ props "i1"
     ^ {|<yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p></yuka-outlet>|});
   capture_warn ();
   render ~islands:(runtime_registry [ runtime_entry ~name:"Rt" (fun _ -> Ok rt_view) ]) ()
@@ -1422,10 +1420,9 @@ let route_island finish =
   route_page ();
   check "an island reads the route, no hydration mismatch" "start 1|" (attr_text "b" ^ "|" ^ warns ());
   ignore (click "#two" "");
-  resolve_headers 0 (route_script "/two" ^ {|<p id="new">new</p>|}) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  resolve_headers 0 {|<p id="new">new</p>|} 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
   tick (fun () ->
       check "a layout island follows a navigation with no island in the outlet" "two" (attr_text "b");
-      check "one route script in the document" "1" (ints (count_selector {|script[data-yuka-context="route"]|}));
       finish ())
 
 let route_replace_push finish =
@@ -1485,7 +1482,7 @@ let route_overlay finish =
   route_page ();
   focus_on "#two";
   ignore (click "#two" "");
-  resolve_headers 0 (route_script "/two" ^ {|<p id="ov">ov</p>|}) 200
+  resolve_headers 0 {|<p id="ov">ov</p>|} 200
     [| ("yuka-layer", "overlay"); ("yuka-build", "b1") |];
   tick (fun () ->
       check "the route is the overlay's while it shows" "two" (attr_text "b");
@@ -1493,9 +1490,8 @@ let route_overlay finish =
       back (fun () ->
           check "Back: the route of the background, no request" "start 1 1" (attr_text "b" ^ " " ^ ints (calls ()));
           check "the focus comes back" "two" (focused ());
-          check "one route script in the document" "1" (ints (count_selector {|script[data-yuka-context="route"]|}));
-          forward (fun () ->
-              resolve_headers 1 (route_script "/two" ^ {|<p id="ov">ov</p>|}) 200
+              forward (fun () ->
+              resolve_headers 1 {|<p id="ov">ov</p>|} 200
                 [| ("yuka-layer", "overlay"); ("yuka-build", "b1") |];
               tick (fun () ->
                   check "Forward: the overlay's route again" "two" (attr_text "b");
