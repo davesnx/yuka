@@ -548,6 +548,10 @@ external set_document_cookie : node -> string -> unit = "cookie" [@@mel.set]
 
 let set_cookie cookie = set_document_cookie global_document cookie
 
+external get_document_cookie : node -> string = "cookie" [@@mel.get]
+
+let document_cookie () = get_document_cookie global_document
+
 external history_back : unit -> unit = "back" [@@mel.scope "window", "history"]
 
 let history_replace_url url = replace_state history_state "" url

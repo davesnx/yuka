@@ -3,7 +3,6 @@ open Async_feed_shared
 let page_size = 50
 
 let shell ~(settings : Model.settings) ~children () =
-  <Yuka.Context.Provide context=Zone.saved value=settings.zone>
   <div class_="app">
     <aside class_="sidebar">
       <div class_="sidebar-head">
@@ -31,7 +30,6 @@ let shell ~(settings : Model.settings) ~children () =
       <main class_="main">children</main>
     </div>
   </div>
-  </Yuka.Context.Provide>
 
 let time ?(stacked = false) ~class_ time = <Yuka.Client><Local_time time class_ stacked /></Yuka.Client>
 
