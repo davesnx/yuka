@@ -17,9 +17,6 @@ type state = {
   on_popup_keydown : Yuka.Event.t -> unit;
 }
 
-let context : state Yuka.Context.t = Yuka.Context.make ~name:"select" ()
-let item_context : string Yuka.Context.t = Yuka.Context.make ~name:"select-item" ()
-
 let matches_prefix prefix candidate =
   let p = String.lowercase_ascii prefix and c = String.lowercase_ascii candidate in
   String.length p > 0 && String.starts_with ~prefix:p c
@@ -143,14 +140,13 @@ module Root = struct
           (match name with
           | Some name -> <input type_=`hidden name value=(Yuka.State.get current) />
           | None -> Yuka.empty)
-          <Yuka.Context.Provide context value=ctx>children</Yuka.Context.Provide>
+          (children ctx)
         </div>)
 end
 
 module Trigger = struct
-  let make ?class_ ~children () : Yuka.client Yuka.element =
+  let make ~select:(ctx : state) ?class_ ~children () : Yuka.client Yuka.element =
     Yuka.hole (fun () ->
-        let ctx = Yuka.Context.get_exn context in
         let cls = match class_ with Some c -> c | None -> Css.trigger in
         <button id=ctx.trigger_id class_=cls type_=`button role=`combobox
           aria_haspopup=`listbox
@@ -168,9 +164,8 @@ module Trigger = struct
 end
 
 module Value = struct
-  let make ~children () : Yuka.client Yuka.element =
+  let make ~select:(ctx : state) ~children () : Yuka.client Yuka.element =
     Yuka.hole (fun () ->
-        let ctx = Yuka.Context.get_exn context in
         <span class_=Css.value>(children (Yuka.State.get ctx.value))</span>)
 end
 
@@ -183,9 +178,8 @@ module Icon = struct
 end
 
 module Popup = struct
-  let make ?(class_ = "") ~children () : Yuka.client Yuka.element =
+  let make ~select:(ctx : state) ?(class_ = "") ~children () : Yuka.client Yuka.element =
     Yuka.hole (fun () ->
-        let ctx = Yuka.Context.get_exn context in
         if Yuka.State.get ctx.opened then
           Yuka.fragment
             [
@@ -207,9 +201,8 @@ module Popup = struct
 end
 
 module Item = struct
-  let make ~(value : string) ~children () : Yuka.client Yuka.element =
+  let make ~select:(ctx : state) ~(value : string) ~children () : Yuka.client Yuka.element =
     Yuka.hole (fun () ->
-        let ctx = Yuka.Context.get_exn context in
         let index = ctx.index_of value in
         <button id=(ctx.option_id index) class_=("menu-item " ^ Css.item) type_=`button role=`option
           data_value=value
@@ -220,16 +213,14 @@ module Item = struct
           on_click=(fun event ->
             Yuka.Event.stop_propagation event;
             ctx.select value)>
-          <Yuka.Context.Provide context=item_context value>children</Yuka.Context.Provide>
+          children
         </button>)
 end
 
 module Item_indicator = struct
-  let make () : Yuka.client Yuka.element =
+  let make ~select:(ctx : state) ~(value : string) () : Yuka.client Yuka.element =
     Yuka.hole (fun () ->
-        let ctx = Yuka.Context.get_exn context in
-        let item_value = Yuka.Context.get_exn item_context in
-        if Yuka.State.get ctx.value = item_value then
+        if Yuka.State.get ctx.value = value then
           <svg class_=Css.indicator view_box="0 0 14 14" width="14" height="14" aria_hidden=true>
             <path d="M3 7.5 L6 10.5 L11 4" fill="none" stroke="currentColor" stroke_width="1.75" />
           </svg>
