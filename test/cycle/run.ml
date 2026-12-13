@@ -1248,7 +1248,7 @@ let render =
         check_header r "content-type" [ "application/x-ndjson; charset=utf-8" ];
         check_header r "yuka-outlet" [ "L0" ];
         Alcotest.(check string) "shell line"
-          ({|"\u003cscript type=\"application/json\" data-yuka-context=\"route\" data-name=\"yuka.route\">\"/slow\"\u003c/script>\u003c!--[L0-s1-->wait\u003c!--]-->\u003ctemplate data-yuka-failed=\"L0-s1\">\u003c/template>"|} ^ "\n")
+          ({|"\u003c!--[L0-s1-->wait\u003c!--]-->\u003ctemplate data-yuka-failed=\"L0-s1\">\u003c/template>"|} ^ "\n")
           shell;
         Alcotest.(check string) "then the fill and the end" (shell ^ {|["L0-s1","ready"]|} ^ "\n[]\n") body;
         check_true "the failed view that raised is logged"
@@ -1276,7 +1276,7 @@ let render =
             check_true "ended" (Async.status ended = Async.Done ());
             let body = Buffer.contents b in
             check_true "the fill has the island" (contains body {|data-name=\"Late\"|});
-            Alcotest.(check int) "one route script" 1 (count body {|data-yuka-context=\"route\"|})
+            Alcotest.(check int) "no route script" 0 (count body {|data-yuka-context=\"route\"|})
         | _ -> Alcotest.fail "not a stream" );
     ( "Yuka-Navigate: a fill that fails after the shell ends the stream without the end line",
       fun () ->
@@ -1366,7 +1366,7 @@ let blocking =
         let r, b, ended = open_stream a in
         check_header r "yuka-stream" [ "1" ];
         Alcotest.(check string) "shell line"
-          ({|"\u003cscript type=\"application/json\" data-yuka-context=\"route\" data-name=\"yuka.route\">\"/blocking\"\u003c/script>\u003cmain>first\u003c!--[L0-s2-->wait\u003c!--]-->fast\u003c/main>\u003ctemplate data-yuka-failed=\"L0-s2\">failed\u003c/template>"|} ^ "\n")
+          ({|"\u003cmain>first\u003c!--[L0-s2-->wait\u003c!--]-->fast\u003c/main>\u003ctemplate data-yuka-failed=\"L0-s2\">failed\u003c/template>"|} ^ "\n")
           (Buffer.contents b);
         App.finish_second "second";
         check_true "ended" (Async.status ended = Async.Done ());
@@ -1545,7 +1545,7 @@ let navigation =
         check_header r "vary" [ "Yuka-Navigate, Yuka-Prefetch, Yuka-Overlay" ];
         check_header r "x-frame-options" [ "DENY" ];
         Alcotest.(check string) "body, after the route script"
-          ({|<script type="application/json" data-yuka-context="route" data-name="yuka.route">"/plain"</script>|} ^ "<p>plain</p>")
+          "<p>plain</p>"
           r.body );
     ( "the deepest shared layout is the outlet",
       fun () ->
@@ -1602,7 +1602,7 @@ let navigation =
         check_header r "yuka-build" [ build ];
         check_true "overlay page" (contains r.body "<dialog>dialog acme 2 item");
         check_true "no layout" (not (contains r.body {|class="org"|} || contains r.body {|class="root"|}));
-        check_true "route of the overlay" (contains r.body {|data-yuka-context="route" data-name="yuka.route">"/org/acme/x/2"|});
+        check_true "no route script" (not (contains r.body {|data-yuka-context="route"|}));
         check_true "ids start with overlay-" (contains r.body {|data-id="overlay-i1"|}) );
     ( "without Yuka-Overlay, or with no shared layer, an overlay route gives the page",
       fun () ->
@@ -2283,9 +2283,7 @@ let layout_values =
     ( "a layout value reaches the page in the partial response of a client navigation",
       fun () ->
         let b = body ~headers:[ ("Yuka-Navigate", "L0 L1") ] () in
-        Alcotest.(check string) "only the page, after the route script"
-          ({|<script type="application/json" data-yuka-context="route" data-name="yuka.route">"/plain"</script>|}
-          ^ "<main>component from L0 hole from L0</main>")
+        Alcotest.(check string) "only the page" "<main>component from L0 hole from L0</main>"
           b );
     ( "an outlet inside an island's children: the page renders as before, with a warning",
       fun () ->

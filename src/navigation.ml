@@ -498,6 +498,7 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
           Host.set_prop root Platform.render_key render;
           (match a.stream with Some s -> follow render place s | None -> place ());
           !Platform.swapped target;
+          !Platform.moved ();
           !Platform.answered a.sent (Platform.Region root);
           !start_islands ();
           Navigation_web.live ();
@@ -641,7 +642,8 @@ let on_popstate _ =
         Option.iter
           (fun r ->
             Navigation_web.put_back r;
-            !Platform.swapped (Some (snd r)))
+            !Platform.swapped (Some (snd r));
+            !Platform.moved ())
           o.route;
         Navigation_web.refocus o.focus;
         on_out ())
