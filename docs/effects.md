@@ -198,6 +198,162 @@ let[@client] make ~(draft : string) () =
 It runs at the time of `Effect.after`. It follows only `state`: the handler
 can read other States with `State.get`, and they do not run it again.
 
+## Effects and State
+
+A State does not know what its readers do. A hole, a memo and an effect
+follow it in the same way, and each call has one role:
+
+| In an effect | Follows the State | Runs its readers |
+|---|---|---|
+| `State.get state` | yes | no |
+| `State.peek state` | no | no |
+| `State.set state value` | no | when the value changes |
+| `State.update state change` | no | when the value changes |
+
+`State.update` reads the current value for you and does not follow it. So
+an effect can add to a State without running itself again:
+
+```ocaml
+Yuka.Effect.after (fun () ->
+    let _ : string = Yuka.State.get room in
+    Yuka.State.update visits succ)
+```
+
+### Follow a part of a State
+
+An effect follows the whole State, not the field that it uses. Here
+`user` holds a record, and a new `age` runs the effect again with the same
+name:
+
+```ocaml
+Yuka.Effect.after (fun () -> greet (Yuka.State.get user).name)
+```
+
+Put a memo between them. The memo computes again, finds the same name, and
+the effect does not run:
+
+```ocaml
+let name = Yuka.State.memo (fun () -> (Yuka.State.get user).name) in
+Yuka.Effect.after (fun () -> greet (Yuka.State.get name))
+```
+
+The same works for a question about a value. An effect that reads a memo of
+`State.get count >= 10` runs when the answer changes, not at each count.
+
+### Write a State from an effect
+
+Write a State when the effect learns something that only the outside knows.
+Here `measure` is your own function that reads a size from the DOM:
+
+```ocaml
+let width = Yuka.State.make 0 in
+Yuka.Effect.after (fun () ->
+    Yuka.State.set width (measure ());
+    Yuka.Browser.on_window "resize" (fun _ -> Yuka.State.set width (measure ())))
+```
+
+After the write, `State.peek width` and the memos that read `width` already
+give the new value. The holes and the effects that read it run after this
+effect returns, in a new round. All of it ends before the browser paints.
+
+If the value can be computed from other States, it is not something from the
+outside. Use a [memo](#a-value-that-comes-from-other-values-is-a-memo).
+
+## Effects and Remote
+
+A [`Yuka.Remote`](data.md#remote-data) already follows States: it sends its
+query again when a State that its input function reads changes. You do not
+need an effect to load data.
+
+```ocaml
+let issue = Yuka.Remote.make get_issue (fun () -> Yuka.State.get id) in
+```
+
+A write to `id` loads the other issue. An effect has work to do at the two
+ends: when the answer must leave Yuka, and when something outside must ask
+for a new answer.
+
+### Use an answer outside Yuka
+
+`Yuka.Remote.state` gives the status as a State, so an effect reads it as
+any other:
+
+```ocaml
+Yuka.Effect.after (fun () ->
+    match Yuka.State.get (Yuka.Remote.state issue) with
+    | Ready { data; _ } -> draw data
+    | Idle | Loading _ | Failed _ -> ())
+```
+
+The status changes more often than the data. A log of it, for a first load
+and then a refetch with the same answer, prints:
+
+```
+Loading None
+Ready A
+Loading (Some A)
+Ready A
+```
+
+So the effect above draws the same data two times. To follow the data
+alone, read it through a memo:
+
+```ocaml
+let data =
+  Yuka.State.memo ~equal:( = ) (fun () ->
+      Yuka.Status.data (Yuka.State.get (Yuka.Remote.state issue)))
+in
+Yuka.Effect.after (fun () -> Option.iter draw (Yuka.State.get data))
+```
+
+`Yuka.Status.data` keeps the last data while a new request runs. Each answer
+is decoded into a new value, so `~equal:( = )` is necessary to see that two
+answers are the same.
+
+Use `Effect.after` here, not `Effect.on_change`. In an island, the answer of
+the server render comes with the page, so the status is `Ready` from the
+start. Nothing changes, and `on_change` is not called.
+
+During `Yuka.Remote.optimistic`, the status has the change before the server
+accepts it. If the server refuses, the effect runs again with the old data.
+Do not use such an effect for work that you cannot undo, such as a sound or
+an analytics event. Do that work with the result of the action.
+
+### Ask for a new answer
+
+This effect loads the issue again when the user comes back to the window:
+
+```ocaml
+Yuka.Effect.after (fun () ->
+    Yuka.Browser.on_window "focus" (fun _ -> Yuka.Remote.refetch issue))
+```
+
+After an action, do not use an effect. Call `Yuka.Remote.invalidate` where
+you get the result of the action.
+
+Do not refetch in an effect that reads the status of the same Remote:
+
+```ocaml
+(* Do not do this *)
+Yuka.Effect.after (fun () ->
+    match Yuka.State.get (Yuka.Remote.state issue) with
+    | Ready _ -> Yuka.Remote.refetch issue
+    | Idle | Loading _ | Failed _ -> ())
+```
+
+Each answer sends the next request. Yuka does not stop this loop: the limit
+of 100 rounds is for one update, and here each round waits for the server.
+
+### Create the Remote in the component
+
+Call `Remote.make` in the body of the component, not in an effect. A Remote
+belongs to the effect that creates it, so each run makes a new one. It
+starts at `Loading None`, without the last data, and the page shows the
+loading state again. In the body, a change of input gives `Loading (Some
+last)`, and [`<Yuka.Show>`](data.md#show-a-status) keeps the data on the
+page. An effect also does not run on the server, so the HTML would have no
+data.
+
 ## Examples
 
 ### Listen for a key while a menu is open
@@ -316,9 +472,9 @@ the function where the click happens:
 
 An effect can call an action, and Yuka aborts the old request of a query
 when the effect runs again. But then the loading state, the errors and the
-first render on the server are your work.
-[`Yuka.Remote.make`](data.md#remote-data) does all of it. Use an action in
-an effect when the answer goes to a State of your own, as in [The
+first render on the server are your work. A Remote does all of it: see
+[Effects and Remote](#effects-and-remote). Use an action in an effect when
+the answer goes to a State of your own, as in [The
 request](data.md#the-request).
 
 ### An effect that writes what it reads is a loop

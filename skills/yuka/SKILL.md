@@ -41,8 +41,9 @@ Read the one that matches the task:
   (`Yuka.each`), memos, batches, contexts, what runs on the
   server. Read it before you write code that updates the page.
 - [Effects](references/effects.md): `Effect.after`, `Effect.before`,
-  `Effect.on_change`, cleanup, timing, and when a memo or an event handler
-  is the right tool. Read it before you write an effect.
+  `Effect.on_change`, cleanup, timing, effects with State and with
+  `Yuka.Remote`, and when a memo or an event handler is the right tool.
+  Read it before you write an effect.
 - [Router](references/router.md): `Routes.ml` nodes, path and search
   params, loaders, guards, layouts, links, client navigation. Read it
   before you add or change a route or a link.
