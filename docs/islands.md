@@ -133,7 +133,9 @@ A custom element or a script can send a `CustomEvent` with a value in
 It gives `Error message` when the value does not decode, when the event
 has no `detail`, or when `JSON.stringify` cannot write it. The value goes
 through JSON, so a `Date` becomes a string. Attach the handler with
-`Yuka.on "name"`. This code compiles in a library with
+`Yuka.on "name"`. Yuka listens for events on the document, so send the
+event with `bubbles: true`:
+`new CustomEvent("pick", { bubbles: true, detail })`. This code compiles in a library with
 `(modes native melange)`, so you do not need a `.melange.ml` file. The
 handler runs only in the browser.
 

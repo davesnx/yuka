@@ -24,6 +24,7 @@ type lazy_entry
 val lazy_entry : name:string -> (unit -> entry promise) -> lazy_entry
 
 val acting : Base.owner option ref
+val in_flight : ((unit -> unit) -> unit -> unit) -> unit -> unit
 val own_call : 'a Async.t -> (unit -> unit) -> unit
 
 val render : container -> (unit -> 'k Kind.element) -> unit -> unit
