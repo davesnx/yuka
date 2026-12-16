@@ -2331,6 +2331,20 @@ let view_transition_fallback () =
   stop ();
   dispose ()
 
+let read_cookie () =
+  let fake : string -> unit = [%mel.raw {|function (text) { Object.defineProperty(document, "cookie", { configurable: true, get: function () { return text } }) }|}] in
+  let restore : unit -> unit = [%mel.raw {|function () { delete document.cookie }|}] in
+  let read text =
+    fake text;
+    let value = Browser.cookie "k" in
+    restore ();
+    Option.value value ~default:"none"
+  in
+  check "decoded" "a b" (read "j=1; k=a%20b");
+  check "the first cookie of the name" "1" (read "k=1; k=2");
+  check "a first cookie that does not decode" "none" (read "k=%; k=valid");
+  check "no cookie" "none" (read "j=1")
+
 let all =
   [
     ("property: set on render, follows the State", property_render);
@@ -2340,6 +2354,7 @@ let all =
     ("Browser.set_cookie", set_cookie);
     ("view_transition: a sort runs in the transition", view_transition_sort);
     ("view_transition: without the API, a batch at once", view_transition_fallback);
+    ("Browser.cookie", read_cookie);
     ("handlers run in a batch", handler_batched);
     ("after: reads the DOM of the same change", after_sees_dom);
     ("after: the first run finds the element", after_finds_own_element);
