@@ -554,7 +554,7 @@ let stub_browser : unit -> unit =
   [%mel.raw
     {|function () {
   globalThis.__idle = [];
-  window.requestIdleCallback = function (f) { globalThis.__idle.push(f); return globalThis.__idle.length - 1; };
+  window.requestIdleCallback = function (f, options) { globalThis.__idle.push(f); globalThis.__idleTimeout = options && options.timeout; return globalThis.__idle.length - 1; };
   window.cancelIdleCallback = function (id) { globalThis.__idle[id] = null; };
   globalThis.__io = null;
   window.IntersectionObserver = function (cb) { this.cb = cb; this.targets = []; this.disconnected = false; globalThis.__io = this; };
@@ -562,6 +562,7 @@ let stub_browser : unit -> unit =
   window.IntersectionObserver.prototype.disconnect = function () { this.disconnected = true; };
 }|}]
 
+let idle_timeout : unit -> int = [%mel.raw "function () { return globalThis.__idleTimeout || 0 }"]
 let unstub_idle : unit -> unit = [%mel.raw "function () { delete window.requestIdleCallback }"]
 let unstub_io : unit -> unit = [%mel.raw "function () { delete window.IntersectionObserver }"]
 let run_idle : unit -> int = [%mel.raw "function () { const l = globalThis.__idle; globalThis.__idle = []; const live = l.filter(function (f) { return f }); live.forEach(function (f) { f() }); return live.length }"]
@@ -596,6 +597,7 @@ let strategy_idle () =
   start_islands [ counter_entry ];
   Dom_cases.click (btn c);
   check "not started before idle" "0" (spans c);
+  check "starts after 2 seconds when the browser is never idle" "2000" (ints (idle_timeout ()));
   check "one callback" "1" (ints (run_idle ()));
   Dom_cases.click (btn c);
   check "the click before idle is replayed, the new one is live" "2" (spans c)
