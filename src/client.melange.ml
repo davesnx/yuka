@@ -1074,6 +1074,7 @@ let script_props script =
   | None -> None
 
 let start ?(lazy_entries = []) entries =
+  Platform.moved ();
   Bridge.send := (fun name input k -> !transport_hook name input k);
   Types.async_source := (fun id -> !async_hook id);
   let props = Host.table () in

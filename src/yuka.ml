@@ -216,7 +216,6 @@ let render ?islands ?navigation ?transitions ?on_error ?root () =
       (match root with Some r -> Client.render_root r | None -> ());
       match islands with
       | Some { Client.start } ->
-          Platform.moved ();
           start ((match navigation with Some n -> n | None -> true), transitions, on_error)
       | None -> ())
 
