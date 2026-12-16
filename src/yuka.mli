@@ -37,7 +37,9 @@ module Effect : sig
       During a server render it does nothing: the body and [cleanup] do not
       run. Before each re-run and when its owner is disposed, [cleanup]
       receives the result of the previous run, and effects created inside the
-      previous run are disposed. Inside a {!Catch} or an island, an exception
+      previous run are disposed. [cleanup] is not tracked: [State.get] in it
+      gives the current value, and a change of that State runs nothing
+      again. Inside a {!Catch} or an island, an exception
       in the body, or in a cleanup that runs during a State change or an
       event handler, goes to that boundary. A cleanup that raises when its
       owner is disposed by a direct call (the function returned by {!with_owner},
@@ -49,7 +51,14 @@ module Effect : sig
 
       An effect whose run raised is not stopped: it runs again at the next
       change of a State or a memo that it read, also one that it read in an
-      earlier run and did not reach in the run that raised. *)
+      earlier run and did not reach in the run that raised.
+
+      An effect belongs to the component, the effect or the {!with_owner}
+      that creates it. One created in an event handler or a {!batch} with no
+      owner never stops: in a dev build, the browser console shows a warning
+      when it reads a State or has a [cleanup]. An effect with no owner
+      outside a batch, as at the top level of a module or in a timer, also
+      never stops, with no warning. *)
 
   val before : ?cleanup:('r -> unit) -> (unit -> 'r) -> unit
   (** As {!after}, with other timing. The first run is at once, in the

@@ -107,7 +107,7 @@ let run_effect queue ?cleanup body =
         teardown ();
         let result = with_owner child body in
         (match cleanup with
-        | Some cleanup -> last := Some (fun () -> cleanup result)
+        | Some cleanup -> last := Some (fun () -> Scheduler.quiet (fun () -> cleanup result))
         | None -> ());
         false)
   in
@@ -147,7 +147,23 @@ let run_effect queue ?cleanup body =
       else if child.last != None || !last != None then own teardown;
       match later with Some e -> raise e | None -> ())
 
+let warn_ownerless cleanup body =
+  if !(current_owner ()) != None || !(Scheduler.depth ()) = 0 then body
+  else
+    let created = ref (Some (Dev.ownerless_effect ())) in
+    fun () ->
+      let result = body () in
+      (match (!created, !(Scheduler.listener ())) with
+      | Some error, Some node when cleanup != None || node.head != None ->
+          created := None;
+          Dev.warn_ownerless error
+      | _ -> ());
+      result
+
 module Effect = struct
-  let before ?cleanup body = run_effect Scheduler.queue ?cleanup body
-  let after ?cleanup body = run_effect Scheduler.late ?cleanup body
+  let before ?cleanup body =
+    run_effect Scheduler.queue ?cleanup (if Dev.on then warn_ownerless cleanup body else body)
+
+  let after ?cleanup body =
+    run_effect Scheduler.late ?cleanup (if Dev.on then warn_ownerless cleanup body else body)
 end

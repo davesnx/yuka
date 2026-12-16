@@ -83,6 +83,57 @@ let mount_dispose () =
   check "dispose runs cleanups and stops effects" "inner0 inner-clean outer-clean"
     (read ())
 
+let cleanup_reads_untracked () =
+  let a = State.make 0 and b = State.make 0 in
+  let runs body =
+    State.set a 0;
+    let n = ref 0 in
+    let (), dispose = with_owner (fun () -> body n) in
+    State.set a 1;
+    n := 0;
+    State.update b (fun v -> v + 1);
+    dispose ();
+    string_of_int !n
+  in
+  let read_b _ = ignore (State.get b) in
+  check "the cleanup of the effect" "0"
+    (runs (fun n ->
+         Effect.before ~cleanup:read_b (fun () ->
+             incr n;
+             ignore (State.get a))));
+  check "the cleanup of an effect inside it" "0"
+    (runs (fun n ->
+         Effect.before (fun () ->
+             incr n;
+             ignore (State.get a);
+             Effect.after ~cleanup:read_b ignore)));
+  let disposes wrap =
+    runs (fun n ->
+        let (), stop = with_owner (fun () -> Effect.before ~cleanup:read_b ignore) in
+        wrap (fun () ->
+            incr n;
+            if State.get a = 1 then stop ()))
+  in
+  check "an owner that an effect disposes" "0" (disposes (fun f -> Effect.before f));
+  check "an owner that a memo disposes" "0"
+    (disposes (fun f ->
+         let m = State.memo f in
+         Effect.before (fun () -> State.get m)))
+
+let cleanup_reads_current_value () =
+  let add, read = log () in
+  let a = State.make 0 in
+  let (), dispose =
+    with_owner (fun () ->
+        Effect.before
+          ~cleanup:(fun old -> add (Printf.sprintf "%d:%d" old (State.get a)))
+          (fun () -> State.get a))
+  in
+  State.set a 1;
+  State.set a 2;
+  dispose ();
+  check "the result of the run, and the value now" "0:1 1:2 2:2" (read ())
+
 let error_isolation () =
   let add, read = log () in
   let count = State.make 0 in
@@ -2430,6 +2481,8 @@ let all =
     ("cleanup receives the previous result", cleanup_receives_previous_result);
     ("nested effect disposed on owner re-run", nested_disposed_on_rerun);
     ("mount dispose runs inner cleanups", mount_dispose);
+    ("cleanup: its reads are not tracked", cleanup_reads_untracked);
+    ("cleanup: reads the current value", cleanup_reads_current_value);
     ("error isolation", error_isolation);
     ("on_change prev and next", on_change_prev_next);
     ("memo recomputes only on input change", memo_recomputes_on_input_change);

@@ -18,7 +18,7 @@ let reducer ?equal reduce initial =
   (read_only s, fun action -> update s (fun value -> reduce value action))
 
 let runtime_untrack = Scheduler.untrack
-let untrack f = if Dev.on then Scheduler.quiet f else Scheduler.untrack f
+let untrack = Scheduler.quiet
 
 let memo ?equal f =
   let s = Signal.computed ?equal f in

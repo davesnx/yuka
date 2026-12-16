@@ -54,3 +54,47 @@ let each_cleanup_read () : Yuka.client Yuka.element =
          Yuka.Effect.after ~cleanup:(fun () -> ignore (Yuka.State.get count)) (fun () -> ());
          <li>(Yuka.int i)</li>))
   </ul>
+
+module Cleanup_read = struct
+  let make () =
+    Yuka.Effect.after
+      ~cleanup:(fun () -> ignore (Yuka.State.get count))
+      (fun () -> ignore (Yuka.State.get user));
+    <p />
+end
+
+let hole_cleanup_read () : Yuka.client Yuka.element =
+  <div>(if Yuka.State.get show then <Cleanup_read /> else Yuka.text "")</div>
+
+let on_click f : Yuka.client Yuka.element = <button on_click=(fun _ -> f ())>"go"</button>
+
+let handler_effect () =
+  on_click (fun () -> Yuka.Effect.after (fun () -> ignore (Yuka.State.get count)))
+
+let handler_before () =
+  on_click (fun () -> Yuka.Effect.before (fun () -> ignore (Yuka.State.get count)))
+
+let handler_cleanup () = on_click (fun () -> Yuka.Effect.after ~cleanup:ignore ignore)
+
+let handler_on_change () =
+  on_click (fun () -> Yuka.Effect.on_change count (fun ~prev:_ ~next:_ -> ()))
+
+let handler_kept_nothing () =
+  on_click (fun () -> Yuka.Effect.after (fun () -> Yuka.Effect.after ignore))
+
+let stop : (unit -> unit) ref = ref ignore
+
+let handler_with_owner () =
+  on_click (fun () ->
+      let (), dispose =
+        Yuka.with_owner (fun () -> Yuka.Effect.after (fun () -> ignore (Yuka.State.get count)))
+      in
+      stop := dispose)
+
+let nested_effect () : Yuka.client Yuka.element =
+  Yuka.Effect.after (fun () ->
+      ignore (Yuka.State.get count);
+      Yuka.Effect.after ~cleanup:ignore (fun () -> ignore (Yuka.State.get user)));
+  <p />
+
+let () = Yuka.Effect.after (fun () -> ignore (Yuka.State.get show))

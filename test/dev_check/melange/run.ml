@@ -32,7 +32,12 @@ let message =
   \  It reads one time and never updates. Read it in markup, a memo or an effect,\n\
   \  or use State.peek for one read. +stack"
 
-let check name ~fires =
+let ownerless =
+  "[yuka] An effect created in an event handler or a batch has no owner, so it never stops.\n\
+  \  Create it in the body of a component or in another effect, or use Yuka.with_owner\n\
+  \  and call the function that it returns. +stack"
+
+let check ?(message = message) name ~fires =
   let errors = take () in
   let expected = if fires && dev then [| message |] else [||] in
   if errors <> expected then begin
@@ -107,6 +112,42 @@ let () =
   check "render of an each with an effect cleanup per row" ~fires:false;
   State.set Dev_check_cases.items [| 1 |];
   check "a read in the effect cleanup of a removed each row" ~fires:false;
+  dispose ()
+
+let () =
+  State.set Dev_check_cases.show true;
+  let _, dispose = render Dev_check_cases.hole_cleanup_read in
+  State.set Dev_check_cases.user "bob";
+  check "a read in the cleanup of an effect that runs again" ~fires:false;
+  State.set Dev_check_cases.show false;
+  check "a read in the cleanup of a component that a hole removes" ~fires:false;
+  State.set Dev_check_cases.show true;
+  dispose ();
+  check "a read in the cleanup of a disposed component" ~fires:false;
+  State.set Dev_check_cases.show false
+
+let clicked name view ~fires =
+  let c, dispose = render view in
+  check (name ^ ": render") ~fires:false;
+  click c;
+  check ~message:ownerless name ~fires;
+  State.update Dev_check_cases.count (fun n -> n + 1);
+  check (name ^ ": a later run") ~fires:false;
+  dispose ()
+
+let () =
+  clicked "an after effect in an event handler" Dev_check_cases.handler_effect ~fires:true;
+  clicked "a before effect in an event handler" Dev_check_cases.handler_before ~fires:true;
+  clicked "an effect with only a cleanup in an event handler" Dev_check_cases.handler_cleanup ~fires:true;
+  clicked "on_change in an event handler" Dev_check_cases.handler_on_change ~fires:true;
+  clicked "an effect that keeps nothing in an event handler" Dev_check_cases.handler_kept_nothing ~fires:false;
+  clicked "with_owner in an event handler" Dev_check_cases.handler_with_owner ~fires:false;
+  !Dev_check_cases.stop ()
+
+let () =
+  let _, dispose = render Dev_check_cases.nested_effect in
+  State.update Dev_check_cases.count (fun n -> n + 1);
+  check "an effect in another effect" ~fires:false;
   dispose ()
 
 let () =

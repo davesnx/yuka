@@ -4,6 +4,7 @@ external truthy : 'a -> bool = "Boolean"
 external stringify : string -> string = "stringify" [@@mel.scope "JSON"]
 external warn : string -> unit = "warn" [@@mel.scope "console"]
 external error_with : string -> Js.Exn.t -> unit = "error" [@@mel.scope "console"]
+external warn_with : string -> Js.Exn.t -> unit = "warn" [@@mel.scope "console"]
 external make_error : string -> Js.Exn.t = "Error" [@@mel.new]
 external node_type : Host.node -> int = "nodeType" [@@mel.get]
 external local_name : Host.node -> string = "localName" [@@mel.get]
@@ -80,3 +81,15 @@ let untracked_get () =
       \  It reads one time and never updates. Read it in markup, a memo or an effect,\n\
       \  or use State.peek for one read."
       (make_error "State.get")
+
+type error = Js.Exn.t
+
+let ownerless_effect () = make_error "Effect"
+
+let warn_ownerless error =
+  if on then
+    warn_with
+      "[yuka] An effect created in an event handler or a batch has no owner, so it never stops.\n\
+      \  Create it in the body of a component or in another effect, or use Yuka.with_owner\n\
+      \  and call the function that it returns."
+      error

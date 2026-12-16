@@ -6,6 +6,8 @@ First release on opam.
 
 ### yuka
 
+- Fix: the `~cleanup` of an effect is not tracked. Before, a `State.get` in it made the effect, or the effect, hole or memo that disposed it, run again when that State changed
+- A dev build writes a console warning, with a stack, for an effect created in an event handler or a `Yuka.batch` with no owner, when the effect reads a State or has a `~cleanup`: such an effect never stops
 - Breaking: the generated `Routes` module separates pages from handlers. `Routes.t` has only the pages (`Router.route`), so `Routes.push`, `replace`, `current` and `pending` take and give only pages; before, `Routes.push` of a `Router.post` node compiled and the navigation got a 405. The link function of a `Router.post`, `put`, `patch` or `delete` node gives a `Yuka.Router.request`, ``{ meth = `POST; url }``, not a string, so it does not fit in an `href`. `Routes.find` takes the segments and the query, with no method, and gives a page or `None`; `Routes.find_any` is the old `find` for every node, with `` `Page `` or `` `Handler `` in `Found`. `Routes.pending` is now `None` for a navigation to a `Router.get` node, as the docs said
 - A path segment of a link, a `Router.redirect` location and a prerendered path keep ``! $ & ' ( ) * + , = : @``, which RFC 3986 allows in a segment: `Routes.post ~slug:"@david" ()` gives `/blog/@david`. Before, it gave `/blog/%40david`, so the link did not get `aria-current="page"` on a request for `/blog/@david`, as browsers send it. Search fields and fragments are encoded as before, and a URL with `%40` still matches
 - Back opens a page at its own scroll position when an effect navigated, or called `Routes.push`, as that page arrived. Before, it opened at the scroll position of the page before it (#98)
