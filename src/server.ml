@@ -589,7 +589,7 @@ let implement_form (type i o f) (action : (i, (o, f Form_core.errors) result, [ 
   forms := (Action.name action, { run; answer; upload = Form_core.upload_limit t }) :: !forms
 
 let max_body = 1_048_576
-let upload_limit () = max_body + List.fold_left (fun n (_, form) -> max n form.upload) 0 !forms
+let upload_limit () = Form_core.add_limit max_body (List.fold_left (fun n (_, form) -> max n form.upload) 0 !forms)
 
 let read_once read =
   let first = ref None in

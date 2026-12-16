@@ -789,12 +789,16 @@ let abort_calls () =
   Host.table_clear calls;
   Array.iter (fun f -> f ()) pending
 
-let transport name input k =
+let in_flight send =
   incr next_call;
   let id = string_of_int !next_call in
-  let finish () = Host.table_delete calls id in
   Host.table_set calls id ignore;
-  let abort =
+  let abort = send (fun () -> Host.table_delete calls id) in
+  if Host.table_has calls id then Host.table_set calls id abort;
+  abort
+
+let transport name input k =
+  in_flight @@ fun finish ->
     Host.fetch_post
     (Host.base () ^ "/_yuka/action/" ^ Host.encode_uri name)
     (Json.to_string input)
@@ -811,9 +815,6 @@ let transport name input k =
     (fun cancelled message ->
       finish ();
       k (Error (Status.Network (if cancelled then "cancelled" else message))))
-  in
-  if Host.table_has calls id then Host.table_set calls id abort;
-  abort
 
 let own_call result abort =
   let tie (owner : Base.owner) =
