@@ -18,7 +18,7 @@ external mark : Host.node -> bool -> unit = "__yuka_mismatch" [@@mel.set]
 external unshift : string array -> string -> unit = "unshift" [@@mel.send]
 external join : string array -> string -> string = "join" [@@mel.send]
 
-(* Melange represents [Some n] of a DOM node as [n] itself and [None] as [undefined]. *)
+(* Melange represents [Some n] of a DOM node or a string as [n] itself and [None] as [undefined]. *)
 external nullable_of_option : Host.node option -> Host.node Js.nullable = "%identity"
 
 let describe n =
@@ -73,10 +73,31 @@ let mismatch parent expected found =
         ^ (if where <> "" then where else "root")
         ^ ": expected " ^ expected ^ ", found " ^ describe found))
 
-let untracked_get () =
+let untracked_get name =
   if on then
     error_with
-      "[yuka] State.get with nothing tracking it, during the render of a component.\n\
+      ("[yuka] "
+      ^ (match name with Some name -> name ^ ": " | None -> "")
+      ^ "State.get with nothing tracking it, during the render of a component.\n\
       \  It reads one time and never updates. Read it in markup, a memo or an effect,\n\
-      \  or use State.peek for one read."
+      \  or use State.peek for one read.")
       (make_error "State.get")
+
+type names
+
+external make_names : unit -> names = "WeakMap" [@@mel.new]
+external set_name : names -> 'a -> string -> unit = "set" [@@mel.send]
+external get_name : names -> 'a -> string option = "get" [@@mel.send]
+
+let names = make_names ()
+let name o s = if on then set_name names o s
+let name_of o = if on then get_name names o else None
+
+external error_any : string -> Obj.t -> unit = "error" [@@mel.scope "console"]
+
+let error message e = if on then error_any ("[yuka] " ^ message) e
+
+let guard : ((unit -> Obj.t[@u]) -> (Obj.t -> unit[@u]) -> Obj.t[@u]) =
+  [%mel.raw "function (f, failed) { try { return f() } catch (e) { failed(e); throw e } }"]
+
+let guard f failed = guard f failed [@u]

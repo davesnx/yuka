@@ -9,6 +9,7 @@
   answers
   async
   async_api
+  effect_api
   async_reader
   base
   boundary

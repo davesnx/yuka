@@ -4,13 +4,13 @@ module Status = Status
 module Codec = Codec
 module Locale = Locale
 module State = State
-module Effect = struct
-  include Base.Effect
-
-  let on_change = State.on_change
-end
+module Effect = Effect_api
 
 let with_owner = Base.mount
+
+let owner_debug_name name =
+  if Dev.on then match !(Base.current_owner ()) with Some o -> Dev.name o ("`" ^ name ^ "`") | None -> ()
+
 let batch = Scheduler.batch
 
 type server = Types.server
