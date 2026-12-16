@@ -96,7 +96,11 @@ let fields ?uploads ~names ~decode ~encode () = { names; read = decode; write = 
 let decode_inputs t values = t.read { values; failed = [] }
 let decode t values = decode_inputs t (List.map (fun (k, v) -> (k, Text v)) values)
 let texts values = List.filter_map (function k, Text v -> Some (k, v) | _, File _ -> None) values
-let upload_limit t = match t.uploads with Some u -> List.fold_left (fun n (_, m) -> n + m) 0 u.limits | None -> 0
+let add_limit a b = if b > 0 && a > max_int - b then max_int else a + b
+
+let upload_limit t =
+  match t.uploads with Some u -> List.fold_left (fun n (_, m) -> add_limit n m) 0 u.limits | None -> 0
+
 let encode t v = t.write v
 let name t f = snd (List.find (fun (g, _) -> g == f) t.names)
 let of_name t n = match List.find_opt (fun (_, m) -> String.equal m n) t.names with Some (f, _) -> Some f | None -> None
