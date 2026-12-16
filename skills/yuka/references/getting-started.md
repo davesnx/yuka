@@ -186,11 +186,11 @@ let () =
       ~dev:(Sys.getenv_opt "YUKA_DEV" = Some "1")
       ()
   in
-  match Sys.getenv_opt "YUKA_SECRET" with
-  | None ->
-      prerr_endline "set YUKA_SECRET (at least 32 bytes)";
+  match Yuka_server.Env.(read (required "YUKA_SECRET" string)) with
+  | Error message ->
+      prerr_endline message;
       exit 1
-  | Some secret ->
+  | Ok secret ->
       let sessions = Yuka_server.sessions ~secret () in
       Yuka_server.run ~port:8080 ~sessions config Yuka_routes.app
 ```
@@ -200,6 +200,34 @@ address) until SIGINT or SIGTERM. The config has no `~log`, so the
 messages of Yuka, and of `Yuka.Console` during a request, go to stderr,
 with one line for each request (`~log_requests:false` turns these lines
 off).
+
+The secret must have at least 32 bytes.
+
+### Environment variables
+
+`Yuka_server.Env` reads the variables of the app as one typed value, so
+the server can check all of them when it starts:
+
+```ocaml
+type env = { secret : string; port : int; sentry : string option }
+
+let env =
+  Yuka_server.Env.(
+    read
+      (let+ secret = required "YUKA_SECRET" string
+       and+ port = default "PORT" int 8080
+       and+ sentry = optional "SENTRY_DSN" string in
+       { secret; port; sentry }))
+```
+
+- `Error message` has one line for each variable that is not set or not
+  valid. It does not show the values.
+- For another type, write a `Yuka.Router.Param.make`, as for a
+  [path param](router.md#your-own-param-types).
+- Browser code cannot read these values: it cannot link `yuka-server`.
+  Give a public value to an island as a prop.
+- Yuka does not read `.env` files. In a shell, `set -a; . ./.env; set +a`
+  puts one in the environment.
 
 ### Sessions
 

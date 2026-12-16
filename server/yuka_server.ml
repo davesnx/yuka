@@ -64,6 +64,41 @@ let force_close c =
     Lwt.async (fun () -> close_socket c)
   end
 
+module Env = struct
+  module Param = Yuka.Router.Param
+
+  type 'a t = unit -> ('a, string list) result
+
+  let string = Param.string
+  let int = Param.int
+  let bool = Param.bool
+
+  let optional name param () =
+    match Sys.getenv_opt name with
+    | None | Some "" -> Ok None
+    | Some value -> (
+        match Param.decode param value with
+        | Some value -> Ok (Some value)
+        | None -> Error [ name ^ " is not valid" ])
+
+  let ( let+ ) field f () = Result.map f (field ())
+  let default name param value = ( let+ ) (optional name param) (Option.value ~default:value)
+
+  let required name param () =
+    Result.bind (optional name param ()) (Option.to_result ~none:[ name ^ " is not set" ])
+
+  let ( and+ ) a b () =
+    match (a (), b ()) with
+    | Ok a, Ok b -> Ok (a, b)
+    | Error a, Error b -> Error (a @ b)
+    | Error e, Ok _ | Ok _, Error e -> Error e
+
+  let read fields = Result.map_error (String.concat "\n") (fields ())
+
+  let read_exn fields =
+    match read fields with Ok value -> value | Error message -> invalid_arg ("environment:\n" ^ message)
+end
+
 module Io = struct
   type socket = connection
   type addr = connection

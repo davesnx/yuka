@@ -54,14 +54,15 @@ let stop message =
 
 let () =
   let here = Filename.dirname Sys.executable_name in
-  let port =
-    ref
-      (match Sys.getenv_opt "PORT" with
-      | None -> 8080
-      | Some value -> (
-          match int_of_string_opt value with
-          | Some port -> port
-          | None -> stop ("PORT is not a number: " ^ value)))
+  let port, reset_days, secret =
+    let fields =
+      Yuka_server.Env.(
+        let+ port = default "PORT" int 8080
+        and+ reset_days = default "YUKA_DEMO_RESET_DAYS" int 7
+        and+ secret = default "YUKA_DEMO_SECRET" string "yuka-demo-secret-for-development-only" in
+        (ref port, ref reset_days, ref secret))
+    in
+    match Yuka_server.Env.read fields with Ok env -> env | Error message -> stop message
   in
   let interface = ref "127.0.0.1" in
   let js_dir = ref (Filename.concat here "../client/out") in
@@ -88,18 +89,6 @@ let () =
       | None when Sys.getenv_opt "VERCEL_ENV" = Some "production" ->
           Option.value (List.find_map variable [ "DATABASE_URL_UNPOOLED"; "POSTGRES_URL_NON_POOLING" ]) ~default:""
       | None -> "")
-  in
-  let reset_days =
-    ref
-      (match Sys.getenv_opt "YUKA_DEMO_RESET_DAYS" with
-      | None | Some "" -> 7
-      | Some value -> (
-          match int_of_string_opt value with
-          | Some days -> days
-          | None -> stop ("YUKA_DEMO_RESET_DAYS is not a number: " ^ value)))
-  in
-  let secret =
-    ref (Option.value (Sys.getenv_opt "YUKA_DEMO_SECRET") ~default:"yuka-demo-secret-for-development-only")
   in
   Arg.parse
     [
