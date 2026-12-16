@@ -1,4 +1,4 @@
 let () =
-  match Routes_fixture.Routes.find `GET [] [] with
-  | Yuka.Router.Found _ -> print_endline "found"
-  | _ -> print_endline "other"
+  match Routes_fixture.Routes.find [] [] with
+  | Some _ -> print_endline "found"
+  | None -> print_endline "other"

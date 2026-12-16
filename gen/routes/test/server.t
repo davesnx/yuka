@@ -145,10 +145,10 @@ any other method is Wrong_method with the methods of the path
   $ yuka routes --shared --source Routes.ml | grep -A 6 '| \[ "item" \]'
     | [ "item" ] -> (
         match meth with
-        | `GET | `HEAD -> Yuka.Router.Found Item
-        | `PUT -> Yuka.Router.Found Put
-        | `PATCH -> Yuka.Router.Found Patch
-        | `DELETE -> Yuka.Router.Found Delete
+        | `GET | `HEAD -> Yuka.Router.Found (`Handler Item)
+        | `PUT -> Yuka.Router.Found (`Handler Put)
+        | `PATCH -> Yuka.Router.Found (`Handler Patch)
+        | `DELETE -> Yuka.Router.Found (`Handler Delete)
         | _ -> Yuka.Router.Wrong_method [ `GET; `PUT; `PATCH; `DELETE ])
 
   $ gen <<'EOF'

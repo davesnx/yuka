@@ -13,7 +13,8 @@ let meth_name : Router.meth -> string = function
   | `Other m -> m
 
 let pp_lookup ppf = function
-  | Router.Found r -> Format.fprintf ppf "Found %s" (Routes.href r)
+  | Router.Found (`Page r) -> Format.fprintf ppf "Found page %s" (Routes.href r)
+  | Router.Found (`Handler _) -> Format.fprintf ppf "Found handler"
   | Router.Wrong_method ms ->
       Format.fprintf ppf "Wrong_method [%s]" (String.concat "; " (List.map meth_name ms))
   | Router.Redirect { location; kind } ->
@@ -46,12 +47,20 @@ let decode s =
   done;
   Buffer.contents b
 
-let find ?(meth = `GET) target =
+let split target =
   let path = match String.index_opt target '?' with Some i -> String.sub target 0 i | None -> target in
   let segments =
     String.split_on_char '/' path |> List.filter (fun s -> s <> "") |> List.map decode
   in
-  Routes.find meth segments (Yuka.Private.query target)
+  (segments, Yuka.Private.query target)
+
+let find ?(meth = `GET) target =
+  let segments, query = split target in
+  Routes.find_any meth segments query
+
+let find_page target =
+  let segments, query = split target in
+  Routes.find segments query
 
 let t name f = test_case name `Quick f
 
@@ -60,31 +69,36 @@ let blog = Routes.Blog { lang = None; tag = None; page = 1; label = []; draft = 
 let issue =
   Routes.Issue { id = 12; tab = None; seen = []; view = Params.Tab.Overview }
 
-let samples : (Router.meth * Routes.t) list =
+let samples : Routes.t list =
   [
-    (`GET, Home);
-    (`GET, blog);
-    ( `GET,
-      Blog
-        { lang = Some "fr"; tag = Some "a b&c=d"; page = -3; label = [ "x"; "y/z" ]; draft = true }
-    );
-    (`GET, New_post { lang = None });
-    (`GET, New_post { lang = Some "en" });
-    (`GET, Post { slug = "a/b c?#\xc3\xa9"; lang = None });
-    (`GET, Post { slug = "news"; lang = Some "de" });
-    (`GET, issue);
-    (`GET, Issue { id = 7; tab = Some Activity; seen = [ 1; -2 ]; view = Activity });
-    (`POST, Close_issue { id = 3 });
-    (`GET, Issue_json { id = 3; pretty = false; fields = [] });
-    (`GET, Issue_json { id = 3; pretty = true; fields = [ "title"; "a b" ] });
-    (`PUT, Update_issue { id = 3 });
-    (`GET, Page_n { n = 0 });
-    (`GET, Page_n { n = -5 });
-    (`GET, Cafe);
-    (`GET, Doc { parts = [ "a b"; "c"; "%" ] });
-    (`GET, Feed);
-    (`DELETE, Clear_feed);
-    (`GET, Missing);
+    Home;
+    blog;
+    Blog { lang = Some "fr"; tag = Some "a b&c=d"; page = -3; label = [ "x"; "y/z" ]; draft = true };
+    New_post { lang = None };
+    New_post { lang = Some "en" };
+    Post { slug = "a/b c?#\xc3\xa9"; lang = None };
+    Post { slug = "news"; lang = Some "de" };
+    issue;
+    Issue { id = 7; tab = Some Activity; seen = [ 1; -2 ]; view = Activity };
+    Page_n { n = 0 };
+    Page_n { n = -5 };
+    Cafe;
+    Doc { parts = [ "a b"; "c"; "%" ] };
+  ]
+
+let get url : Router.request = { meth = `GET; url }
+
+let handlers : (Router.request * Routes.handler) list =
+  [
+    (Routes.close_issue ~id:3 (), Close_issue { id = 3 });
+    (get (Routes.issue_json ~id:3 ()), Issue_json { id = 3; pretty = false; fields = [] });
+    ( get (Routes.issue_json ~id:3 ~pretty:true ~fields:[ "title"; "a b" ] ()),
+      Issue_json { id = 3; pretty = true; fields = [ "title"; "a b" ] } );
+    (Routes.update_issue ~id:3 (), Update_issue { id = 3 });
+    (get (Routes.feed ()), Feed);
+    (Routes.clear_feed (), Clear_feed);
+    (get (Routes.missing ()), Missing);
+    (get (Routes.post_feed ()), Post_feed);
   ]
 
 let edge_values : Routes.t list =
@@ -106,8 +120,7 @@ let href_cases =
   [
     t "static and root" (fun () ->
         check_href "root" "/" Home;
-        check_href "endpoint" "/feed.xml" Feed;
-        check_href "action on the same path" "/feed.xml" Clear_feed);
+        check string "handler" "/feed.xml" (Routes.feed ()));
     t "params are encoded" (fun () ->
         check_href "string" "/blog/a%2Fb%20c%3F%23%C3%A9"
           (Post { slug = "a/b c?#\xc3\xa9"; lang = None });
@@ -115,7 +128,7 @@ let href_cases =
         check_href "search keeps them encoded" "/blog/@?lang=%21%24%26%27%28%29%2A%2B%2C%3B%3D%3A%40"
           (Post { slug = "@"; lang = Some "!$&'()*+,;=:@" });
         check_href "int" "/page/-5" (Page_n { n = -5 });
-        check_href "custom" "/issue/YUK-3/close" (Close_issue { id = 3 }));
+        check_href "custom" "/issue/YUK-3" (Issue { id = 3; tab = None; seen = []; view = Overview }));
     t "static segment is encoded" (fun () -> check_href "cafe" "/caf%C3%A9" Cafe);
     t "catch-all" (fun () ->
         check_href "parts" "/docs/a%20b/c%2Fd" (Doc { parts = [ "a b"; "c/d" ] });
@@ -133,8 +146,8 @@ let href_cases =
     t "group search on every route below" (fun () ->
         check_href "new" "/blog/new?lang=en" (New_post { lang = Some "en" });
         check_href "post" "/blog/x?lang=en" (Post { slug = "x"; lang = Some "en" });
-        check_href "method node" "/issue/YUK-3/json?pretty=true&fields=a&fields=b%20c"
-          (Issue_json { id = 3; pretty = true; fields = [ "a"; "b c" ] }));
+        check string "method node" "/issue/YUK-3/json?pretty=true&fields=a&fields=b%20c"
+          (Routes.issue_json ~id:3 ~pretty:true ~fields:[ "a"; "b c" ] ()));
   ]
 
 let helper_cases =
@@ -142,19 +155,19 @@ let helper_cases =
   [
     t "no param" (fun () ->
         same "home" (Routes.home ()) Home;
-        same "cafe" (Routes.cafe ()) Cafe;
-        same "endpoint" (Routes.feed ()) Feed;
-        same "action" (Routes.clear_feed ()) Clear_feed;
-        same "missing" (Routes.missing ()) Missing);
+        same "cafe" (Routes.cafe ()) Cafe);
+    t "a node of another method gives its method and URL" (fun () ->
+        let is name meth url (r : Router.request) =
+          check string name (meth_name meth ^ " " ^ url) (meth_name r.meth ^ " " ^ r.url)
+        in
+        is "post" `POST "/issue/YUK-3/close" (Routes.close_issue ~id:3 ());
+        is "put" `PUT "/issue/YUK-3/json" (Routes.update_issue ~id:3 ());
+        is "delete" `DELETE "/feed.xml" (Routes.clear_feed ()));
     t "path params" (fun () ->
         same "string" (Routes.post ~slug:"a/b c" ()) (Post { slug = "a/b c"; lang = None });
         same "int" (Routes.page_n ~n:(-5) ()) (Page_n { n = -5 }));
     t "custom param type" (fun () ->
-        same "close" (Routes.close_issue ~id:3 ()) (Close_issue { id = 3 });
-        same "json" (Routes.issue_json ~id:3 ()) (Issue_json { id = 3; pretty = false; fields = [] });
-        same "json with search" (Routes.issue_json ~id:3 ~pretty:true ~fields:[ "a" ] ())
-          (Issue_json { id = 3; pretty = true; fields = [ "a" ] });
-        same "update" (Routes.update_issue ~id:3 ()) (Update_issue { id = 3 }));
+        same "issue" (Routes.issue ~id:3 ()) (Issue { id = 3; tab = None; seen = []; view = Overview }));
     t "catch-all" (fun () ->
         same "parts" (Routes.doc ~parts:[ "a b"; "c/d" ] ()) (Doc { parts = [ "a b"; "c/d" ] }));
     t "absent search is the absent value of href" (fun () ->
@@ -187,20 +200,29 @@ let helper_cases =
         check string "empty" "/#" (Routes.home ~fragment:"" ()));
   ]
 
+let found (r : Routes.t) = Router.Found (`Page r)
+
 let round_trip =
   [
     t "find (href r) is r for every sample" (fun () ->
         List.iter
-          (fun (meth, r) ->
+          (fun r ->
             let target = Routes.href r in
-            check lookup (meth_name meth ^ " " ^ target) (Router.Found r) (find ~meth target))
+            check lookup target (found r) (find target);
+            check bool ("Routes.find " ^ target) true (find_page target = Some r))
           samples);
+    t "find_any of the request of a handler is the handler" (fun () ->
+        List.iter
+          (fun ((r : Router.request), handler) ->
+            check lookup (meth_name r.meth ^ " " ^ r.url) (Router.Found (`Handler handler)) (find ~meth:r.meth r.url);
+            check bool ("Routes.find " ^ r.url) true (find_page r.url = None))
+          handlers);
     t "href round-trips edge values" (fun () ->
         List.iter
           (fun r ->
             match Routes.href r with
             | exception Invalid_argument _ -> fail "href raised"
-            | target -> check lookup target (Router.Found r) (find target))
+            | target -> check lookup target (found r) (find target))
           edge_values);
     t "href of any string round-trips and has no empty or dot segment" (fun () ->
         let pieces = [ ""; "."; ".."; "~"; "~."; "/"; "%"; "%2E"; "a"; "\xc3\xa9"; "?#"; "!$&'()*+,;=:@" ] in
@@ -222,7 +244,7 @@ let round_trip =
                 | exception Invalid_argument _ -> fail (Printf.sprintf "href raised on %S" s)
                 | target ->
                     check bool ("safe " ^ target) true (safe target);
-                    check lookup target (Router.Found r) (find target))
+                    check lookup target (found r) (find target))
               [ Post { slug = s; lang = None }; Doc { parts = [ s ] }; Doc { parts = [ s; s ] } ])
           strings);
     t "a catch-all needs one element" (fun () ->
@@ -235,21 +257,22 @@ let round_trip =
           | New_post _ -> "New_post"
           | Post _ -> "Post"
           | Issue _ -> "Issue"
-          | Close_issue _ -> "Close_issue"
-          | Issue_json _ -> "Issue_json"
-          | Update_issue _ -> "Update_issue"
           | Page_n _ -> "Page_n"
           | Cafe -> "Cafe"
           | Doc _ -> "Doc"
+        in
+        check int "pages" 8 (List.length (List.sort_uniq compare (List.map name samples)));
+        let name : Routes.handler -> string = function
+          | Close_issue _ -> "Close_issue"
+          | Issue_json _ -> "Issue_json"
+          | Update_issue _ -> "Update_issue"
           | Feed -> "Feed"
           | Clear_feed -> "Clear_feed"
           | Missing -> "Missing"
+          | Post_feed -> "Post_feed"
         in
-        let names = List.sort_uniq compare (List.map (fun (_, r) -> name r) samples) in
-        check int "constructors" 14 (List.length names));
+        check int "handlers" 7 (List.length (List.sort_uniq compare (List.map (fun (_, h) -> name h) handlers))));
   ]
-
-let found (r : Routes.t) = Router.Found r
 
 let find_cases =
   [
@@ -260,6 +283,10 @@ let find_cases =
         check lookup "none" Router.Missing (find "/docs");
         check lookup "one" (found (Doc { parts = [ "a" ] })) (find "/docs/a");
         check lookup "decoded" (found (Doc { parts = [ "a/b"; "c" ] })) (find "/docs/a%2Fb/c"));
+    t "find does not read a handler or a redirect as a page with a param" (fun () ->
+        check bool "handler" true (find_page "/blog/feed.json" = None);
+        check bool "redirect" true (find_page "/docs/old" = None);
+        check bool "another segment" true (find_page "/blog/feed.xml" = Some (Post { slug = "feed.xml"; lang = None })));
     t "a path character matches as it is and percent-encoded" (fun () ->
         List.iter
           (fun target -> check lookup target (found (Post { slug = "@david"; lang = None })) (find target))
@@ -286,7 +313,7 @@ let find_cases =
         check lookup "other" (Router.Wrong_method [ `GET ]) (find ~meth:(`Other "TRACE") "/page/1"));
     t "HEAD answers like GET" (fun () ->
         check lookup "page" (found Home) (find ~meth:`HEAD "/");
-        check lookup "endpoint" (found Feed) (find ~meth:`HEAD "/feed.xml"));
+        check lookup "endpoint" (Router.Found (`Handler Feed)) (find ~meth:`HEAD "/feed.xml"));
     t "redirects substitute and encode params, for every method" (fun () ->
         let moved = Router.Redirect { location = "/issue/YUK-7"; kind = `Permanent } in
         check lookup "GET" moved (find "/i/YUK-7");

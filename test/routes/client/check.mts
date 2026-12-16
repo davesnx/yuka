@@ -21,7 +21,8 @@ const bundle = (entry: string): string => {
   return file.text;
 };
 
-const matcherMarkers = ["legacy-blog", "old-docs"];
+const matcherMarkers = ["feed.json"];
+const serverMarkers = ["legacy-blog", "old-docs", "feed.xml"];
 const hrefMarker = "/docs";
 const calledHelperMarker = "draft:";
 const otherHelperMarkers = ["slug:", "seen:", "parts:"];
@@ -51,6 +52,9 @@ for (const marker of matcherMarkers) {
   if (href.includes(marker)) failures.push(`href bundle holds matcher string ${marker}`);
   if (!find.includes(marker)) failures.push(`find bundle lacks ${marker}`);
   if (helper.includes(marker)) failures.push(`helper bundle holds matcher string ${marker}`);
+}
+for (const marker of serverMarkers) {
+  if (find.includes(marker)) failures.push(`find bundle holds ${marker}, a path that only the server reads`);
 }
 if (!helper.includes(calledHelperMarker)) failures.push(`helper bundle lacks ${calledHelperMarker}`);
 for (const marker of otherHelperMarkers) {

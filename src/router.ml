@@ -78,6 +78,8 @@ let search (query : (string * string) list) (key : string) =
 type meth =
   [ `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `Other of string ]
 
+type request = { meth : meth; url : string }
+
 type 'r lookup =
   | Found of 'r
   | Wrong_method of meth list

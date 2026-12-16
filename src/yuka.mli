@@ -1145,15 +1145,18 @@ module Router : sig
       code calls them.
 
       [yuka routes --shared --source Routes.ml] writes the shared [Routes]
-      module: the route type [t]; a link function for each named node, named
+      module: the type [t], with one constructor for each page, and [handler],
+      with one for each method node; a link function for each named node, named
       as the node in lowercase, that takes each path param as a labelled
       argument, each search field as an optional argument, then
       [?fragment], and [()] ([Routes.issue ~id:"YUK-1" ()] is
       ["/issue/YUK-1"]; [Routes.issue ~id:"YUK-1" ~fragment:"comments" ()]
-      is ["/issue/YUK-1#comments"]; [~fragment:""] adds [#] alone); [href], which
-      turns a [Routes.t] (for example from [find]) into a URL; [find]; and
-      [current], [replace] and [push] (see [docs/router.md]). A
-      node name whose link function is an OCaml keyword or [href], [find],
+      is ["/issue/YUK-1#comments"]; [~fragment:""] adds [#] alone; for a [post],
+      [put], [patch] or [delete] node, it gives a {!request} and takes no
+      [?fragment]); [href], which turns a [Routes.t] (for example from [find])
+      into a URL; [find], which reads the pages; [find_any], which reads every
+      node; and [current], [replace] and [push] (see [docs/router.md]). A
+      node name whose link function is an OCaml keyword or [href], [find], [find_any],
       [current], [replace] or [push] is a build error, and so is a param,
       search field or loader named [fragment]. Then
       [yuka routes --server --shared-module Routes --source Routes.ml] writes the
@@ -1162,7 +1165,11 @@ module Router : sig
   type meth =
     [ `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `Other of string ]
 
-  (** The result of the generated [Routes.find]. *)
+  type request = { meth : meth; url : string }
+  (** What the link function of a [Router.post], [put], [patch] or [delete]
+      node gives: the method of the node and its URL. *)
+
+  (** The result of the generated [Routes.find_any]. *)
   type 'r lookup =
     | Found of 'r  (** A node matches the path and the method. *)
     | Wrong_method of meth list
@@ -1250,11 +1257,11 @@ end
 (**/**)
 
 val runtime_route_current :
-  (Router.meth -> string list -> (string * string) list -> 'r Router.lookup) -> 'r option State.read
+  (string list -> (string * string) list -> 'r option) -> 'r option State.read
 (** [Routes.current]: the route of the page that the framework provides, typed by [find]. *)
 
 val runtime_route_pending :
-  (Router.meth -> string list -> (string * string) list -> 'r Router.lookup) -> 'r option State.read
+  (string list -> (string * string) list -> 'r option) -> 'r option State.read
 (** [Routes.pending]: the target of {!Browser.navigation}, typed by [find]. *)
 
 val runtime_route_replace : string -> unit

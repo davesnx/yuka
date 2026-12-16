@@ -4,15 +4,18 @@ type t =
   | Post of { slug : string; lang : string option }
   | New_post of { lang : string option }
   | Issue of { id : Params.issue_id; tab : Params.Tab.t option; seen : int list; view : Params.Tab.t }
-  | Close_issue of { id : Params.issue_id }
-  | Issue_json of { id : Params.issue_id; pretty : bool; fields : string list }
-  | Update_issue of { id : Params.issue_id }
   | Page_n of { n : int }
   | Cafe
   | Doc of { parts : string list }
+
+type handler =
+  | Close_issue of { id : Params.issue_id }
+  | Issue_json of { id : Params.issue_id; pretty : bool; fields : string list }
+  | Update_issue of { id : Params.issue_id }
   | Feed
   | Clear_feed
   | Missing
+  | Post_feed
 
 let href =
   let path = function
@@ -41,21 +44,9 @@ let href =
                Stdlib.List.map (fun v -> ("seen", Stdlib.string_of_int v)) seen;
                (if Stdlib.( = ) (Yuka.Router.Param.encode Params.Tab.param view) (Yuka.Router.Param.encode Params.Tab.param (Params.Tab.Overview)) then [] else [ ("view", Yuka.Router.encode (Yuka.Router.Param.encode Params.Tab.param view)) ]);
              ])
-    | Close_issue { id } -> Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param id)) "/close")
-    | Issue_json { id; pretty; fields } ->
-        Yuka.Router.with_query (Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param id)) "/json"))
-          (Stdlib.List.concat
-             [
-               (if Stdlib.( = ) pretty (false) then [] else [ ("pretty", Stdlib.string_of_bool pretty) ]);
-               Stdlib.List.map (fun v -> ("fields", Yuka.Router.encode v)) fields;
-             ])
-    | Update_issue { id } -> Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param id)) "/json")
     | Page_n { n } -> Stdlib.( ^ ) "/page/" (Stdlib.string_of_int n)
     | Cafe -> "/caf%C3%A9"
     | Doc { parts } -> Stdlib.( ^ ) "/docs" (Yuka.Router.segments parts)
-    | Feed -> "/feed.xml"
-    | Clear_feed -> "/feed.xml"
-    | Missing -> "/missing"
   in
   fun route -> Yuka.Router.url (path route)
 
@@ -69,11 +60,28 @@ let new_post ?lang ?fragment () = Yuka.Router.with_fragment (href (New_post { la
 
 let issue ~id ?tab ?(seen = []) ?(view = Params.Tab.Overview) ?fragment () = Yuka.Router.with_fragment (href (Issue { id; tab; seen; view })) fragment
 
-let close_issue ~id ?fragment () = Yuka.Router.with_fragment (href (Close_issue { id })) fragment
+let close_issue ~id () =
+  { Yuka.Router.meth = `POST;
+    url =
+      (Yuka.Router.url (Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param id)) "/close")))
+  }
 
-let issue_json ~id ?(pretty = false) ?(fields = []) ?fragment () = Yuka.Router.with_fragment (href (Issue_json { id; pretty; fields })) fragment
+let issue_json ~id ?(pretty = false) ?(fields = []) ?fragment () =
+  Yuka.Router.with_fragment
+    (Yuka.Router.url
+      (Yuka.Router.with_query (Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param id)) "/json"))
+        (Stdlib.List.concat
+           [
+             (if Stdlib.( = ) pretty (false) then [] else [ ("pretty", Stdlib.string_of_bool pretty) ]);
+             Stdlib.List.map (fun v -> ("fields", Yuka.Router.encode v)) fields;
+           ])))
+    fragment
 
-let update_issue ~id ?fragment () = Yuka.Router.with_fragment (href (Update_issue { id })) fragment
+let update_issue ~id () =
+  { Yuka.Router.meth = `PUT;
+    url =
+      (Yuka.Router.url (Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param id)) "/json")))
+  }
 
 let page_n ~n ?fragment () = Yuka.Router.with_fragment (href (Page_n { n })) fragment
 
@@ -81,58 +89,118 @@ let cafe ?fragment () = Yuka.Router.with_fragment (href Cafe) fragment
 
 let doc ~parts ?fragment () = Yuka.Router.with_fragment (href (Doc { parts })) fragment
 
-let feed ?fragment () = Yuka.Router.with_fragment (href Feed) fragment
+let feed ?fragment () =
+  Yuka.Router.with_fragment
+    (Yuka.Router.url ("/feed.xml"))
+    fragment
 
-let clear_feed ?fragment () = Yuka.Router.with_fragment (href Clear_feed) fragment
+let clear_feed () =
+  { Yuka.Router.meth = `DELETE;
+    url =
+      (Yuka.Router.url ("/feed.xml"))
+  }
 
-let missing ?fragment () = Yuka.Router.with_fragment (href Missing) fragment
+let missing ?fragment () =
+  Yuka.Router.with_fragment
+    (Yuka.Router.url ("/missing"))
+    fragment
 
-let find (meth : Yuka.Router.meth) (path : string list)
-    (query : (string * string) list) : t Yuka.Router.lookup =
+let post_feed ?fragment () =
+  Yuka.Router.with_fragment
+    (Yuka.Router.url ("/blog/feed.json"))
+    fragment
+
+let find (path : string list) (query : (string * string) list) : t option =
+  match path with
+  | [] -> Some Home
+  | [ "blog" ] -> (
+      Some (Blog {
+        lang = (match Yuka.Router.search query "lang" with v :: _ -> Some v | [] -> None);
+        tag = (match Yuka.Router.search query "tag" with v :: _ -> Some v | [] -> None);
+        page = (match Yuka.Router.search query "page" with v :: _ -> (match Yuka.Router.int_param v with Some v -> v | None -> (1)) | [] -> (1));
+        label = Yuka.Router.search query "label";
+        draft = (match Yuka.Router.search query "draft" with v :: _ -> (match (match v with "true" -> Some true | "false" -> Some false | _ -> None) with Some v -> v | None -> (false)) | [] -> (false));
+      }))
+  | [ "caf\195\169" ] -> Some Cafe
+  | [ "blog"; "new" ] -> (
+      Some (New_post {
+        lang = (match Yuka.Router.search query "lang" with v :: _ -> Some v | [] -> None);
+      }))
+  | [ "blog"; "feed.json" ] -> None
+  | [ "docs"; "old" ] -> None
+  | [ "blog"; p1 ] -> (
+      Some (Post {
+        slug = Yuka.Router.of_segment p1;
+        lang = (match Yuka.Router.search query "lang" with v :: _ -> Some v | [] -> None);
+      }))
+  | [ "issue"; p1 ] -> (
+      match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
+      | None -> None
+      | Some p1 -> (
+          Some (Issue {
+            id = p1;
+            tab = (match Yuka.Router.search query "tab" with v :: _ -> Yuka.Router.Param.decode Params.Tab.param v | [] -> None);
+            seen = Stdlib.List.filter_map (fun v -> Yuka.Router.int_param v) (Yuka.Router.search query "seen");
+            view = (match Yuka.Router.search query "view" with v :: _ -> (match Yuka.Router.Param.decode Params.Tab.param v with Some v -> v | None -> (Params.Tab.Overview)) | [] -> (Params.Tab.Overview));
+          })))
+  | [ "page"; p1 ] -> (
+      match Yuka.Router.int_param p1 with
+      | None -> None
+      | Some p1 -> Some (Page_n { n = p1 }))
+  | "docs" :: (_ :: _ as p1) -> Some (Doc { parts = Stdlib.List.map Yuka.Router.of_segment p1 })
+  | _ -> None
+
+let find_any (meth : Yuka.Router.meth) (path : string list)
+    (query : (string * string) list) : [ `Page of t | `Handler of handler ] Yuka.Router.lookup =
   match path with
   | [] -> (
       match meth with
-      | `GET | `HEAD -> Yuka.Router.Found Home
+      | `GET | `HEAD -> Yuka.Router.Found (`Page Home)
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "blog" ] -> (
       match meth with
       | `GET | `HEAD -> (
-          Yuka.Router.Found (Blog {
+          Yuka.Router.Found (`Page (Blog {
             lang = (match Yuka.Router.search query "lang" with v :: _ -> Some v | [] -> None);
             tag = (match Yuka.Router.search query "tag" with v :: _ -> Some v | [] -> None);
             page = (match Yuka.Router.search query "page" with v :: _ -> (match Yuka.Router.int_param v with Some v -> v | None -> (1)) | [] -> (1));
             label = Yuka.Router.search query "label";
             draft = (match Yuka.Router.search query "draft" with v :: _ -> (match (match v with "true" -> Some true | "false" -> Some false | _ -> None) with Some v -> v | None -> (false)) | [] -> (false));
-          }))
+          })))
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "caf\195\169" ] -> (
       match meth with
-      | `GET | `HEAD -> Yuka.Router.Found Cafe
+      | `GET | `HEAD -> Yuka.Router.Found (`Page Cafe)
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "feed.xml" ] -> (
       match meth with
-      | `GET | `HEAD -> Yuka.Router.Found Feed
-      | `DELETE -> Yuka.Router.Found Clear_feed
+      | `GET | `HEAD -> Yuka.Router.Found (`Handler Feed)
+      | `DELETE -> Yuka.Router.Found (`Handler Clear_feed)
       | _ -> Yuka.Router.Wrong_method [ `GET; `DELETE ])
   | [ "missing" ] -> (
       match meth with
-      | `GET | `HEAD -> Yuka.Router.Found Missing
+      | `GET | `HEAD -> Yuka.Router.Found (`Handler Missing)
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "legacy-blog" ] -> Yuka.Router.Redirect { location = "/blog"; kind = `Temporary }
   | [ "blog"; "new" ] -> (
       match meth with
       | `GET | `HEAD -> (
-          Yuka.Router.Found (New_post {
+          Yuka.Router.Found (`Page (New_post {
             lang = (match Yuka.Router.search query "lang" with v :: _ -> Some v | [] -> None);
-          }))
+          })))
       | _ -> Yuka.Router.Wrong_method [ `GET ])
+  | [ "blog"; "feed.json" ] -> (
+      match meth with
+      | `GET | `HEAD -> Yuka.Router.Found (`Handler Post_feed)
+      | _ -> Yuka.Router.Wrong_method [ `GET ])
+  | [ "docs"; "old" ] -> Yuka.Router.Redirect { location = "/docs/new"; kind = `Temporary }
   | [ "blog"; p1 ] -> (
       match meth with
       | `GET | `HEAD -> (
-          Yuka.Router.Found (Post {
+          Yuka.Router.Found (`Page (Post {
             slug = Yuka.Router.of_segment p1;
             lang = (match Yuka.Router.search query "lang" with v :: _ -> Some v | [] -> None);
-          }))
+          })))
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "issue"; p1 ] -> (
       match meth with
@@ -140,19 +208,19 @@ let find (meth : Yuka.Router.meth) (path : string list)
           match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
           | None -> Yuka.Router.Missing
           | Some p1 -> (
-              Yuka.Router.Found (Issue {
+              Yuka.Router.Found (`Page (Issue {
                 id = p1;
                 tab = (match Yuka.Router.search query "tab" with v :: _ -> Yuka.Router.Param.decode Params.Tab.param v | [] -> None);
                 seen = Stdlib.List.filter_map (fun v -> Yuka.Router.int_param v) (Yuka.Router.search query "seen");
                 view = (match Yuka.Router.search query "view" with v :: _ -> (match Yuka.Router.Param.decode Params.Tab.param v with Some v -> v | None -> (Params.Tab.Overview)) | [] -> (Params.Tab.Overview));
-              })))
+              }))))
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "page"; p1 ] -> (
       match meth with
       | `GET | `HEAD -> (
           match Yuka.Router.int_param p1 with
           | None -> Yuka.Router.Missing
-          | Some p1 -> Yuka.Router.Found (Page_n { n = p1 }))
+          | Some p1 -> Yuka.Router.Found (`Page (Page_n { n = p1 })))
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | [ "i"; p1 ] -> (
       match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
@@ -165,7 +233,7 @@ let find (meth : Yuka.Router.meth) (path : string list)
       | `POST -> (
           match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
           | None -> Yuka.Router.Missing
-          | Some p1 -> Yuka.Router.Found (Close_issue { id = p1 }))
+          | Some p1 -> Yuka.Router.Found (`Handler (Close_issue { id = p1 })))
       | _ -> Yuka.Router.Wrong_method [ `POST ])
   | [ "issue"; p1; "json" ] -> (
       match meth with
@@ -173,15 +241,15 @@ let find (meth : Yuka.Router.meth) (path : string list)
           match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
           | None -> Yuka.Router.Missing
           | Some p1 -> (
-              Yuka.Router.Found (Issue_json {
+              Yuka.Router.Found (`Handler (Issue_json {
                 id = p1;
                 pretty = (match Yuka.Router.search query "pretty" with v :: _ -> (match (match v with "true" -> Some true | "false" -> Some false | _ -> None) with Some v -> v | None -> (false)) | [] -> (false));
                 fields = Yuka.Router.search query "fields";
-              })))
+              }))))
       | `PUT -> (
           match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
           | None -> Yuka.Router.Missing
-          | Some p1 -> Yuka.Router.Found (Update_issue { id = p1 }))
+          | Some p1 -> Yuka.Router.Found (`Handler (Update_issue { id = p1 })))
       | _ -> Yuka.Router.Wrong_method [ `GET; `PUT ])
   | "go-issue" :: p1 :: (_ :: _ as p2) -> (
       match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
@@ -189,7 +257,7 @@ let find (meth : Yuka.Router.meth) (path : string list)
       | Some p1 -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param p1)) (Stdlib.( ^ ) "/json#/" (Stdlib.String.concat "/" (Stdlib.List.map Yuka.Router.encode p2)))); kind = `Temporary })
   | "docs" :: (_ :: _ as p1) -> (
       match meth with
-      | `GET | `HEAD -> Yuka.Router.Found (Doc { parts = Stdlib.List.map Yuka.Router.of_segment p1 })
+      | `GET | `HEAD -> Yuka.Router.Found (`Page (Doc { parts = Stdlib.List.map Yuka.Router.of_segment p1 }))
       | _ -> Yuka.Router.Wrong_method [ `GET ])
   | "old-docs" :: (_ :: _ as p1) -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/docs/" (Stdlib.String.concat "/" (Stdlib.List.map (fun p -> Yuka.Router.segment (Yuka.Router.of_segment p)) p1)); kind = `Temporary }
   | _ -> Yuka.Router.Missing

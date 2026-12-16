@@ -134,7 +134,7 @@ let settings ~(defaults : settings) = function
 
 let svg = function
   | Routes.Home { kind; seed; padding; lines; amplitude; waves; stroke; direction; blocks; gap; filled; squareness; radius; clouds; puffs; size; bolts; branches; jaggedness; thickness; length; style; columns; rows; half; empty; block; bar; merge; round; accent; tint; bg; fg; title; subtitle; year; day; weekday } ->
-      Routes.href (Routes.Poster_svg { kind; seed; padding; lines; amplitude; waves; stroke; direction; blocks; gap; filled; squareness; radius; clouds; puffs; size; bolts; branches; jaggedness; thickness; length; style; columns; rows; half; empty; block; bar; merge; round; accent; tint; bg; fg; title; subtitle; year; day; weekday })
+      Routes.poster_svg ?kind ?seed ?padding ?lines ?amplitude ?waves ?stroke ?direction ?blocks ?gap ?filled ?squareness ?radius ?clouds ?puffs ?size ?bolts ?branches ?jaggedness ?thickness ?length ?style ?columns ?rows ?half ?empty ?block ?bar ?merge ?round ?accent ?tint ?bg ?fg ?title ?subtitle ?year ?day ?weekday ()
   | _ -> Routes.poster_svg ()
 let file (s : settings) extension = "poster-" ^ Int.to_string s.layout.seed ^ "." ^ extension
 

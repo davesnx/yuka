@@ -22,7 +22,7 @@ order:
   $ yuka routes --shared --source Routes.ml < /dev/null > first.ml
   $ yuka routes --source Routes.ml --shared > second.ml
   $ cmp first.ml second.ml && grep -c "let find" first.ml
-  1
+  2
   $ yuka routes --shared-module App.Routes --source Routes.ml --server | grep -c "let app"
   1
   $ yuka routes --shared > /dev/null 2>&1; echo $?

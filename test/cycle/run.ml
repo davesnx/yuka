@@ -937,8 +937,8 @@ let loaders =
               | _ -> Alcotest.fail "no plan")
           | Server.Generated.Handler _ -> Alcotest.fail "not a page"
         in
-        let a = first_layer Cycle_shared.Routes.Plain in
-        let b = first_layer Cycle_shared.Routes.Home in
+        let a = first_layer (`Page Cycle_shared.Routes.Plain) in
+        let b = first_layer (`Page Cycle_shared.Routes.Home) in
         check_true "same value" (a == b) );
     ( "loaders start before either resolves",
       fun () ->
@@ -1993,7 +1993,7 @@ let prefetch =
     let app =
       Server.Generated.app ~build:"b" ~headers:[] ~prerender:[]
         ~pages:(List.map (fun prefetch -> Server.Generated.rules ~headers:[ headers ] ?cache ?prefetch ~prerender:false ()) pages)
-        ~find:Cycle_shared.Routes.find ~resolve:Cycle_server.Yuka_routes.resolve
+        ~find:Cycle_shared.Routes.find_any ~resolve:Cycle_server.Yuka_routes.resolve
         ~missing:{ layers = []; not_found = Server.Generated.default_not_found; error = Server.Generated.default_error }
     in
     let page = Cycle.handler config app (request "/plain") in
@@ -2146,7 +2146,7 @@ let speculation =
     let app =
       Server.Generated.app ~build:"b" ~headers:[] ~prerender:[]
         ~pages:(List.map (fun prefetch -> Server.Generated.rules ~headers:[] ?prefetch ~prerender:false ()) pages)
-        ~find:Cycle_shared.Routes.find ~resolve:Cycle_server.Yuka_routes.resolve
+        ~find:Cycle_shared.Routes.find_any ~resolve:Cycle_server.Yuka_routes.resolve
         ~missing:{ layers = []; not_found = Server.Generated.default_not_found; error = Server.Generated.default_error }
     in
     match Async.status (Cycle.handler config app (request "/plain")) with
@@ -2263,7 +2263,7 @@ let layout_values =
     in
     let rules = Server.Generated.rules ~headers:[] ~prerender:false () in
     let fallback = { Server.Generated.layers; not_found = Server.Generated.default_not_found; error = Server.Generated.default_error } in
-    Server.Generated.app ~build:"b" ~headers:[] ~prerender:[] ~pages:[ rules ] ~find:Cycle_shared.Routes.find
+    Server.Generated.app ~build:"b" ~headers:[] ~prerender:[] ~pages:[ rules ] ~find:Cycle_shared.Routes.find_any
       ~resolve:(fun _ _ ->
         Server.Generated.Page
           { rules; guards = []; fallback; load = (fun () -> Async.return (Ok { Server.Generated.layers; page = page (); overlay = None })) })
