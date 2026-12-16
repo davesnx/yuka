@@ -152,6 +152,7 @@ module Pages = struct
                  | None -> " no stock");
           ])
 
+  let kept_old ~n:_ ~kept_old () = Server.page ~title:"Old" (fun () -> el "p" [ text kept_old ])
   let kept_private ~kept_private () = Server.page ~title:"Kept" (fun () -> el "p" [ text kept_private ])
 
   let team_form ~team:_ ~squad:_ () = Server.page ~title:"Team form" (fun () -> jot_form "team")
@@ -329,6 +330,11 @@ module Loaders = struct
     incr kept_loads;
     Option.iter (Server.Request.add_header req) !kept_header;
     if n = 0 then later () else Async.return (Ok ("product " ^ string_of_int n))
+
+  let kept_old _req ~n:_ =
+    incr kept_loads;
+    let load = "load " ^ string_of_int !kept_loads in
+    match !stock_level with Ok _ -> Async.return (Ok load) | Error m -> Async.return (Error (Server.Fail m))
 
   let kept_private req =
     incr kept_loads;

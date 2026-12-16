@@ -3246,6 +3246,27 @@ let kept =
         let third, m = renders nonce in
         Alcotest.(check int) "kept" 0 (n + m);
         check_true "different" (first <> second && second <> third && first <> third) );
+    ( "an old kept page is sent at once and rendered again for the next request",
+      fun () ->
+        App.kept_loads := 0;
+        let shows n = 
+          let r = get "/kept-old/1" in
+          check_status r 200;
+          check_true ("load " ^ string_of_int n) (contains r.body ("load " ^ string_of_int n))
+        in
+        shows 1;
+        shows 1;
+        shows 2;
+        Fun.protect
+          ~finally:(fun () -> App.stock_level := Ok 5)
+          (fun () ->
+            App.stock_level := Error "database down";
+            shows 3;
+            shows 3;
+            check_true "the failure is logged" (List.exists (fun m -> contains m "database down") !logged));
+        ignore (get "/kept-hour/1");
+        let _, n = visit "/kept-hour/1" in
+        Alcotest.(check int) "not old yet" 0 n );
     ( "keep_bytes drops the oldest page first",
       fun () ->
         fresh ();

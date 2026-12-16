@@ -2091,13 +2091,20 @@ module Server : sig
   val public : ?s_max_age:int -> max_age:int -> unit -> cache
   (** [public, max-age=N], and [, s-maxage=M] when given. *)
 
-  val keep : cache -> cache
+  val keep : ?max_age:int -> cache -> cache
   (** [keep c] sends the [cache-control] of [c] and also keeps the rendered
       page in the server process: [~cache:(keep no_cache)]. The first [GET]
       or [HEAD] of a path and query renders the page, settled, and keeps the
       answer; the next ones get it: their guards run, the loaders and the
       page do not. The [Yuka-Navigate] and [Yuka-Overlay] headers and the
       build are part of the key. On a [Router.get] handler, it is [c].
+
+      With [~max_age], an answer older than that many seconds is still sent,
+      and the cycle renders the page again in the background for the next
+      requests: [~cache:(keep ~max_age:60 no_cache)]. It does so at most
+      once each [max_age] seconds for an answer. When that render fails or
+      is not a 200, the old answer stays. Without it, an answer has no age
+      limit.
 
       An answer is dropped by {!revalidate} of its path, and by
       {!Action.invalidate} of a query that its render ran. It is kept only

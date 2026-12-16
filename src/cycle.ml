@@ -28,9 +28,10 @@ type layer = { key : string; wrap : server Kind.element -> server Kind.element }
 let data_key key data = key ^ "#" ^ Option.value (Data_digest.of_value data) ~default:"-"
 type plan = { layers : layer list; page : page; overlay : page option }
 
-type cache = { control : string; keep : bool }
+type keep = { max_age : float option }
+type cache = { control : string; keep : keep option }
 
-let control control = { control; keep = false }
+let control control = { control; keep = None }
 let no_store = control "no-store"
 let no_cache = control "no-cache"
 let private_cache ~max_age = control ("private, max-age=" ^ string_of_int max_age)
@@ -41,7 +42,7 @@ let public ?s_max_age ~max_age () =
     ^ match s_max_age with Some s -> ", s-maxage=" ^ string_of_int s | None -> "")
 
 let immutable = control "public, max-age=31536000, immutable"
-let keep (c : cache) = { c with keep = true }
+let keep ?max_age (c : cache) = { c with keep = Some { max_age = Option.map float_of_int max_age } }
 
 let same_name a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
 
@@ -68,7 +69,7 @@ let rule_headers lists =
 type rules = {
   headers : (string * string) list;
   cache : string option;
-  keep : bool;
+  keep : keep option;
   prefetch : Prefetch.level;
   prerender : bool;
 }
@@ -97,7 +98,7 @@ let lasting cache =
 
 let rules ~headers ?cache ?(prefetch = Prefetch.default) ~prerender () =
   let headers = rule_headers headers in
-  let keep = match cache with Some (c : cache) -> c.keep | None -> false in
+  let keep = Option.bind cache (fun (c : cache) -> c.keep) in
   let cache = Option.map (fun (c : cache) -> c.control) cache in
   let prefetch =
     match prefetch with
@@ -1065,7 +1066,7 @@ let live_checked env fallback ~path (resp : response) =
     | _ -> Async.return resp
 
 let keeps env (rules : rules) (r : request) ~status =
-  rules.keep && status = 200
+  Option.is_some rules.keep && status = 200
   && (match r.meth with `GET | `HEAD -> true | _ -> false)
   && Option.is_none env.form && Option.is_none env.config.dev && not env.config.prerendering
 
@@ -1098,7 +1099,7 @@ let with_nonce (page : Kept.page) =
           { page with headers = List.map (fun (k, v) -> (k, swap v)) page.headers; body = swap page.body })
         (Host.random_hex 16)
 
-let kept_render env ~path ~key fresh =
+let kept_render env ~path ~key ~max_age fresh =
   let since = Kept.generation () and watch = env.watch in
   let nonce = if Option.is_some env.config.csp && env.navigate = None then Host.random_hex 16 else None in
   watch.on <- true;
@@ -1118,7 +1119,7 @@ let kept_render env ~path ~key fresh =
           end
         end
         else if not watch.failed then
-          Kept.add ~limit:env.config.keep_bytes ~since key ~path ~queries:!(env.context.queries)
+          Kept.add ~limit:env.config.keep_bytes ~since ?max_age key ~path ~queries:!(env.context.queries)
             { headers = resp.headers; body; nonce }
       in
       match resp with
@@ -1159,9 +1160,17 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
         | None when not (keeps env rules r ~status) -> page_or_error (fresh env)
         | None -> (
             let key = kept_key env r in
-            match Option.bind (Kept.find key) with_nonce with
-            | Some { headers; body; _ } -> reply { status; headers; body = String body }
-            | None -> page_or_error (kept_render env ~path ~key fresh))))
+            let max_age = Option.bind rules.keep (fun keep -> keep.max_age) in
+            let render () = kept_render env ~path ~key ~max_age fresh in
+            match Option.bind (Kept.find key) (fun (page, stale) -> Option.map (fun page -> (page, stale)) (with_nonce page)) with
+            | Some ({ headers; body; _ }, stale) ->
+                if stale then
+                  Async.on_result (Async.guard render ()) (function
+                    | Ok { body = Fixed { write; _ }; _ } -> discard write
+                    | Ok _ -> ()
+                    | Error message -> log_quietly env.config `Error message);
+                reply { status; headers; body = String body }
+            | None -> page_or_error (render ()))))
 
 let is_form ct =
   Server.media_type ct = Some "application/x-www-form-urlencoded" || Option.is_some (Option.bind ct Multipart.boundary)

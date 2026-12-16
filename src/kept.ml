@@ -1,5 +1,5 @@
 type page = { headers : (string * string) list; body : string; nonce : string option }
-type entry = { page : page; path : string list; queries : (string * Json.t) list; bytes : int; stamp : int }
+type entry = { page : page; path : string list; queries : (string * Json.t) list; bytes : int; stamp : int; max_age : float option; mutable due : float }
 
 type store = {
   table : (string, entry) Hashtbl.t;
@@ -20,7 +20,18 @@ let remove key =
       s.bytes <- s.bytes - e.bytes
   | None -> ()
 
-let find key = Option.map (fun e -> e.page) (Hashtbl.find_opt s.table key)
+
+let due_after now = function Some seconds -> now +. seconds | None -> infinity
+
+let find key =
+  Option.map
+    (fun e ->
+      let now = Host.clock () in
+      let stale = now >= e.due in
+      if stale then e.due <- due_after now e.max_age;
+      (e.page, stale))
+    (Hashtbl.find_opt s.table key)
+
 let current (key, stamp) = match Hashtbl.find_opt s.table key with Some e -> e.stamp = stamp | None -> false
 
 let compact () =
@@ -39,7 +50,7 @@ let rec evict limit =
         if current item then remove (fst item);
         evict limit
 
-let add ~limit ~since key ~path ~queries page =
+let add ~limit ~since ?max_age key ~path ~queries page =
   let bytes =
     String.length key + String.length page.body
     + List.fold_left (fun n (a, b) -> n + String.length a + String.length b) 0 page.headers
@@ -47,7 +58,7 @@ let add ~limit ~since key ~path ~queries page =
   if since = s.generation && bytes <= limit then begin
     remove key;
     s.stamp <- s.stamp + 1;
-    Hashtbl.replace s.table key { page; path = segments path; queries; bytes; stamp = s.stamp };
+    Hashtbl.replace s.table key { page; path = segments path; queries; bytes; stamp = s.stamp; max_age; due = due_after (Host.clock ()) max_age };
     s.bytes <- s.bytes + bytes;
     Queue.add (key, s.stamp) s.order;
     evict limit;
