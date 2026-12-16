@@ -1783,9 +1783,10 @@ module Server : sig
         browser the mounted {!Remote.make} uses of it send the query again,
         one request for each input. The island that calls the action does
         not need to know which queries show the data. It also drops the
-        {!keep} pages that ran the query, at once, so call it after the
-        change is written, and before the [Async] of the implementation is
-        done. A failed action sends nothing to the browser. *)
+        {!keep} pages whose render ran the query, at once, so call it
+        after the change is written, and before the [Async] of the
+        implementation is done. A query that a loader calls is not seen: use
+        {!revalidate} for the pages of that loader. A failed action sends nothing to the browser. *)
 
     val reject : string -> 'a Async.t
     (** A failed [Async] that refuses the input: the action call answers

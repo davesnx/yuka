@@ -1035,8 +1035,9 @@ Yuka.Server.revalidate (Routes.href (Product { id }))
   query string.
 - `Yuka.Server.Action.invalidate request ~input query` also drops each
   kept page that ran this query in its render, with `Yuka.Remote.make` or
-  `Yuka.Action.call` (see [Data](data.md)). A loader that reads the
-  database by itself is not seen: use `revalidate`.
+  `Yuka.Action.call` (see [Data](data.md)). What a loader reads is not
+  seen, also when it calls the query with `Yuka.Action.call`: for data of
+  a loader, use `revalidate`.
 - The guards run for each request. The loaders and the page run only when
   there is no kept answer. The answer is settled, not streamed.
 - A kept page must be the same for every user. When its loaders or the
