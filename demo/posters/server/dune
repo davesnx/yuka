@@ -1,7 +1,7 @@
 (library
  (name posters_app)
  (modules pages handlers yuka_routes serve)
- (libraries posters_shared yuka yuka-dream dream unix)
+ (libraries posters_shared yuka yuka-server unix)
  (preprocess
   (pps yuka.ppx)))
 
@@ -22,4 +22,4 @@
 (executable
  (name posters_server)
  (modules posters_server)
- (libraries posters_app dream))
+ (libraries posters_app yuka-server lwt))

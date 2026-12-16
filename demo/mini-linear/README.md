@@ -1,6 +1,6 @@
 # Mini Linear demo
 
-An issue tracker built with Yuka: a Dream server renders and streams the
+An issue tracker built with Yuka: `yuka-server` renders and streams the
 pages, and islands hydrate in the browser.
 
 ## Run
@@ -13,8 +13,8 @@ the build directory):
 `make demo-dev` runs it under `yuka dev`: it rebuilds, restarts the server
 and reloads the browser on change.
 
-Flags: `--port` (default `$PORT`, or 8080), `--interface` (default
-`localhost`), `--js-dir` (Melange output), `--static-dir` (`style.css`),
+Flags: `--port` (default `$PORT`, or 8080), `--interface` (an IP address,
+default `127.0.0.1`), `--js-dir` (Melange output), `--static-dir` (`style.css`),
 `--manifest`, `--metafile`, `--bundle`, `--prerender DIR` (write the
 prerendered pages to `DIR` and exit), `--site URL` (with `--prerender`,
 also write `sitemap.xml` with this origin), `--prerendered DIR` (serve them),
@@ -63,8 +63,7 @@ theme follows `prefers-color-scheme` (light or dark). A small script in the
 head of each page, before the stylesheet, sets `data-theme` and
 `data-code-theme` on `<html>`, so the first paint has the right colours,
 also on the prerendered `/mini-linear/about`. A cookie read on the server cannot do this
-for a prerendered page, and Yuka has no attribute for `<html>`. Each theme
-is a set of CSS variables in `static/style.css`.
+for a prerendered page. Each theme is a set of CSS variables in `static/style.css`.
 
 During a client navigation that takes more than 120 ms, a thin bar at the
 top of the window grows; it fills and fades out when the new page is shown.
@@ -256,8 +255,9 @@ From the repository root:
 
 The image has the server, the production bundle, `style.css` and the
 prerendered pages. The server listens on `0.0.0.0`, on `$PORT` or 8080.
-`YUKA_DEMO_SECRET` signs the session cookies: without it the server uses
-the development secret.
+`YUKA_DEMO_SECRET` signs the session cookies and has at least 32 bytes: the
+server does not start with a shorter one. Without it the server uses the
+development secret.
 
 ## Vercel
 
@@ -299,7 +299,7 @@ with `` `Lazy `Idle ``, Issue props and New_issue with
 Routes are defined once in `Routes.ml`. `yuka routes` writes the shared
 `Routes` module (in `shared/`, for links such as `Routes.issue ~id ()` in islands) and
 `Yuka_routes` (in `server/`); `server/demo_server.ml` gives
-`Yuka_routes.app` to `Yuka_dream.handler`. `client/main.ml` is
+`Yuka_routes.app` to `Yuka_server.handler`. `client/main.ml` is
 `let () = Yuka.render ~islands ~transitions:true ()`, so links navigate
 without a full page load. The rules
 in `client/dune` generate `yuka_islands.ml` (the list of islands) and

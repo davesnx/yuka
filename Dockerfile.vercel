@@ -1,9 +1,9 @@
 FROM ocaml/opam:debian-12-ocaml-5.5 AS build
 WORKDIR /home/opam/yuka
-COPY --chown=opam Makefile yuka.opam yuka-dream.opam yuka-live-pg.opam ./
+COPY --chown=opam Makefile yuka.opam yuka-server.opam yuka-live-pg.opam ./
 RUN git config --global http.version HTTP/1.1 \
  && sudo apt-get update \
- && make -s pin-list | grep -E '^(dune|melange)\.' | while read -r name target; do \
+ && make -s pin-list | grep -E '^((dune|melange)\.|(ache|ache-lwt) )' | while read -r name target; do \
       opam pin add "$name" "$target" --yes --no-action || exit 1; \
     done \
  && opam install . --deps-only --yes \

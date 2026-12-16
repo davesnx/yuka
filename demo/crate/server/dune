@@ -1,7 +1,7 @@
 (library
  (name crate_app)
  (modules catalog pages yuka_routes serve)
- (libraries crate_shared yuka yuka-dream dream)
+ (libraries crate_shared yuka yuka-server)
  (preprocess
   (pps yuka.ppx)))
 
@@ -22,4 +22,4 @@
 (executable
  (name crate_server)
  (modules crate_server)
- (libraries crate_app dream))
+ (libraries crate_app yuka-server lwt))

@@ -1,4 +1,4 @@
 (test
  (name run)
- (package yuka-dream)
- (libraries alcotest infinite_scroll_app yuka yuka-dream dream lwt))
+ (package yuka-server)
+ (libraries alcotest infinite_scroll_app yuka yuka-server demo_test_client lwt))

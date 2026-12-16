@@ -1,7 +1,7 @@
 (library
  (name infinite_scroll_app)
  (modules pages yuka_routes serve)
- (libraries infinite_scroll_shared yuka yuka-dream dream lwt lwt.unix)
+ (libraries infinite_scroll_shared yuka yuka-server lwt lwt.unix)
  (preprocess
   (pps yuka.ppx)))
 
@@ -22,4 +22,4 @@
 (executable
  (name infinite_scroll_server)
  (modules infinite_scroll_server)
- (libraries infinite_scroll_app dream))
+ (libraries infinite_scroll_app yuka-server lwt))

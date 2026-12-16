@@ -1,4 +1,4 @@
 (test
  (name run)
- (package yuka-dream)
- (libraries alcotest posters_app posters_shared yuka yuka-dream dream lwt))
+ (package yuka-server)
+ (libraries alcotest posters_app posters_shared yuka yuka-server demo_test_client lwt))

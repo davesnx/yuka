@@ -5,13 +5,17 @@ let packages dir =
       Array.to_list names
   | exception Sys_error _ -> []
 
-let late_script inner req =
-  match Dream.header req "referer" with
+let target reqd = (Ache.Request_descriptor.request reqd).target
+
+let late_script inner connection reqd =
+  let request = Ache.Request_descriptor.request reqd in
+  match Ache.Headers.get request.headers "referer" with
   | Some referer
     when String.ends_with ~suffix:"/before-hydration" referer
-         && String.ends_with ~suffix:"/main.js" (Dream.target req) ->
-      Lwt.bind (Lwt_unix.sleep 3.) (fun () -> inner req)
-  | _ -> inner req
+         && String.ends_with ~suffix:"/main.js" request.target ->
+      Lwt.on_success (Lwt_unix.sleep 3.) (fun () ->
+          try inner connection reqd with e -> Ache.Request_descriptor.report_exn reqd e)
+  | _ -> inner connection reqd
 
 let theme_script =
   let open Demo_shared.Theme in
@@ -27,18 +31,23 @@ let theme_script =
     (Demo_shared.Preference.storage_key "") (Demo_shared.Preference.attribute "")
     (pattern (List.map slug all)) attribute (pattern (List.map Code.slug Code.all)) Code.attribute
 
-let refresh_store base inner req =
-  let target = Dream.target req in
+let refresh_store base inner connection reqd =
+  let target = target reqd in
   if not (String.starts_with ~prefix:(base ^ "/static/") target || String.starts_with ~prefix:(base ^ "/_yuka/app/") target) then
     Demo_shared.Store.refresh ();
-  inner req
+  inner connection reqd
 
-let with_index index apps req =
-  let target = Dream.target req in
+let not_found reqd =
+  Ache.Request_descriptor.respond_with_string reqd
+    (Ache.Response.create ~headers:(Ache.Headers.of_list [ ("content-length", "0") ]) `Not_found)
+    ""
+
+let with_index index apps connection reqd =
+  let target = target reqd in
   match List.find_opt (fun (config, _) -> Yuka.Server.Prerender.path config target <> None) apps with
-  | Some (_, app) -> app req
-  | None when String.starts_with ~prefix:"/_yuka/" target -> Dream.empty `Not_Found
-  | None -> index req
+  | Some (_, app) -> app connection reqd
+  | None when String.starts_with ~prefix:"/_yuka/" target -> not_found reqd
+  | None -> index connection reqd
 
 let node_name () =
   Printf.sprintf "%s-%d-%s" (Unix.gethostname ()) (Unix.getpid ()) Demo_shared.Store.process_id
@@ -60,7 +69,7 @@ let () =
           | Some port -> port
           | None -> stop ("PORT is not a number: " ^ value)))
   in
-  let interface = ref "localhost" in
+  let interface = ref "127.0.0.1" in
   let js_dir = ref (Filename.concat here "../client/out") in
   let static_dir = ref (Filename.concat here "../static") in
   let image_dir = ref (Filename.concat here "../shared/img") in
@@ -101,7 +110,7 @@ let () =
   Arg.parse
     [
       ("--port", Arg.Set_int port, "Port to listen on (default: $PORT, or 8080)");
-      ("--interface", Arg.Set_string interface, "Network interface to listen on (default localhost)");
+      ("--interface", Arg.Set_string interface, "IP address to listen on (default 127.0.0.1)");
       ("--js-dir", Arg.Set_string js_dir, "Melange output directory");
       ("--bundle", Arg.Set bundle, "Serve the esbuild bundle instead of the module tree");
       ("--manifest", Arg.Set_string manifest, "Island manifest (yuka_islands.json)");
@@ -131,7 +140,7 @@ let () =
         "The data starts again from the seed when it is older than this many days (default: $YUKA_DEMO_RESET_DAYS, or 7)" );
     ]
     (fun _ -> ())
-    "demo_server [--port N] [--interface ADDRESS] [--bundle] [--prerender DIR [--site URL]] [--prerendered DIR] [--base PREFIX]";
+    "demo_server [--port N] [--interface IP] [--bundle] [--prerender DIR [--site URL]] [--prerendered DIR] [--base PREFIX]";
   let manifest = read_file !manifest in
   let client = Filename.concat !js_dir "demo/mini-linear/client" in
   let assets =
@@ -146,7 +155,7 @@ let () =
     | Ok assets -> assets
     | Error message -> stop message
   in
-  let index = Yuka_dream.handler (Yuka.Server.config ~head:Demo_index.Pages.head ()) Demo_index.Yuka_routes.app in
+  let index = Yuka_server.handler (Yuka.Server.config ~head:Demo_index.Pages.head ()) Demo_index.Yuka_routes.app in
   let base = !base in
   if base <> "" && not (List.exists (fun (demo : Demo_index.Pages.demo) -> demo.path = base) Demo_index.Pages.demos) then
     stop ("--base must be the path of a demo in the index: " ^ base);
@@ -215,16 +224,23 @@ let () =
     if !second = 0 then begin
       Demo_shared.Store.notifies := true;
       Lwt_main.run
-        (Yuka_dream.to_lwt
+        (Yuka_server.to_lwt
            (Yuka.Server.Live.use_bus ~name:(node_name ()) (Yuka_live_pg.bus ~conninfo:!database ~channel:"yuka_demo" ())))
     end
   end;
   let app = Demo_app.Yuka_routes.app in
+  let serve ?node port =
+    match Yuka_server.sessions ~secret:!secret () with
+    | exception Invalid_argument message -> stop message
+    | sessions -> (
+        let site = refresh_store base @@ late_script @@ Yuka_server.handler ?node ~sessions config app in
+        match Yuka_server.serve ~interface:!interface ~port (with_index index ((config, site) :: others)) with
+        | served -> served
+        | exception Invalid_argument message -> stop message)
+  in
   if !prerender <> "" then (
-    match Lwt_main.run (Yuka_dream.prerender ?site:(if !site = "" then None else Some !site) ~out:!prerender config app) with Ok () -> () | Error message -> stop message)
-  else if !second = 0 then
-    Dream.run ~interface:!interface ~port:!port @@ Dream.logger @@ with_index index ((config, refresh_store base @@ late_script @@ Dream.set_secret !secret
-    @@ Dream.cookie_sessions @@ Yuka_dream.handler config app) :: others)
+    match Lwt_main.run (Yuka_server.prerender ?site:(if !site = "" then None else Some !site) ~out:!prerender config app) with Ok () -> () | Error message -> stop message)
+  else if !second = 0 then Lwt_main.run (serve !port)
   else begin
     let make_bus =
       match String.index_opt !bus ':' with
@@ -238,13 +254,9 @@ let () =
       | _ -> stop ("unknown --bus " ^ !bus)
     in
     let other = Yuka.Server.Live.node () in
-    let serve ?node port =
-      Dream.serve ~interface:!interface ~port @@ Dream.logger @@ with_index index ((config, refresh_store base @@ late_script @@ Dream.set_secret !secret
-      @@ Dream.cookie_sessions @@ Yuka_dream.handler ?node config app) :: others)
-    in
     Lwt_main.run
       (let open Lwt.Syntax in
-       let* () = Yuka_dream.to_lwt (Yuka.Server.Live.use_bus ~name:"first" (make_bus ())) in
-       let* () = Yuka_dream.to_lwt (Yuka.Server.Live.use_bus ~node:other ~name:"second" (make_bus ())) in
+       let* () = Yuka_server.to_lwt (Yuka.Server.Live.use_bus ~name:"first" (make_bus ())) in
+       let* () = Yuka_server.to_lwt (Yuka.Server.Live.use_bus ~node:other ~name:"second" (make_bus ())) in
        Lwt.join [ serve !port; serve ~node:other !second ])
   end

@@ -15,7 +15,6 @@ depends: [
   "dream" {>= "1.0.0~alpha8"}
   "digestif"
   "lwt"
-  "mlx" {with-test & >= "0.12"}
   "alcotest" {with-test}
   "odoc" {with-doc}
 ]

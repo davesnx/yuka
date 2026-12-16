@@ -8,11 +8,16 @@ let config =
          (Yuka.Server.modules ~dir:(Filename.temp_dir "posters" "js") ~entry:"demo/posters/client/main.js" ~manifest:"{}" ~packages:[] ~digest:""))
     ()
 
-let handler = Yuka_dream.handler config Yuka_routes.app
+let handler = Yuka_server.handler config Yuka_routes.app
+
+let fetch ?meth ?headers ?body target =
+  match Demo_test_client.request ?meth ?headers ?body handler target with
+  | Ok response -> response
+  | Error message -> Alcotest.fail message
 
 let get target =
-  let response = Dream.test handler (Dream.request ~target "") in
-  (Dream.status_to_int (Dream.status response), Lwt_main.run (Dream.body response))
+  let response = fetch target in
+  (response.status, response.body)
 
 let count html needle =
   let n = String.length needle in
@@ -567,11 +572,11 @@ let page_with_params () =
     {|href="/poster.svg?kind=blocks&amp;seed=42&amp;padding=20&amp;gap=30&amp;bg=f4f4f4&amp;fg=333333&amp;title=Hello&amp;year=|}
 
 let svg_route () =
-  let response = Dream.test handler (Dream.request ~target:"/poster.svg?kind=lightning&seed=42&bolts=3&bg=f4f4f4" "") in
-  let body = Lwt_main.run (Dream.body response) in
-  Alcotest.(check int) "status" 200 (Dream.status_to_int (Dream.status response));
-  Alcotest.(check (option string)) "type" (Some "image/svg+xml; charset=utf-8") (Dream.header response "content-type");
-  Alcotest.(check (option string)) "cache" (Some "public, max-age=3600") (Dream.header response "cache-control");
+  let response = fetch "/poster.svg?kind=lightning&seed=42&bolts=3&bg=f4f4f4" in
+  let body = response.body in
+  Alcotest.(check int) "status" 200 response.status;
+  Alcotest.(check (option string)) "type" (Some "image/svg+xml; charset=utf-8") (Demo_test_client.header response "content-type");
+  Alcotest.(check (option string)) "cache" (Some "public, max-age=3600") (Demo_test_client.header response "cache-control");
   check_has body "an SVG file" {|<svg xmlns="http://www.w3.org/2000/svg"|};
   let wanted =
     { (with_art (Lightning { Pattern.lightning_default with bolts = 3 })) with colours = { defaults.colours with background = "#f4f4f4" } }
@@ -595,7 +600,7 @@ let gallery () =
     Pattern.presets;
   Alcotest.(check (list string)) "prerender seeds" [ "/gallery" ] (Yuka.Server.Prerender.seeds Yuka_routes.app);
   let out = Filename.temp_dir "posters" "prerender" in
-  Alcotest.(check (result unit string)) "prerender" (Ok ()) (Lwt_main.run (Yuka_dream.prerender ~out config Yuka_routes.app));
+  Alcotest.(check (result unit string)) "prerender" (Ok ()) (Lwt_main.run (Yuka_server.prerender ~out config Yuka_routes.app));
   let file = Filename.concat out (Option.get (Yuka.Server.Prerender.file "/gallery")) in
   let written = In_channel.with_open_bin file In_channel.input_all in
   Alcotest.(check int) "the prerendered gallery has the posters" (List.length Pattern.presets)

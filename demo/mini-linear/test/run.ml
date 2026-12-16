@@ -14,18 +14,23 @@ let config =
     ~public:[ ("/static", "static") ]
     ~styles:[ "/static/style.css" ] ()
 
-let handler = Dream.set_secret "test" @@ Dream.cookie_sessions @@ Yuka_dream.handler config Yuka_routes.app
+let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~secret:"a test secret of at least 32 bytes" ()) config Yuka_routes.app
 
-let call ?(meth = `GET) ?(headers = []) ?(body = "") target =
-  let response = Dream.test handler (Dream.request ~method_:meth ~target ~headers body) in
-  (Dream.status_to_int (Dream.status response), response, Lwt_main.run (Dream.body response))
+let fetch ?meth ?headers ?body handler target =
+  match Demo_test_client.request ?meth ?headers ?body handler target with
+  | Ok response -> response
+  | Error message -> Alcotest.fail message
+
+let call ?meth ?headers ?body target =
+  let response = fetch ?meth ?headers ?body handler target in
+  (response.status, response, response.body)
 
 let get target =
   let status, _, body = call target in
   Alcotest.(check int) ("status of " ^ target) 200 status;
   body
 
-let header response name = Dream.header response name
+let header response name = Demo_test_client.header response name
 
 let index () =
   let status, response, html = call "/" in
@@ -314,7 +319,7 @@ let form_post () =
 
 let prerendered () =
   let out = Filename.temp_dir "yuka_demo" "" in
-  (match Lwt_main.run (Yuka_dream.prerender ~site:"https://yuka.example" ~out (Yuka.Server.config ()) Yuka_routes.app) with
+  (match Lwt_main.run (Yuka_server.prerender ~site:"https://yuka.example" ~out (Yuka.Server.config ()) Yuka_routes.app) with
   | Ok () -> ()
   | Error m -> Alcotest.fail m);
   Alcotest.(check string) "sitemap.xml"
@@ -323,11 +328,11 @@ let prerendered () =
      <url><loc>https://yuka.example/about</loc></url>\n\
      </urlset>\n"
     (In_channel.with_open_bin (Filename.concat out "sitemap.xml") In_channel.input_all);
-  let handler = Yuka_dream.handler (Yuka.Server.config ~prerendered:out ()) Yuka_routes.app
+  let handler = Yuka_server.handler (Yuka.Server.config ~prerendered:out ()) Yuka_routes.app
   in
   let call meth =
-    let response = Dream.test handler (Dream.request ~method_:meth ~target:"/about" "") in
-    (Dream.status_to_int (Dream.status response), Lwt_main.run (Dream.body response))
+    let response = fetch ~meth handler "/about" in
+    (response.status, response.body)
   in
   let status, body = call `GET in
   Alcotest.(check int) "GET" 200 status;

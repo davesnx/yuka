@@ -8,11 +8,16 @@ let config =
             ~digest:""))
     ()
 
-let handler = Yuka_dream.handler config Yuka_routes.app
+let handler = Yuka_server.handler config Yuka_routes.app
+
+let fetch ?meth ?headers ?body target =
+  match Demo_test_client.request ?meth ?headers ?body handler target with
+  | Ok response -> response
+  | Error message -> Alcotest.fail message
 
 let get target =
-  let response = Dream.test handler (Dream.request ~target "") in
-  (Dream.status_to_int (Dream.status response), Lwt_main.run (Dream.body response))
+  let response = fetch target in
+  (response.status, response.body)
 
 let count html needle =
   let n = String.length needle in

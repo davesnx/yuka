@@ -44,7 +44,7 @@ let palette number =
 let palettes pages =
   let count = pages * per_page in
   let list () = List.init count (fun i -> palette (i + 1)) in
-  if pages = 1 then Yuka.Async.return (list ()) else Yuka_dream.to_async (Lwt.map list (Lwt_unix.sleep 1.))
+  if pages = 1 then Yuka.Async.return (list ()) else Yuka_server.to_async (Lwt.map list (Lwt_unix.sleep 1.))
 
 let card (palette : palette) =
   <article class_="card">
