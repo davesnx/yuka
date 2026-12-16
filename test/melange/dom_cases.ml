@@ -2185,7 +2185,11 @@ let title_until_dispose () =
   check "a second island sets the title" "4 unread" (document_title ());
   set_document_title "next page";
   stop ();
-  check "dispose keeps a title that another writer set" "next page" (document_title ())
+  check "dispose keeps a title that another writer set" "next page" (document_title ());
+  let (), stop = with_owner (fun () -> Browser.title (fun () -> "  In   box ")) in
+  check "the browser collapses spaces" "In box" (document_title ());
+  stop ();
+  check "dispose gives back the title after one with spaces" "next page" (document_title ())
 
 let cookies () : string = [%mel.raw "document.cookie"]
 
