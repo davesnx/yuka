@@ -350,7 +350,9 @@ Yuka.Server.Form.implement Attach_form.attach (fun _request { note; file } ->
   island sends the form as `multipart/form-data` to `/_yuka/action/NAME`
   with an `XMLHttpRequest`, because `fetch` gives no upload progress.
   `Yuka.Form.progress form` is a read-only State: `Some fraction` (from
-  `0.` to `1.`) while the browser sends the body, else `None`.
+  `0.` to `1.`), the part of the body that the browser sent. It stays
+  `Some 1.` while the server works, and is `None` when the answer is
+  handled.
 - In the browser, the `content` of the file is `""`: the browser sends
   the file. `Yuka.Form.encode` writes no value for a file, so
   `Yuka.Action.call` cannot send one.
