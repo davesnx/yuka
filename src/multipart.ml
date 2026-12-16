@@ -84,6 +84,7 @@ let parse ~boundary body =
     else
       match find body "\r\n\r\n" start with
       | None -> Error "a part has no end of headers"
+      | Some h when h = start -> Error "a part has no headers"
       | Some h -> (
           let headers = String.sub body (start + 2) (h - start - 2) in
           match find body delimiter (h + 4) with
