@@ -86,6 +86,41 @@ let restore_console : unit -> unit = [%mel.raw "function () { if (globalThis.__e
 let console_errors : unit -> string =
   [%mel.raw "function () { return (globalThis.__errors || []).join(' | ') }"]
 
+let stub_upload : unit -> unit =
+  [%mel.raw
+    {|function () {
+  globalThis.__saved = [globalThis.FormData, window.FormData, globalThis.XMLHttpRequest];
+  globalThis.__uploads = [];
+  function Data() {}
+  Data.prototype.forEach = function (f) { f("c", "caption"); f({ name: "a.txt", type: "text/plain", size: 3 }, "photo"); };
+  Data.prototype.append = function () {};
+  globalThis.FormData = window.FormData = Data;
+  globalThis.XMLHttpRequest = function () { this.upload = {}; this.aborted = 0; globalThis.__uploads.push(this); };
+  globalThis.XMLHttpRequest.prototype.open = function () {};
+  globalThis.XMLHttpRequest.prototype.send = function () {};
+  globalThis.XMLHttpRequest.prototype.abort = function () { this.aborted++; this.onabort(); };
+}|}]
+
+let restore_upload : unit -> unit =
+  [%mel.raw
+    "function () { const s = globalThis.__saved; globalThis.FormData = s[0]; window.FormData = s[1]; globalThis.XMLHttpRequest = s[2] }"]
+
+let upload_aborts : unit -> string =
+  [%mel.raw "function () { return globalThis.__uploads.map(function (r) { return r.aborted }).join(',') }"]
+
+let upload_load : int -> string -> unit =
+  [%mel.raw "function (i, body) { const r = globalThis.__uploads[i]; r.status = 200; r.responseText = body; r.onload() }"]
+
+let upload_view () =
+  Form.make ~action:upload ~on_ok:ignore
+    ~children:(fun form ->
+      fragment
+        [
+          element "input" [ attr "name" "caption" ] [];
+          element "i" [] [ hole (fun () -> text (if State.get (Form.pending form) then "pending" else "idle")) ];
+        ])
+    ()
+
 let after_ms : int -> (unit -> unit) -> unit =
   [%mel.raw "function (ms, f) { setTimeout(function () { f() }, ms) }"]
 
@@ -188,6 +223,7 @@ let entries =
     entry_of "Locked" locked_view;
     entry_of "Invalid" Forms_shared.Invalid.view;
     entry_of "Signup" signup_view;
+    entry_of "Upload" upload_view;
   ]
 
 let island_of name view = runtime_island ~name ~props:`Null view
@@ -650,4 +686,19 @@ let async =
             check "count error element" "Not a whole number" (text_of "#save_entry-k-count-error");
             check "same markup after hydration" html after;
             Yuka.stop ()) );
+    ( "form: Yuka.stop aborts an upload in flight, and not one that has its answer",
+      fun finish ->
+        stub_upload ();
+        start (Server.to_string (fun () -> island_of "Upload" upload_view));
+        ignore (submit ());
+        upload_load 0 {|{"ok":"a.txt"}|};
+        after_ms 10 (fun () ->
+            ignore (submit ());
+            let busy = text_of "i" in
+            Yuka.stop ();
+            let aborts = upload_aborts () in
+            restore_upload ();
+            finish (fun () ->
+                check "in flight" "pending" busy;
+                check "aborts" "0,1" aborts)) );
   ]
