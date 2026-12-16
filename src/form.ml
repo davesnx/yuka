@@ -252,6 +252,7 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
     | Some location -> Browser.navigate location
     | None -> Browser.refresh ()
   in
+  let marking = ref false in
   let to_button ev =
     match Host.related_target ev with
     | Some el -> (
@@ -262,7 +263,7 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
   in
   let blur ev =
     match Option.bind (Web.DOM.Element.getAttribute "name" (Host.target_element (Web.DOM.Event.target ev))) (of_name t) with
-    | Some _ when to_button ev -> ()
+    | Some _ when !marking || to_button ev -> ()
     | None -> ()
     | Some f ->
         let own (g, _) = match g with Some g -> g == f | None -> false in
@@ -286,12 +287,15 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
           ("yuka: two forms on this page have the action " ^ Action.name action ^ " and the key \"" ^ key
          ^ "\": give each a different key");
       first := false;
-      if (match names with [] -> again | _ -> true) then
+      if (match names with [] -> again | _ -> true) then begin
+        marking := true;
         List.iter
           (mark ~action:(Action.name action) ~key ~focus ~whole names)
           (List.filter
              (fun el -> Client.has_handler el "submit" submit)
-             (Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "form[data-yuka-action]" Web.DOM.document)))));
+             (Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "form[data-yuka-action]" Web.DOM.document))));
+        marking := false
+      end);
   let sent_attr =
     match sent with
     | Some (values, errors) ->
