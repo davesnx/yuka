@@ -297,6 +297,7 @@ type config = {
   public : (string list * string) list;
   styles : string list;
   css : (string * string) list;
+  images : string option;
   head : string;
   timeout : float;
   bots : string list;
@@ -337,7 +338,7 @@ let valid_base base =
      && base.[0] = '/'
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
-let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
+let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(head = "") ?(timeout = 10.)
     ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?on_event ?(keep_bytes = 67_108_864) () =
   if not (valid_base base) then
     invalid_arg
@@ -364,6 +365,7 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
           if valid_file_segment name then (name, text)
           else invalid_arg (Printf.sprintf "Yuka.Server.config: css file name %S is not one path segment" name))
         css;
+    images;
     head;
     timeout;
     keep_bytes;
@@ -389,6 +391,7 @@ let css_files config = List.map (fun (file, text) -> ("_yuka/css/" ^ file, text)
 
 let served_dirs config =
   (match config.assets with Some (a : assets) -> [ ("/_yuka/app", a.dir) ] | None -> [])
+  @ (match config.images with Some dir -> [ ("/_yuka/img", dir) ] | None -> [])
   @ List.map (fun (prefix, dir) -> ("/" ^ String.concat "/" prefix, dir)) config.public
 
 type request = {
@@ -1518,6 +1521,10 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
                           }
                     | None -> reply (asset_miss ()))
                 | _ -> reply (method_not_allowed "GET, HEAD"))
+        | "img" :: rest -> (
+            match config.images with
+            | None -> reply (asset_miss ())
+            | Some dir -> static (fun () -> serve_file r.meth ~root:dir ~headers:[ ("cache-control", immutable.control) ] rest))
         | "app" :: rest -> (
             match config.assets with
             | None -> reply (asset_miss ())
