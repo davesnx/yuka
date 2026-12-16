@@ -412,9 +412,9 @@ let rec mount_node pos last n =
       | None -> mount_node pos last ((uncurry2 !Template.expander) template parts [@u]))
   | Island _ -> failwith "Yuka.Client: islands are not supported yet"
   | Catch { client; _ } | Provide { client; _ } -> (!catch_hook) pos last client [@u]
-  | Each { items; key; equal; render } ->
+  | Each { items; key; equal; render; exit } ->
       last := false;
-      mount_each pos false items key equal render
+      mount_each pos false items key equal render exit
 
 and mount_list pos last = function
   | [] -> ()
@@ -430,7 +430,7 @@ and mount_attrs doc svg el adopted = function
 
 and mount_children pos = function
   | [ Hole f ] -> mount_hole pos true f
-  | [ Each { items; key; equal; render } ] -> mount_each pos true items key equal render
+  | [ Each { items; key; equal; render; exit } ] -> mount_each pos true items key equal render exit
   | children -> mount_list pos (ref false) children
 
 and instantiate pos (template : template) c parts =
@@ -533,8 +533,9 @@ and mount_each :
     (a -> string) ->
     (a -> a -> bool) ->
     (a -> node) ->
+    (Host.node -> unit Async.t) option ->
     unit =
- fun pos owned items key equal render ->
+ fun pos owned items key equal render exit ->
   let start = if owned then Js.null else some (comment pos "[") in
   let source = State.memo ~equal:(fun _ _ -> false) items in
   let mount_row pos v =
@@ -567,6 +568,27 @@ and mount_each :
     done
   in
   on_dispose (fun () -> dispose_all !entries);
+  let owner = !(Base.current_owner ()) in
+  let drop e =
+    e.dispose ();
+    remove_range e.first e.last
+  in
+  let leave e =
+    match (exit, owner) with
+    | Some exit, Some owner when e.first == e.last -> (
+        match exit e.first with
+        | async ->
+            let cell = Base.add_disposer owner (fun () -> drop e) in
+            Async.on_settled async (fun _ ->
+                if cell.live then begin
+                  Base.remove_disposer owner cell;
+                  drop e
+                end)
+        | exception error ->
+            if Dev.on then Host.console_error ("yuka: exit raised an exception: " ^ Host.exn_to_string error);
+            drop e)
+    | _ -> drop e
+  in
   let first = State.peek source in
   let seen = Host.table () in
   for i = 0 to Array.length first - 1 do
@@ -605,15 +627,13 @@ and mount_each :
       let e = get es i in
       if Host.table_has wanted e.key then Host.table_set old e.key (i, e) else push removed e
     done;
-    if Host.table_size old = 0 && Array.length es > 0 then begin
+    if Host.table_size old = 0 && Array.length es > 0 && Option.is_none exit then begin
       dispose_all es;
       clear_all ()
     end
     else
       for i = 0 to Array.length removed - 1 do
-        let e = get removed i in
-        e.dispose ();
-        remove_range e.first e.last
+        leave (get removed i)
       done;
     let order = alloc n in
     for j = 0 to n - 1 do

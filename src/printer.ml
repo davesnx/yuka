@@ -562,7 +562,7 @@ open Base
             s.queued <- []
           end;
           after_text := false
-      | Each { items; key; equal = _; render } ->
+      | Each { items; key; render; _ } ->
           marker "<!--[-->";
           rows items key render;
           marker "<!--]-->"
@@ -761,7 +761,7 @@ open Base
     and content n =
       match unwrap n with
       | Hole f -> go (f ())
-      | Each { items; key; equal = _; render } -> rows items key render
+      | Each { items; key; render; _ } -> rows items key render
       | n -> go n
     and run ops parts i =
       if i < Array.length ops then begin

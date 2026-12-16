@@ -33,6 +33,7 @@ type backend = ..
         key : 'a -> string;
         equal : 'a -> 'a -> bool;
         render : 'a -> node;
+        exit : (Host.node -> unit Async.t) option;
       }
         -> node
     | Catch of {

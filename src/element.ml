@@ -77,13 +77,13 @@ let prop name codec f =
   Client.use_props ();
   Dynamic ("/" ^ name, fun () -> if Host.in_browser then Some (Json.to_string (Codec.encode codec (f ()))) else None)
 
-let each_array ?(equal = Signal.same) ~key items render =
-  Kind.of_node (Each { items; key; equal; render = Kind.fn render })
+let each_array ?(equal = Signal.same) ?exit ~key items render =
+  Kind.of_node (Each { items; key; equal; render = Kind.fn render; exit })
 
-let each list render =
+let each ?exit list render =
   let items = State.List.items list in
   let key item = Signal.item_key (State.signal item) in
-  each_array ~key (fun () -> Array.of_list (State.get items)) render
+  each_array ?exit ~key (fun () -> Array.of_list (State.get items)) render
 
 module Await = struct
   let make ~async ?loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?(blocking = `Timeout 0.1) ~children () =
@@ -219,7 +219,7 @@ module Context = struct
 end
 
 module Show = struct
-  let make ~status ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ~children () =
+  let make ~status ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?exit ~children () =
     let view =
       State.memo
         ~equal:(fun a b ->
@@ -234,13 +234,20 @@ module Show = struct
           | Idle | Loading None -> `Loading
           | Failed { error; _ } -> `Failed error)
     in
-    Kind.of_node
-      (Hole
-         (fun () ->
-           match State.get view with
-           | `Data d -> Kind.to_node (Scheduler.untrack (fun () -> children d))
-           | `Loading -> Kind.to_node loading
-           | `Failed e -> Kind.to_node (Scheduler.untrack (fun () -> failed e))))
+    let show = function
+      | `Data d -> Kind.to_node (Scheduler.untrack (fun () -> children d))
+      | `Loading -> Kind.to_node loading
+      | `Failed e -> Kind.to_node (Scheduler.untrack (fun () -> failed e))
+    in
+    match exit with
+    | None -> Kind.of_node (Hole (fun () -> show (State.get view)))
+    | Some _ ->
+        let n = ref 0 in
+        let items () =
+          incr n;
+          [| (string_of_int !n, State.get view) |]
+        in
+        Kind.of_node (Each { items; key = fst; equal = Signal.same; render = (fun (_, v) -> show v); exit })
 end
 
 module Image = struct

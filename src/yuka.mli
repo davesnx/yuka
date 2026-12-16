@@ -442,6 +442,7 @@ module Show : sig
     status:(unit -> 'a Status.t) ->
     loading:'k element ->
     ?failed:(Status.error -> 'k element) ->
+    ?exit:(Web.DOM.element -> unit Async.t) ->
     children:('a -> 'k element) ->
     unit ->
     'k element
@@ -450,20 +451,34 @@ module Show : sig
       [children data], so data stays on screen while it loads again; [Idle]
       and [Loading None] show [loading]; [Failed] shows [failed error]
       (default: nothing). The children render again only when the data
-      changes, by the default equality of {!State.make}. *)
+      changes, by the default equality of {!State.make}.
+
+      With [exit] (see {!each}), the old content stays until its [Async]
+      settles, and the new content shows at once, after it. *)
 end
 
 val on : string -> (Event.t -> unit) -> client attribute
 (** [on "click" handler]. *)
 
-val each : 'a State.List.t -> ('a State.t -> client element) -> client element
+val each :
+  ?exit:(Web.DOM.element -> unit Async.t) -> 'a State.List.t -> ('a State.t -> client element) -> client element
 (** [each todos (fun todo -> ...)] gives each row its writable State.
     Read it in markup with [State.get] and edit it with [State.set] or
     [State.update]. An edit runs only the item's readers. A move keeps
-    the row's DOM nodes and effects. *)
+    the row's DOM nodes and effects.
+
+    With [exit], a removed row stays on the page for an exit animation: the
+    browser calls [exit] with the element of the row and removes the row when
+    the [Async] settles, as [Done] or [Failed]. Until then the row is live:
+    its holes and handlers work. Only a row of one element waits; a row of
+    more than one node goes at once. An exception in [exit] removes the row at
+    once. An item that comes back with the same key during its exit gets a new
+    row. When the list itself goes away, its rows go at once. The server does
+    not call [exit]. *)
 
 val each_array :
   ?equal:('a -> 'a -> bool) ->
+  ?exit:(Web.DOM.element -> unit Async.t) ->
   key:('a -> string) ->
   (unit -> 'a array) ->
   ('a -> client element) ->
@@ -477,7 +492,7 @@ val each_array :
     while it renders: it keeps the items, not the array, so a later write
     into that array changes nothing on the page. To show a change, give a
     new array ({!State.set} with the same array is no change). For a list,
-    [fun () -> Array.of_list (State.get items)]. *)
+    [fun () -> Array.of_list (State.get items)]. [exit] is as in {!each}. *)
 
 type stylesheet
 (** A CSS file of a module, made by [module Css = [%yuka.css "file.css"]].
@@ -874,6 +889,7 @@ module Private : sig
         key : 'a -> string;
         equal : 'a -> 'a -> bool;
         render : 'a -> node;
+        exit : (Web.DOM.element -> unit Async.t) option;
       }
         -> node
     | Catch of {

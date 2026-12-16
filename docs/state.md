@@ -558,6 +558,45 @@ start with a letter or `_`, and contain only letters, digits, `_` and
 `-`. Two elements with the same name make the browser skip the
 animation; the update still applies.
 
+`~exit` of `Yuka.each`, `Yuka.each_array` and `<Yuka.Show>` keeps content
+on the page while it animates out. When a row goes away, or the content
+of `Show` changes, the browser calls `exit` with the element and removes
+it when the `Async` that `exit` gives settles. This list fades out a
+removed row with the Web Animations API, in a Melange module:
+
+```ocaml
+type animation
+
+external animate : Web.DOM.element -> < opacity : float array > Js.t -> float -> animation
+  = "animate" [@@mel.send]
+
+external on_finish : animation -> (Yuka.Event.t -> unit) -> unit = "onfinish" [@@mel.set]
+
+let fade_out el =
+  let async, resolve, _ = Yuka.Async.make () in
+  on_finish (animate el [%mel.obj { opacity = [| 1.; 0. |] }] 200.) (fun _ -> resolve ());
+  async
+
+let make ~items () =
+  <ul>
+    (Yuka.each ~exit:fade_out items (fun item -> <li>(Yuka.text (Yuka.State.get item))</li>))
+  </ul>
+```
+
+With CSS, add a class in `exit` and settle the `Async` on `animationend`.
+
+- Until the `Async` settles, the row is live: its holes update and its
+  handlers run. Then Yuka removes it and stops its effects.
+- `Done` and `Failed` both remove the row. An exception in `exit` removes
+  it at once, and a dev build writes the exception to the console.
+- Only a row of one element waits. A row of more than one node goes at
+  once, and `exit` does not run.
+- An item that comes back with the same key during its exit gets a new
+  row. The old row goes when its `Async` settles.
+- When the list itself goes away, its exiting rows go at once.
+- In `Show`, the new content shows at once, next to the old content.
+- The server does not call `exit`.
+
 ## Lifetime
 
 Effects and memos belong to the component, hole or list row that created
