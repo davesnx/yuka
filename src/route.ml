@@ -5,10 +5,10 @@ let request_url () = Element.find_binding (function Url u -> Some u | _ -> None)
 let page : string State.t option ref = ref None
 
 let page_url () =
+  Platform.started ();
   match !page with
   | Some s -> s
   | None ->
-      if String.equal !Platform.shown "" then Platform.shown := Host.current_url ();
       let s = State.make !Platform.shown in
       page := Some s;
       Platform.on_moved := (fun () -> State.set s !Platform.shown);
