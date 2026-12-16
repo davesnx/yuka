@@ -57,9 +57,9 @@ let fallback_0 : Yuka.Server.Generated.fallback =
     error = (fun () -> error ());
   }
 
-let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.Server.Generated.target =
+let resolve (req : Yuka.Server.request) (route : [ `Page of Cycle_shared.Routes.t | `Handler of Cycle_shared.Routes.handler ]) : Yuka.Server.Generated.target =
   match route with
-  | Cycle_shared.Routes.Home ->
+  | `Page Cycle_shared.Routes.Home ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -78,7 +78,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Plain ->
+  | `Page Cycle_shared.Routes.Plain ->
       Yuka.Server.Generated.Page
         {
           rules = rules_1;
@@ -97,7 +97,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Entry ->
+  | `Page Cycle_shared.Routes.Entry ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -116,7 +116,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Search { q; tag } ->
+  | `Page (Cycle_shared.Routes.Search { q; tag }) ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -135,7 +135,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Islands ->
+  | `Page Cycle_shared.Routes.Islands ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -154,7 +154,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Slow ->
+  | `Page Cycle_shared.Routes.Slow ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -173,7 +173,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Slow_public ->
+  | `Page Cycle_shared.Routes.Slow_public ->
       Yuka.Server.Generated.Page
         {
           rules = rules_2;
@@ -192,7 +192,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Twice ->
+  | `Page Cycle_shared.Routes.Twice ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -211,7 +211,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Blocking ->
+  | `Page Cycle_shared.Routes.Blocking ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -230,7 +230,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Blocking_public ->
+  | `Page Cycle_shared.Routes.Blocking_public ->
       Yuka.Server.Generated.Page
         {
           rules = rules_2;
@@ -249,7 +249,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Broken ->
+  | `Page Cycle_shared.Routes.Broken ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -268,7 +268,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Boom ->
+  | `Page Cycle_shared.Routes.Boom ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -289,7 +289,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    })));
         }
-  | Cycle_shared.Routes.Greet ->
+  | `Page Cycle_shared.Routes.Greet ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -310,7 +310,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    })));
         }
-  | Cycle_shared.Routes.Sum ->
+  | `Handler Cycle_shared.Routes.Sum ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -319,7 +319,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [ (fun () -> App.Guards.sum req) ];
           run = (fun () -> App.Api.sum req);
         }
-  | Cycle_shared.Routes.Member { team; user } ->
+  | `Page (Cycle_shared.Routes.Member { team; user }) ->
       Yuka.Server.Generated.Page
         {
           rules = rules_3;
@@ -343,7 +343,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }))));
         }
-  | Cycle_shared.Routes.Team_form { team } ->
+  | `Page (Cycle_shared.Routes.Team_form { team }) ->
       Yuka.Server.Generated.Page
         {
           rules = rules_4;
@@ -365,7 +365,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    })));
         }
-  | Cycle_shared.Routes.Team_idle { team; user } ->
+  | `Page (Cycle_shared.Routes.Team_idle { team; user }) ->
       Yuka.Server.Generated.Page
         {
           rules = rules_5;
@@ -389,7 +389,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }))));
         }
-  | Cycle_shared.Routes.Team_uncached { team } ->
+  | `Page (Cycle_shared.Routes.Team_uncached { team }) ->
       Yuka.Server.Generated.Page
         {
           rules = rules_6;
@@ -411,7 +411,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    })));
         }
-  | Cycle_shared.Routes.Team_headed { team } ->
+  | `Page (Cycle_shared.Routes.Team_headed { team }) ->
       Yuka.Server.Generated.Page
         {
           rules = rules_7;
@@ -433,7 +433,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    })));
         }
-  | Cycle_shared.Routes.Team_json { team } ->
+  | `Handler (Cycle_shared.Routes.Team_json { team }) ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_8;
@@ -442,7 +442,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [ (fun () -> App.Guards.outer req ~team) ];
           run = (fun () -> App.Api.team req ~team);
         }
-  | Cycle_shared.Routes.Rename { team } ->
+  | `Handler (Cycle_shared.Routes.Rename { team }) ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_3;
@@ -451,7 +451,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [ (fun () -> App.Guards.outer req ~team) ];
           run = (fun () -> App.Api.rename req ~team);
         }
-  | Cycle_shared.Routes.Varied ->
+  | `Page Cycle_shared.Routes.Varied ->
       Yuka.Server.Generated.Page
         {
           rules = rules_9;
@@ -470,7 +470,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Asset ->
+  | `Handler Cycle_shared.Routes.Asset ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_10;
@@ -479,7 +479,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.asset req);
         }
-  | Cycle_shared.Routes.Live_page ->
+  | `Page Cycle_shared.Routes.Live_page ->
       Yuka.Server.Generated.Page
         {
           rules = rules_0;
@@ -498,7 +498,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Live_public ->
+  | `Page Cycle_shared.Routes.Live_public ->
       Yuka.Server.Generated.Page
         {
           rules = rules_11;
@@ -517,7 +517,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Plain_public ->
+  | `Page Cycle_shared.Routes.Plain_public ->
       Yuka.Server.Generated.Page
         {
           rules = rules_12;
@@ -536,7 +536,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = None;
                    }));
         }
-  | Cycle_shared.Routes.Echo { lang; q; n; tag } ->
+  | `Handler (Cycle_shared.Routes.Echo { lang; q; n; tag }) ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -545,7 +545,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.echo req ~lang ~q ~n ~tag);
         }
-  | Cycle_shared.Routes.Echo_post { lang } ->
+  | `Handler (Cycle_shared.Routes.Echo_post { lang }) ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -554,7 +554,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.echo_post req ~lang);
         }
-  | Cycle_shared.Routes.Cookies ->
+  | `Handler Cycle_shared.Routes.Cookies ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -563,7 +563,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.cookies req);
         }
-  | Cycle_shared.Routes.Bad_header ->
+  | `Handler Cycle_shared.Routes.Bad_header ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -572,7 +572,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.bad_header req);
         }
-  | Cycle_shared.Routes.Put_thing ->
+  | `Handler Cycle_shared.Routes.Put_thing ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -581,7 +581,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [ (fun () -> App.Guards.thing req) ];
           run = (fun () -> App.Api.thing req);
         }
-  | Cycle_shared.Routes.Hook ->
+  | `Handler Cycle_shared.Routes.Hook ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -590,7 +590,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.hook req);
         }
-  | Cycle_shared.Routes.Org_item { org; n } ->
+  | `Page (Cycle_shared.Routes.Org_item { org; n }) ->
       let layer_2 = { Yuka.Server.Generated.key = Stdlib.String.concat "/" [ "L2"; Yuka.Router.encode org ]; wrap = (fun children -> App.Layouts.org ~org ~children ()) } in
       Yuka.Server.Generated.Page
         {
@@ -621,7 +621,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
                      overlay = Some (App.Pages.org_dialog ~org ~n ~org_item ());
                    })));
         }
-  | Cycle_shared.Routes.Feed ->
+  | `Handler Cycle_shared.Routes.Feed ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_1;
@@ -630,7 +630,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.feed req);
         }
-  | Cycle_shared.Routes.Later ->
+  | `Handler Cycle_shared.Routes.Later ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -639,7 +639,7 @@ let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.S
           guards = [];
           run = (fun () -> App.Api.later req);
         }
-  | Cycle_shared.Routes.Clear_feed ->
+  | `Handler Cycle_shared.Routes.Clear_feed ->
       Yuka.Server.Generated.Handler
         {
           rules = rules_0;
@@ -654,4 +654,4 @@ let app =
     ~headers:(root_headers)
     ~prerender:[ "/plain"; "/feed.xml" ]
     ~pages:[ rules_0; rules_1; rules_2; rules_3; rules_4; rules_5; rules_6; rules_7; rules_9; rules_11; rules_12 ]
-    ~find:Cycle_shared.Routes.find ~resolve ~missing:fallback_0
+    ~find:Cycle_shared.Routes.find_any ~resolve ~missing:fallback_0

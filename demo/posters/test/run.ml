@@ -506,13 +506,13 @@ let links () =
   let light = { (with_seed 42 defaults) with colours = Pattern.light } in
   Alcotest.(check string) "svg link" "/poster.svg?seed=42&bg=f4f4f4&fg=333333" (Link.svg (Link.route ~defaults light));
   Alcotest.(check bool) "an unknown kind is the default kind" true
-    (match Routes.find `GET [] [ ("kind", "spirals"); ("waves", "5") ] with
-    | Yuka.Router.Found route -> (Link.settings ~defaults route).art = Lines { Pattern.lines_default with waves = 5 }
-    | _ -> false);
+    (match Routes.find [] [ ("kind", "spirals"); ("waves", "5") ] with
+    | Some route -> (Link.settings ~defaults route).art = Lines { Pattern.lines_default with waves = 5 }
+    | None -> false);
   Alcotest.(check bool) "parameters of another kind are ignored" true
-    (match Routes.find `GET [] [ ("kind", "blocks"); ("waves", "5"); ("gap", "30") ] with
-    | Yuka.Router.Found route -> (Link.settings ~defaults route).art = Blocks { Pattern.blocks_default with gap = 30 }
-    | _ -> false);
+    (match Routes.find [] [ ("kind", "blocks"); ("waves", "5"); ("gap", "30") ] with
+    | Some route -> (Link.settings ~defaults route).art = Blocks { Pattern.blocks_default with gap = 30 }
+    | None -> false);
   List.iter
     (fun (name, (s : Pattern.settings)) ->
       Alcotest.(check bool) (name ^ " round trip") true (Link.settings ~defaults (Link.route s) = s);

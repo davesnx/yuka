@@ -73,7 +73,7 @@ A node name is a constructor, such as `Home`, and gives the link function
 - `Some` and `None`, which the generated code uses.
 - A name whose lowercase form is an OCaml keyword, such as `Type`,
   `Match` or `Effect`.
-- `Href`, `Find`, `With_query`, `With_fragment`, `Current`, `Replace` and
+- `Href`, `Find`, `Find_any`, `With_query`, `With_fragment`, `Current`, `Replace` and
   `Push`, which the `Routes` module already defines.
 
 ## Paths
@@ -288,21 +288,39 @@ others, also `;`, which a cookie path cannot hold:
 `Routes.post ~slug:"@a b" ()` gives `"/blog/@a%20b"`. A search field and
 a fragment keep only `A-Z a-z 0-9 - . _ ~`.
 
+`Router.post`, `Router.put`, `Router.patch` and `Router.delete` nodes are
+not pages, so their function gives the method with the URL, a
+`Yuka.Router.request`, and takes no `?fragment`:
+
+```ocaml
+let { Yuka.Router.meth; url } = Routes.close ~id:"8" () in
+...                                     (* `POST, "/issue/8/close" *)
+```
+
+`<a href=(Routes.close ~id:"8" ())>` does not compile: a link sends a
+`GET`, which such a node answers with `405`. A `Router.get` node gives a
+string, so a link can open or download it. For a button of the app
+itself, use an action (see [`data.md`](data.md)).
+
 The last optional argument, `?fragment`, adds `#` and the encoded
 fragment; `~fragment:""` adds `#` alone. A param, search field or loader
 named `fragment` is a build error. The server never receives the fragment,
 and Yuka gives an island no way to read it.
 
-`Routes.t` has one constructor for each named node. `Routes.href` turns
-one into a URL, and `Routes.find` reads a method, the path segments and
-the query pairs:
+`Routes.t` has one constructor for each page, a `Router.route`.
+`Routes.href` turns one into a URL, and `Routes.find` reads the path
+segments and the query pairs:
 
 ```ocaml
 Routes.href (Routes.Hello { name = "Yuka" })   (* "/hello/Yuka" *)
-Routes.find `GET [ "hello"; "Yuka" ] []        (* Found (Hello { name = "Yuka" }) *)
+Routes.find [ "hello"; "Yuka" ] []             (* Some (Hello { name = "Yuka" }) *)
 ```
 
-`find` gives `Found`, `Wrong_method`, `Redirect` or `Missing`, all in
+`find` gives `None` for a path that no page matches, also when a method
+node or a redirect answers it. The constructors of the method nodes are
+in `Routes.handler`. `Routes.find_any` takes a method too and reads every
+node, as the server does: it gives `Found` with `` `Page `` or
+`` `Handler ``, `Wrong_method`, `Redirect` or `Missing`, all in
 `Yuka.Router`.
 
 ## Base path

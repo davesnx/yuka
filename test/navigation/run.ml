@@ -480,11 +480,11 @@ let navigating_flag finish =
           check "not navigating after stop" "false" (navigating ());
           finish ()))
 
-let rt_find _ segments query =
+let rt_find segments query =
   match segments with
-  | [ "start" ] -> Yuka.Router.Found (`Start (String.concat "," (Yuka.Router.search query "x")))
-  | [ "two" ] -> Yuka.Router.Found `Two
-  | _ -> Yuka.Router.Missing
+  | [ "start" ] -> Some (`Start (String.concat "," (Yuka.Router.search query "x")))
+  | [ "two" ] -> Some `Two
+  | _ -> None
 
 let rt_show = function Some (`Start x) -> "start " ^ x | Some `Two -> "two" | None -> "none"
 

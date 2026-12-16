@@ -132,7 +132,7 @@ has no field in the playground ("Shuffle" changes it), but it is in the
 URL. `/poster.svg` reads the same params: the playground route and the
 `Router.get` of `/poster.svg` are in one group that holds the search
 fields, so the handler gets them decoded and `Link.svg` builds its link
-with `Routes.Poster_svg`.
+with `Routes.poster_svg`.
 
 - `/posters/gallery`: ten presets, two for each kind, each a link to the playground with
   its settings.

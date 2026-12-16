@@ -40,7 +40,7 @@ type ctx = {
 
 let rules = [ "headers"; "cache"; "prerender" ]
 let reserved = [ "href"; "fragment"; "req"; "children" ]
-let generated_values = [ "href"; "find"; "current"; "pending"; "replace"; "push" ]
+let generated_values = [ "href"; "find"; "find_any"; "current"; "pending"; "replace"; "push" ]
 
 let percent_encode extra text =
   let b = Buffer.create (String.length text) in
@@ -585,6 +585,8 @@ let fields segs search =
           | Many -> ty_text f.fty ^ " list" ))
       search
 
+let is_page n = n.tag = "route"
+
 let named nodes =
   List.filter_map
     (fun n ->
@@ -602,15 +604,19 @@ let arm head = function
   | [ one ] -> [ sprintf "| %s -> %s" head one ]
   | body -> sprintf "| %s -> (" head :: indent 4 (close body)
 
-let type_t nodes =
-  "type t =" :: List.map
-    (fun (name, segs, search) ->
-      match fields segs search with
-      | [] -> "  | " ^ name
-      | fs ->
-          sprintf "  | %s of { %s }" name
-            (String.concat "; " (List.map (fun (f, t) -> f ^ " : " ^ t) fs)))
-    (named nodes)
+let type_of name nodes =
+  match named nodes with
+  | [] -> [ sprintf "type %s = |" name ]
+  | nodes ->
+      sprintf "type %s =" name
+      :: List.map
+           (fun (name, segs, search) ->
+             match fields segs search with
+             | [] -> "  | " ^ name
+             | fs ->
+                 sprintf "  | %s of { %s }" name
+                   (String.concat "; " (List.map (fun (f, t) -> f ^ " : " ^ t) fs)))
+           nodes
 
 type piece = Lit of string | Code of string
 
@@ -672,63 +678,76 @@ let search_pairs f =
       sprintf "Stdlib.List.map (fun v -> (%S, %s)) %s" (encode f.fname) (to_url f.fty "v")
         f.fname
 
+let url_lines segs search =
+  let pieces = path_pieces segs in
+  let path = concat pieces in
+  match search with
+  | [] -> [ path ]
+  | fields ->
+      let path = match merge pieces with [ Lit _ ] -> path | _ -> "(" ^ path ^ ")" in
+      let pairs =
+        match fields with
+        | [ f ] -> [ "(" ^ search_pairs f ^ ")" ]
+        | _ ->
+            ("(Stdlib.List.concat" :: "   [" :: List.map (fun f -> "     " ^ search_pairs f ^ ";") fields)
+            @ [ "   ])" ]
+      in
+      ("Yuka.Router.with_query " ^ path) :: indent 2 pairs
+
 let href nodes =
-  [ "let href ="; "  let path = function" ]
-  @ indent 2
-      (List.concat_map
-         (fun (name, segs, search) ->
-           let head =
-             match fields segs search with
-             | [] -> name
-             | fs -> sprintf "%s { %s }" name (String.concat "; " (List.map fst fs))
-           in
-           let pieces = path_pieces segs in
-           let path = concat pieces in
-           match search with
-           | [] -> indent 2 (arm head [ path ])
-           | fields ->
-               let path =
-                 match merge pieces with [ Lit _ ] -> path | _ -> "(" ^ path ^ ")"
-               in
-               let pairs =
-                 match fields with
-                 | [ f ] -> [ "(" ^ search_pairs f ^ ")" ]
-                 | _ ->
-                     ("(Stdlib.List.concat" :: "   [" :: List.map (fun f -> "     " ^ search_pairs f ^ ";") fields)
-                     @ [ "   ])" ]
+  match named nodes with
+  | [] -> [ "let href : t -> string = function _ -> ." ]
+  | nodes ->
+      [ "let href ="; "  let path = function" ]
+      @ indent 2
+          (List.concat_map
+             (fun (name, segs, search) ->
+               let head =
+                 match fields segs search with
+                 | [] -> name
+                 | fs -> sprintf "%s { %s }" name (String.concat "; " (List.map fst fs))
                in
                indent 2
-                 ((sprintf "| %s ->" head :: indent 4 [ "Yuka.Router.with_query " ^ path ])
-                 @ indent 6 pairs))
-            (named nodes))
-  @ [ "  in"; "  fun route -> Yuka.Router.url (path route)" ]
+                 (match url_lines segs search with
+                 | [ one ] -> arm head [ one ]
+                 | lines -> sprintf "| %s ->" head :: indent 4 lines))
+             nodes)
+      @ [ "  in"; "  fun route -> Yuka.Router.url (path route)" ]
 
-let helpers nodes =
-  List.concat_map
-    (fun (name, segs, search) ->
-      let required = List.map (fun n -> "~" ^ n) (seg_labels segs) in
+let helper n =
+  match n.kind with
+  | Redirect _ -> []
+  | Named { name; meth; search } ->
+      let required = List.map (fun n -> "~" ^ n ^ " ") (seg_labels n.segs) in
       let optional =
         List.map
           (fun f ->
             match f.fkind with
-            | Optional -> "?" ^ f.fname
-            | Default d -> sprintf "?(%s = %s)" f.fname d
-            | Many -> sprintf "?(%s = [])" f.fname)
+            | Optional -> "?" ^ f.fname ^ " "
+            | Default d -> sprintf "?(%s = %s) " f.fname d
+            | Many -> sprintf "?(%s = []) " f.fname)
           search
-        @ [ "?fragment" ]
       in
-      let value =
-        match fields segs search with
-        | [] -> name
-        | fs -> sprintf "(%s { %s })" name (String.concat "; " (List.map fst fs))
+      let head fragment =
+        sprintf "let %s %s%s() =" (String.uncapitalize_ascii name)
+          (String.concat "" (required @ optional))
+          fragment
       in
-      [
-        "";
-        sprintf "let %s %s() = Yuka.Router.with_fragment (href %s) fragment" (String.uncapitalize_ascii name)
-          (String.concat "" (List.map (fun a -> a ^ " ") (required @ optional)))
-          value;
-      ])
-    (named nodes)
+      let url =
+        match url_lines n.segs search with
+        | [ one ] -> [ sprintf "(Yuka.Router.url (%s))" one ]
+        | lines -> "(Yuka.Router.url" :: indent 2 (close (close (match lines with l :: ls -> ("(" ^ l) :: ls | [] -> [])))
+      in
+      if is_page n then
+        let value =
+          match fields n.segs search with
+          | [] -> name
+          | fs -> sprintf "(%s { %s })" name (String.concat "; " (List.map fst fs))
+        in
+        [ ""; sprintf "%s Yuka.Router.with_fragment (href %s) fragment" (head "?fragment ") value ]
+      else if n.tag = "get" then
+        ("" :: head "?fragment " :: "  Yuka.Router.with_fragment" :: indent 4 url) @ [ "    fragment" ]
+      else ("" :: head "" :: sprintf "  { Yuka.Router.meth = `%s;" meth :: "    url =" :: indent 6 url) @ [ "  }" ]
 
 let decode_search f =
   let values = sprintf "Yuka.Router.search query %S" f.fname in
@@ -748,7 +767,7 @@ let decode_search f =
   | Many, String -> values
   | Many, _ -> sprintf "Stdlib.List.filter_map (fun v -> %s) (%s)" (dec "v") values
 
-let rec decode_params params k =
+let rec decode_params ~none params k =
   match params with
   | [] -> k
   | (i, ty) :: rest -> (
@@ -759,11 +778,11 @@ let rec decode_params params k =
         | _ -> None
       in
       match call with
-      | None -> decode_params rest k
+      | None -> decode_params ~none rest k
       | Some call ->
           (sprintf "match %s with" call
-          :: "| None -> Yuka.Router.Missing"
-          :: arm (sprintf "Some p%d" i) (decode_params rest k)))
+          :: ("| None -> " ^ none)
+          :: arm (sprintf "Some p%d" i) (decode_params ~none rest k)))
 
 let params segs =
   List.concat
@@ -779,7 +798,7 @@ let var segs name =
   in
   go 0 segs
 
-let found name segs search =
+let found (opening, closing) name segs search =
   let values =
     List.concat
       (List.mapi
@@ -793,12 +812,12 @@ let found name segs search =
     @ List.map (fun f -> sprintf "%s = %s" f.fname (decode_search f)) search
   in
   match (values, search) with
-  | [], _ -> [ "Yuka.Router.Found " ^ name ]
-  | _, [] -> [ sprintf "Yuka.Router.Found (%s { %s })" name (String.concat "; " values) ]
+  | [], _ -> [ opening ^ name ^ closing ]
+  | _, [] -> [ sprintf "%s(%s { %s })%s" opening name (String.concat "; " values) closing ]
   | _ ->
-      sprintf "Yuka.Router.Found (%s {" name
+      sprintf "%s(%s {" opening name
       :: List.map (fun v -> "  " ^ v ^ ";") values
-      @ [ "})" ]
+      @ [ "})" ^ closing ]
 
 let redirect segs permanent target =
   let param ~in_path p =
@@ -832,14 +851,14 @@ let redirect segs permanent target =
       (if permanent then "`Permanent" else "`Temporary");
   ]
 
-let pattern segs =
+let pattern ?(bind = true) segs =
   let items =
     List.mapi
       (fun i s ->
         match s with
         | Static t -> sprintf "%S" t
-        | Param _ -> sprintf "p%d" i
-        | Rest _ -> sprintf "(_ :: _ as p%d)" i)
+        | Param _ -> if bind then sprintf "p%d" i else "_"
+        | Rest _ -> if bind then sprintf "(_ :: _ as p%d)" i else "_ :: _")
       segs
   in
   match segs with
@@ -847,19 +866,56 @@ let pattern segs =
   | _ when has_rest segs -> String.concat " :: " items
   | _ -> "[ " ^ String.concat "; " items ^ " ]"
 
+let uses_query =
+  List.exists (fun n -> match n.kind with Named { search; _ } -> search <> [] | Redirect _ -> false)
+
+let last_arm groups text =
+  let has segs = List.exists (fun g -> (List.hd g).segs = segs) groups in
+  let root_rest = List.exists (fun g -> match (List.hd g).segs with [ Rest _ ] -> true | _ -> false) groups in
+  if has [] && root_rest then [] else [ "| _ -> " ^ text ]
+
+let rec overlap a b =
+  match (a, b) with
+  | [], [] -> true
+  | R :: _, _ :: _ | _ :: _, R :: _ -> true
+  | S x :: a, S y :: b -> x = y && overlap a b
+  | _ :: a, _ :: b -> overlap a b
+  | _ -> false
+
 let find nodes =
-  let groups = groups nodes in
-  let uses_query =
-    List.exists (fun n -> match n.kind with Named { search; _ } -> search <> [] | _ -> false) nodes
+  let rec hiding = function
+    | [] -> []
+    | g :: rest ->
+        let hides other =
+          List.exists is_page other && overlap (shape (List.hd g).segs) (shape (List.hd other).segs)
+        in
+        if List.exists is_page g || List.exists hides rest then g :: hiding rest else hiding rest
   in
+  let groups = hiding (groups nodes) in
   let arms =
     List.concat_map
       (fun group ->
-        let first = List.hd group in
+        match List.find_opt is_page group with
+        | Some { kind = Named { name; search; _ }; segs; _ } ->
+            arm (pattern segs)
+              (decode_params ~none:"None" (params segs) (found ("Some ", "") name segs search))
+        | _ -> arm (pattern ~bind:false (List.hd group).segs) [ "None" ])
+      groups
+  in
+  sprintf "let find (path : string list) (%s : (string * string) list) : t option ="
+    (if uses_query (List.filter is_page nodes) then "query" else "_query")
+  :: "  match path with"
+  :: indent 2 (arms @ last_arm groups "None")
+
+let find_any nodes =
+  let groups = groups nodes in
+  let arms =
+    List.concat_map
+      (fun group ->
         let body =
           match group with
           | [ { kind = Redirect { permanent; target }; segs; _ } ] ->
-              decode_params (params segs) (redirect segs permanent target)
+              decode_params ~none:"Yuka.Router.Missing" (params segs) (redirect segs permanent target)
           | _ ->
               let methods =
                 List.filter_map
@@ -872,7 +928,12 @@ let find nodes =
                     match n.kind with
                     | Named { name; meth; search } ->
                         let head = if meth = "GET" then "`GET | `HEAD" else "`" ^ meth in
-                        arm head (decode_params (params n.segs) (found name n.segs search))
+                        let opening =
+                          sprintf "Yuka.Router.Found (%s " (if is_page n then "`Page" else "`Handler")
+                        in
+                        arm head
+                          (decode_params ~none:"Yuka.Router.Missing" (params n.segs)
+                             (found (opening, ")") name n.segs search))
                     | Redirect _ -> [])
                   group
               in
@@ -882,26 +943,22 @@ let find nodes =
                     (String.concat "; " (List.map (fun m -> "`" ^ m) methods));
                 ]
         in
-        arm (pattern first.segs) body)
+        arm (pattern (List.hd group).segs) body)
       groups
   in
-  "let find (meth : Yuka.Router.meth) (path : string list)"
-  :: sprintf "    (%s : (string * string) list) : t Yuka.Router.lookup ="
-       (if uses_query then "query" else "_query")
+  "let find_any (meth : Yuka.Router.meth) (path : string list)"
+  :: sprintf "    (%s : (string * string) list) : [ `Page of t | `Handler of handler ] Yuka.Router.lookup ="
+       (if uses_query nodes then "query" else "_query")
   :: "  match path with"
-  :: indent 2
-       (arms
-       @
-       let has segs = List.exists (fun g -> match g with n :: _ -> n.segs = segs | [] -> false) groups in
-       let root_rest =
-         List.exists (fun g -> match g with { segs = [ Rest _ ]; _ } :: _ -> true | _ -> false) groups
-       in
-       if has [] && root_rest then [] else [ "| _ -> Yuka.Router.Missing" ])
+  :: indent 2 (arms @ last_arm groups "Yuka.Router.Missing")
 
 let generate input nodes =
   if named nodes = [] then fail (Location.in_file input) "the route tree has no named node";
+  let pages = List.filter is_page nodes in
   String.concat "\n"
-    (type_t nodes @ [ "" ] @ href nodes @ helpers nodes @ [ "" ] @ find nodes
+    (type_of "t" pages @ [ "" ]
+    @ type_of "handler" (List.filter (fun n -> not (is_page n)) nodes)
+    @ [ "" ] @ href pages @ List.concat_map helper nodes @ [ "" ] @ find nodes @ [ "" ] @ find_any nodes
     @ [
         "";
         "let current () = Yuka.runtime_route_current find";
@@ -1086,9 +1143,10 @@ let server_arm ~shared ~rule ~fallback n =
   | Named { name; search; _ } ->
       let labels = List.map fst (fields n.segs search) in
       let head =
+        let case = if is_page n then "`Page" else "`Handler" in
         match labels with
-        | [] -> sprintf "%s.%s" shared name
-        | _ -> sprintf "%s.%s { %s }" shared name (String.concat "; " labels)
+        | [] -> sprintf "%s %s.%s" case shared name
+        | _ -> sprintf "%s (%s.%s { %s })" case shared name (String.concat "; " labels)
       in
       let leaf = List.nth n.levels (List.length n.levels - 1) in
       let rules = rule (rules_text n.levels) in
@@ -1230,9 +1288,11 @@ let generate_server ~shared ~digest (nodes, root) =
           sprintf "let %s : Yuka.Server.Generated.fallback =\n%s\n" n
             (String.concat "\n" (indent 2 (String.split_on_char '\n' t))))
         (fallbacks ())
-    @ [ sprintf "let resolve (%s : Yuka.Server.request) (route : %s.t) : Yuka.Server.Generated.target =" req shared;
+    @ [ sprintf "let resolve (%s : Yuka.Server.request) (route : [ `Page of %s.t | `Handler of %s.handler ]) : Yuka.Server.Generated.target =" req shared shared;
         "  match route with" ]
     @ indent 2 arms
+    @ (if named (List.filter is_page nodes) = [] then [ "  | `Page _ -> ." ] else [])
+    @ (if named (List.filter (fun n -> not (is_page n)) nodes) = [] then [ "  | `Handler _ -> ." ] else [])
     @ [
         "";
         sprintf "let app =";
@@ -1242,7 +1302,7 @@ let generate_server ~shared ~digest (nodes, root) =
         sprintf "    ~prerender:[ %s ]"
           (String.concat "; " (List.map (sprintf "%S") (List.filter_map seed nodes)));
         sprintf "    ~pages:[ %s ]" (String.concat "; " pages);
-        sprintf "    ~find:%s.find ~resolve ~missing:%s" shared missing;
+        sprintf "    ~find:%s.find_any ~resolve ~missing:%s" shared missing;
       ])
   ^ "\n"
 

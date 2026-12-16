@@ -72,7 +72,7 @@ Router.make ~not_found:Pages.not_found
 ```
 
 `shared/dune` builds the shared library in both modes with the ppx, and
-writes the shared `Routes` module (the route type, a link function for
+writes the shared `Routes` module (the type of the pages, a link function for
 each route such as `Routes.home ()`, `Routes.href` and `Routes.find`). `preprocessor_deps` lists the CSS files of `[%yuka.css]`:
 
 ```
