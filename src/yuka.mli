@@ -1635,7 +1635,7 @@ module Server : sig
       - [/_yuka/csrf]: a fresh CSRF token for the live socket.
       - [/_yuka/css/FILE]: the sheets of [[%yuka.css]] (when [config] has
         [css]).
-      - [/_yuka/dev]: the dev reload events (when [config] has [~dev:true]).
+      - [/_yuka/dev]: the dev events (when [config] has [~dev:true]).
       - [/_yuka/live]: the WebSocket of {!Yuka.Live}.
       - [/_yuka/app/FILE]: the client JavaScript of [assets].
 
@@ -2281,7 +2281,7 @@ module Server : sig
       - What the cycle writes has the base: the client script, the import
         map and the [modulepreload] links, the [[%yuka.css]] links, the
         locations of a [Router.redirect], of a trailing-slash 308 and of a
-        form that saved without [?redirect], the dev reload script, the
+        form that saved without [?redirect], the dev script, the
         speculation rules, and the [aria-current] check. Every page gets
         [<meta name="yuka-base" content="BASE">]; the browser reads it for
         the action, CSRF and live socket URLs, {!Router.url}, the route of
@@ -2326,8 +2326,9 @@ module Server : sig
 
       [dev] (default false) is for [yuka dev] only: the cycle answers
       [GET /_yuka/dev] with Server-Sent Events of the state file named by
-      the environment variable [YUKA_DEV_FILE], full pages get the reload
-      script in their head, and [prerendered] is not used. Never set it in
+      the environment variable [YUKA_DEV_FILE], full pages get the dev
+      script in their head (it reloads the page, or swaps its markup after a
+      server-only build), and [prerendered] is not used. Never set it in
       production: [/_yuka/dev] streams that file. A prerender turns it off
       ({!Prerender.config}).
 

@@ -5,7 +5,7 @@ let commands =
     ("css", Yuka_css.main, "Write the module with the sheets of every [%yuka.css] declaration");
     ("i18n", Yuka_i18n.main, "Write the module of typed message functions, one module per locale");
     ("assets", Yuka_assets.main, "Copy images with a hash in the name and write their module of sizes");
-    ("dev", Yuka_dev.main, "Rebuild in watch mode, restart the server and reload the browser");
+    ("dev", Yuka_dev.main, "Rebuild in watch mode, restart the server and update the browser");
   ]
 
 let usage =

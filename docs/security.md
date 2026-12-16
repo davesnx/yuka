@@ -154,7 +154,7 @@ Each script that Yuka prints in the page gets `nonce="N"`:
 
 - the import map, the module script and each `modulepreload` link;
 - the fill script and each streamed fill (`__yukaFill`);
-- the speculation rules and the dev reload script;
+- the speculation rules and the dev script;
 - each JavaScript `<script>`, import map and speculation rules in the
   page tree, also in a streamed fill;
 - each `<script` start tag in the `~head` of the config. Write the start
