@@ -531,6 +531,7 @@ let start_tag_attributes html from =
   let rec skip i = if i < n && String.contains " \t\n\r\012/" html.[i] then skip (i + 1) else i in
   let rec ws i = if i < n && String.contains " \t\n\r\012" html.[i] then ws (i + 1) else i in
   let rec name_end i = if i < n && not (String.contains " \t\n\r\012/>=" html.[i]) then name_end (i + 1) else i in
+  let rec value_end i = if i < n && not (String.contains " \t\n\r\012>" html.[i]) then value_end (i + 1) else i in
   let rec attrs i acc =
     let i = skip i in
     if i >= n then (List.rev acc, n)
@@ -547,7 +548,7 @@ let start_tag_attributes html from =
             | Some e -> (String.sub html (v + 1) (e - v - 1), e + 1)
             | None -> (String.sub html (v + 1) (n - v - 1), n)
           else
-            let e = name_end v in
+            let e = value_end v in
             (String.sub html v (e - v), e)
         in
         attrs after ((name, value) :: acc)
@@ -571,6 +572,8 @@ let scripts html =
   in
   let rec go i acc =
     if i >= n then List.rev acc
+    else if at_ci html i "<!--" then
+      go (match Server.find_from html "-->" (i + 2) with Some e -> e + 3 | None -> n) acc
     else if at_ci html i "<script" && script_end html i then
       let attrs, start = start_tag_attributes html (i + 7) in
       let stop = closing start in
