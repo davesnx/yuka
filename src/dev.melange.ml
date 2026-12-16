@@ -38,8 +38,10 @@ let rec count name i s =
   | Some p -> count name (if local_name p = name then i + 1 else i) p
   | None -> i
 
+let quiet = ref false
+
 let mismatch parent expected found =
-  if on then
+  if on then if not !quiet then
     let found = nullable_of_option found in
     let seen =
       match Js.Nullable.toOption found with
@@ -132,12 +134,15 @@ type running = {
   root_gen : int;
   mutable entries : entry array;
   mutable limit : int;
+  kept : (unit -> Obj.t[@u]) array;
+  saved : Obj.t array;
 }
 
 type shown_state
 type shown_island
 type roots
 type inspector
+type saves
 
 external as_owner : 'a -> owner = "%identity"
 external as_node : 'a -> node = "%identity"
@@ -162,7 +167,20 @@ external as_null : Obj.t -> Obj.t Js.null = "%identity"
 external as_string : Obj.t -> string = "%identity"
 external make_state : name:string -> owner:string -> value:string -> shown_state = "" [@@mel.obj]
 external make_island : name:string -> id:string -> states:shown_state array -> shown_island = "" [@@mel.obj]
-external make_inspector : islands:(unit -> shown_island array[@u]) -> inspector = "" [@@mel.obj]
+external make_inspector :
+  islands:(unit -> shown_island array[@u]) -> hot:(string array -> bool Host.promise[@u]) -> inspector = "" [@@mel.obj]
+
+external make_saves : unit -> saves = "Map" [@@mel.new]
+external set_save : saves -> string -> Obj.t array -> unit = "set" [@@mel.send]
+external get_save : saves -> string -> Obj.t array Js.undefined = "get" [@@mel.send]
+external clear_saves : saves -> unit = "clear" [@@mel.send]
+external undefined : Obj.t = "undefined"
+external import : string -> Obj.t Host.promise = "import"
+external map : 'a array -> ('a -> 'b[@u]) -> 'b array = "map" [@@mel.send]
+external all : 'a Host.promise array -> 'a array Host.promise = "all" [@@mel.scope "Promise"]
+external resolve : 'a -> 'a Host.promise = "resolve" [@@mel.scope "Promise"]
+external next : 'a Host.promise -> ('a -> 'b[@u]) -> 'b Host.promise = "then" [@@mel.send]
+external as_swap : ('entry -> 'entry Host.promise -> unit[@u]) -> (Obj.t -> Obj.t Host.promise -> unit[@u]) = "%identity"
 type global
 
 external global : global = "globalThis"
@@ -253,34 +271,88 @@ let inspect () =
   done;
   out
 
-let () = if on then publish global (make_inspector ~islands:(fun [@u] () -> inspect ()))
+let saves = make_saves ()
+let swap : (Obj.t -> Obj.t Host.promise -> unit[@u]) ref = ref (fun [@u] _ _ -> ())
+let on_swap f = if on then swap := as_swap f
+
+let save name =
+  let islands = live_islands () in
+  for i = 0 to Array.length islands - 1 do
+    let island = Array.unsafe_get islands i in
+    if island.name = name then
+      set_save saves island.id (map island.kept (fun [@u] value -> try value () [@u] with _ -> undefined))
+  done
+
+let is_entry e =
+  as_undefined e != Js.undefined && Js.typeof (field e "name") = "string" && Js.typeof (field e "decode") = "function"
+
+let hot urls =
+  next
+    (all (map urls (fun [@u] url -> import url)))
+    (fun [@u] modules ->
+      let entries = map modules (fun [@u] m -> field m "register") and ok = ref true in
+      for i = 0 to Array.length entries - 1 do
+        if not (is_entry (Array.unsafe_get entries i)) then ok := false
+      done;
+      if !ok then begin
+        quiet := true;
+        for i = 0 to Array.length entries - 1 do
+          let e = Array.unsafe_get entries i in
+          save (as_string (field e "name"));
+          !swap e (resolve e) [@u]
+        done;
+        clear_saves saves;
+        quiet := false
+      end;
+      !ok)
+
+let () = if on then publish global (make_inspector ~islands:(fun [@u] () -> inspect ()) ~hot:(fun [@u] urls -> hot urls))
 
 let island name id o =
   if on then begin
-    let root = as_owner o in
-    let island = { name; id; root; root_gen = owner_gen root; entries = [||]; limit = 64 } in
+    let root = as_owner o and before = get_save saves id in
+    let saved = if before == Js.undefined then [||] else defined before in
+    let island = { name; id; root; root_gen = owner_gen root; entries = [||]; limit = 64; kept = [||]; saved } in
     push (live_islands ()) island;
     set_root roots root island
   end
 
+let rec island_of o =
+  if o == Js.undefined then Js.undefined
+  else
+    let island = get_root roots (defined o) in
+    if island == Js.undefined then island_of (owner_parent (defined o)) else island
+
 let state node get =
   if on && Array.length !running > 0 then begin
     let owner = !current () [@u] in
-    let rec add o =
-      if o != Js.undefined then begin
-        let island = get_root roots (defined o) in
-        if island == Js.undefined then add (owner_parent (defined o))
-        else begin
-          let island = defined island and owner = defined owner in
-          if owner_gen island.root = island.root_gen then begin
-            push island.entries { node = as_node node; get; owner; gen = owner_gen owner };
-            if Array.length island.entries > island.limit then
-              island.limit <- (2 * Array.length (live_entries island)) + 64
-          end
-        end
+    let island = island_of owner in
+    if island != Js.undefined then begin
+      let island = defined island and owner = defined owner in
+      if owner_gen island.root = island.root_gen then begin
+        push island.entries { node = as_node node; get; owner; gen = owner_gen owner };
+        if Array.length island.entries > island.limit then
+          island.limit <- (2 * Array.length (live_entries island)) + 64
       end
-    in
-    add owner
+    end
+  end
+
+let keep value restore =
+  if on then begin
+    let island = island_of (!current () [@u]) in
+    if island != Js.undefined then begin
+      let island = defined island in
+      let i = Array.length island.kept in
+      push island.kept value;
+      if i < Array.length island.saved then
+        let before = Array.unsafe_get island.saved i in
+        if as_undefined before != Js.undefined then
+          match restore before [@u] with
+          | Some reason ->
+              warn
+                ("yuka dev: island " ^ island.name ^ ": kept State " ^ string_of_int (i + 1) ^ " starts again: " ^ reason)
+          | None -> ()
+    end
   end
 
 let owners f = if on then current := as_current f
