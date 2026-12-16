@@ -30,7 +30,10 @@ let float t ~digits x =
     let y = Float.abs x *. power 1. digits in
     let r = Float.floor y in
     let r = if y -. r >= 0.5 then r +. 1. else r in
-    let s = zeros (digits + 1) (digits_of r "") in
+    let s =
+      if y = Float.infinity then digits_of (Float.abs x) "" ^ zeros digits ""
+      else zeros (digits + 1) (digits_of r "")
+    in
     let whole = String.length s - digits in
     let text =
       grouped t (String.sub s 0 whole) ^ if digits = 0 then "" else t.decimal ^ String.sub s whole digits
