@@ -109,6 +109,7 @@ let module_count =
 
 let module_selected = Yuka.State.make 3
 let module_is_selected, module_select_size = Yuka.State.select_with_size module_selected
+let module_items = Yuka.State.List.make ~key:fst [ ("a", 1); ("b", 2) ]
 
 let module_state_cases =
   let open Alcotest in
@@ -139,6 +140,25 @@ let module_state_cases =
            Yuka.State.set s 2;
            Yuka.int (Yuka.State.get s)))
   in
+  let keyed () =
+    let module K = Yuka.State.List in
+    let render () =
+      Server.to_string (fun () ->
+          let item = List.hd (Yuka.State.get (K.items module_items)) in
+          Yuka.int (snd (Yuka.State.get item)))
+    in
+    check string "first render" "1" (render ());
+    refused "insert" (fun () -> K.insert module_items ("c", 3));
+    refused "remove" (fun () -> K.remove module_items "a");
+    let a = Option.get (K.find module_items "a") in
+    refused "update" (fun () -> Yuka.State.update a (fun _ -> ("a", 4)));
+    refused "set" (fun () -> Yuka.State.set a ("a", 4));
+    refused "move" (fun () -> K.move_before module_items "b" ~before:"a");
+    refused "reset" (fun () -> K.reset module_items []);
+    check string "next render" "1" (render ());
+    check bool "index unchanged" true (Option.get (K.find module_items "a") == a);
+    check bool "no extra key" true (Option.is_none (K.find module_items "c"))
+  in
   let select () =
     let render is_selected =
       Server.to_string (fun () ->
@@ -166,6 +186,7 @@ let module_state_cases =
     test_case "a render reads a module-level State" `Quick read;
     test_case "a write after the first render raises" `Quick write;
     test_case "a State made in a component" `Quick local;
+    test_case "a keyed store is read-only after the first render" `Quick keyed;
     test_case "a selector on the server" `Quick select ]
 
 let deferred_cases =
@@ -242,7 +263,7 @@ let page_cases =
         [ Yuka.text "a";
           Yuka.text "b";
           Yuka.hole (fun () -> Yuka.text "h");
-          Yuka.each ~key:Fun.id (fun () -> [| "x"; "y" |]) Yuka.text;
+          Yuka.each_array ~key:Fun.id (fun () -> [| "x"; "y" |]) Yuka.text;
           text_await (Async.return 1) "s";
           text_await pending "l" ]
     in
@@ -1705,7 +1726,7 @@ let css_cases =
       shell (fun () ->
           Yuka.runtime_island ~name:"Counter" ~props:`Null (fun () ->
               Yuka.element "ul" []
-                [ Yuka.each ~key:Fun.id (fun () -> [| "1"; "2" |])
+                [ Yuka.each_array ~key:Fun.id (fun () -> [| "1"; "2" |])
                     (fun k -> Yuka.use_css x (Yuka.element "li" [] [ Yuka.text k ])) ]))
     in
     get p;

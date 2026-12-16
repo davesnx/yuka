@@ -148,7 +148,7 @@ let catch_each_row () =
   let items = State.make [| "a" |] in
   let child () =
     Dom_cases.div []
-      [ each ~key:Fun.id (fun () -> State.get items)
+      [ each_array ~key:Fun.id (fun () -> State.get items)
           (fun s -> if s = "bad" then failwith "row" else Dom_cases.span [ text s ]) ]
   in
   let c, dispose = render (fun () -> Dom_cases.div [] [ boundary child ]) in
@@ -368,7 +368,7 @@ let island_boot_error () =
   check "server html kept" "server" (Island_cases.spans c)
 
 let bad_rows () =
-  Dom_cases.div [] [ each ~key:Fun.id (fun () -> [| "a"; "bad" |])
+  Dom_cases.div [] [ each_array ~key:Fun.id (fun () -> [| "a"; "bad" |])
                (fun s -> if s = "bad" then failwith "row" else Dom_cases.span [ text s ]) ]
 
 let catch_each_first_render () =
@@ -429,7 +429,7 @@ let cleanup_on_dispose () =
   in
   let c, dispose =
     render (fun () ->
-        Dom_cases.div [] [ boundary (fun () -> Dom_cases.div [] [ each ~key:Fun.id (fun () -> State.get items) row ]) ])
+        Dom_cases.div [] [ boundary (fun () -> Dom_cases.div [] [ each_array ~key:Fun.id (fun () -> State.get items) row ]) ])
   in
   State.set items [||];
   check "fallback" {|caught Failure(cleanup)|} (shown c);

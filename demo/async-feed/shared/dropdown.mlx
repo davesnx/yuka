@@ -130,7 +130,7 @@ let make ~id ~label ~(options : string list) ~(selected : unit -> string list) ~
             Yuka.State.set active (first ()))
           on_keydown=on_key />
         <ul id=list_id role=`listbox aria_label=label aria_multiselectable=true>
-          (Yuka.each ~key:(fun key -> key) (fun () -> Array.of_list (rows (Yuka.State.get query))) row)
+          (Yuka.each_array ~key:(fun key -> key) (fun () -> Array.of_list (rows (Yuka.State.get query))) row)
           (if matching options (Yuka.State.get query) = [] then
              <li class_="option-none" role=`presentation>"No match"</li>
            else Yuka.empty)

@@ -70,8 +70,13 @@ let hole_attr_unchecked name f =
   Dynamic (name, f)
 let on name handler = Handler (name, handler)
 
-let each ?(equal = Signal.same) ~key items render =
+let each_array ?(equal = Signal.same) ~key items render =
   Kind.of_node (Each { items; key; equal; render = Kind.fn render })
+
+let each list render =
+  let items = State.List.items list in
+  let key item = Signal.item_key (State.signal item) in
+  each_array ~key (fun () -> Array.of_list (State.get items)) render
 
 module Await = struct
   let make ~async ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?(blocking = `Timeout 0.1) ~children () =

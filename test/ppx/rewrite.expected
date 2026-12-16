@@ -115,7 +115,7 @@ open
 let get_inside_fun_child =
   Yuka.runtime_instance __yuka_template_rewrite_10
     [|(Yuka.runtime_child
-         (Yuka.each ~key (fun () -> State.get items)
+         (Yuka.each_array ~key (fun () -> State.get items)
             (fun i -> Yuka.runtime_instance __yuka_template_rewrite_9 [||])))|]
 open
   struct

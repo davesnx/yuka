@@ -408,7 +408,13 @@ end
 val on : string -> (Event.t -> unit) -> client attribute
 (** [on "click" handler]. *)
 
-val each :
+val each : 'a State.List.t -> ('a State.t -> client element) -> client element
+(** [each todos (fun todo -> ...)] gives each row its writable State.
+    Read it in markup with [State.get] and edit it with [State.set] or
+    [State.update]. An edit runs only the item's readers. A move keeps
+    the row's DOM nodes and effects. *)
+
+val each_array :
   ?equal:('a -> 'a -> bool) ->
   key:('a -> string) ->
   (unit -> 'a array) ->
@@ -419,7 +425,7 @@ val each :
     changed. Default [equal]: identity, as in {!State.make}. Of two items
     with the same key, only the first shows, on the server and in the
     browser; in development the browser writes a console error with the key
-    on each render that has one. [each] reads the array only
+    on each render that has one. [each_array] reads the array only
     while it renders: it keeps the items, not the array, so a later write
     into that array changes nothing on the page. To show a change, give a
     new array ({!State.set} with the same array is no change). For a list,

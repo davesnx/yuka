@@ -36,7 +36,21 @@ let closure_attr_view () : Yuka.client Yuka.element =
   <p>(Yuka.hole (fun () -> <i title=(Yuka.State.get name)>"x"</i>))</p>
 
 let static_list_view () : Yuka.client Yuka.element =
-  <ul>(Yuka.each ~key:(fun item -> item) (fun () -> [| "x"; "y" |]) (fun item -> <li>(Yuka.text item)</li>))</ul>
+  <ul>(Yuka.each_array ~key:(fun item -> item) (fun () -> [| "x"; "y" |]) (fun item -> <li>(Yuka.text item)</li>))</ul>
+
+let keyed_view () : Yuka.client Yuka.element =
+  let counts = Yuka.State.List.make ~key:fst [ ("apples", 2); ("pears", 3) ] in
+  let increment (name, n) = (name, n + 1) in
+  <ul>
+    (Yuka.each counts (fun count ->
+       let name, _ = Yuka.State.peek count in
+       <li>
+         (Yuka.text name)
+         <button on_click=(fun _ -> Yuka.State.update count increment)>
+           (Yuka.int (snd (Yuka.State.get count)))
+         </button>
+       </li>))
+  </ul>
 
 let read_name () = ignore (Yuka.State.get name)
 

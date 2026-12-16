@@ -31,7 +31,7 @@ let[@client] make ~(filter : Model.filter) ~(since : int) ~(last : int option) (
   in
   <div class_="feed-live-wrap">
     <ol class_="feed feed-live" aria_live=`polite>
-      (Yuka.each
+      (Yuka.each_array
          ~equal:(fun (p1, (e1 : Model.event)) (p2, (e2 : Model.event)) -> p1 = p2 && e1.id = e2.id)
          ~key:(fun (_, (event : Model.event)) -> Int.to_string event.id)
          with_previous
