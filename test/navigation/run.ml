@@ -5544,6 +5544,27 @@ let island_title finish =
               check "layout island: the next navigation sets the title again" "Three" (title ());
               finish ())))
 
+let layout_title_under_overlay finish =
+  Yuka.stop ();
+  State.set title_count 0;
+  setup "";
+  title_page (titled "i1" "layout") "";
+  render ~islands:(runtime_registry [ titled_entry ]) ();
+  ignore (click "#two" "");
+  overlay_answer 0 {|<p id="over">over</p>|};
+  tick (fun () ->
+      check "the overlay sets its title" "Two" (title ());
+      back (fun () ->
+          check "Back gives the title of the background" "layout 0" (title ());
+          ignore (click "#two" "");
+          overlay_answer 1 {|<p id="over">over</p>|};
+          tick (fun () ->
+              State.set title_count 1;
+              check "a layout island sets the title under an overlay" "layout 1" (title ());
+              back (fun () ->
+                  check "Back keeps the newer title of the layout" "layout 1" (title ());
+                  finish ()))))
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -5638,6 +5659,7 @@ let all =
     ("a navigation answer sets the attributes of <html>", html_attributes);
     ("a navigation answer replaces the head tags with data-yuka-head", head_tags_replaced);
     ("Browser.title: a State change sets the title, a navigation sets the title of the new page", island_title);
+    ("Browser.title: a layout island that sets the title under an overlay keeps it on Back", layout_title_under_overlay);
     ("overlay: shown over the page, Back removes it with no request, Forward shows it", overlay);
     ("overlay: Routes.current and the focus follow the overlay", route_overlay);
     ("overlay: replaced from inside, Browser.back loads the background, a background link closes it", overlay_replaced);
