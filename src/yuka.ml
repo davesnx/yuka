@@ -1,9 +1,5 @@
 module Json = Json
-module Async = struct
-  include Async
-
-  let memo = Async_memo.make
-end
+module Async = Async_api
 module Status = Status
 module Codec = Codec
 module Locale = Locale

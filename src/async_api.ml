@@ -1,3 +1,5 @@
+include Async
+
 let same equal a b =
   match (a, b) with
   | Status.Ready { data = x; _ }, Status.Ready { data = y; _ } -> equal x y
@@ -25,16 +27,18 @@ let reading f =
   let current = Bridge.reading () in
   let outer = !current in
   current := Some embedded;
-  Fun.protect ~finally:(fun () -> current := outer) f
+  let a = Async.guard f () in
+  current := outer;
+  a
 
-let make ?equal f =
+let memo ?equal f =
   let out = State.make ?equal:(Option.map same equal) (Status.Loading None) in
   let session = !(Types.current_session ()) and source = Source.join () and run = ref 0 in
   let last () = Status.data (State.peek out) in
   let start () =
     incr run;
     let mine = !run in
-    let a = if mine = 1 then reading (Async.guard f) else Async.guard f () in
+    let a = if mine = 1 then reading f else Async.guard f () in
     (match Async.status a with
     | Pending -> Source.run source (fun () -> State.set out (Status.Loading (last ())))
     | Done _ | Failed _ -> ());
