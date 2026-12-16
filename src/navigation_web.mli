@@ -6,8 +6,6 @@ val set_title : string -> unit
 val title : unit -> string
 val active : unit -> node
 val refocus : node -> unit
-val route_script : unit -> (node * node) option
-val put_back : node * node -> unit
 val layer : unit -> node
 val scroll_to : float -> unit
 val scroll_to_hash : string -> unit
