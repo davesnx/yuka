@@ -236,6 +236,21 @@ let start html =
 
 let async =
   [
+    ( "form: the move of the focus to the first bad field keeps the server error of the field it leaves",
+      fun finish ->
+        start (Server.to_string (fun () -> island_of "Signup" signup_view));
+        set_input "email" "a@b";
+        set_input "name" "root";
+        focus_input "name";
+        ignore (submit ());
+        respond 0 200 {|{"ok":{"errors":[["email","Already used"],["name","Reserved"]]}}|};
+        after_ms 20 (fun () ->
+            finish (fun () ->
+                check "email error" "Already used" (text_of "b");
+                check "email marked" "true" (attribute "input[name=email]" "aria-invalid");
+                check "focus" "email" (focused_name ());
+                check "name marked" "true" (attribute "input[name=name]" "aria-invalid");
+                Yuka.stop ())) );
     ( "form: a field check shows on blur, with no request, and keeps the focus",
       fun finish ->
         start (Server.to_string (fun () -> island_of "Signup" signup_view));

@@ -10,17 +10,37 @@ let le32 s i = le24 s i lor (byte s (i + 3) lsl 24)
 let has s at sub =
   String.length s >= at + String.length sub && String.equal (String.sub s at (String.length sub)) sub
 
-let rec jpeg s i =
+let exif_turned s at =
+  let n = String.length s in
+  let tiff = at + 6 in
+  if not (has s at "Exif\000\000" && tiff + 8 <= n) then false
+  else
+    let little = has s tiff "II" in
+    let u16 i = if i + 2 > n then 0 else if little then le16 s i else be16 s i in
+    let first = tiff + if little then le32 s (tiff + 4) else be32 s (tiff + 4) in
+    let rec orientation k =
+      if k >= u16 first then 1
+      else
+        let entry = first + 2 + (12 * k) in
+        if u16 entry = 0x0112 then u16 (entry + 8) else orientation (k + 1)
+    in
+    let o = orientation 0 in
+    o >= 5 && o <= 8
+
+let rec jpeg ?(turned = false) s i =
   let n = String.length s in
   if i + 1 >= n || byte s i <> 0xff then None
   else
     let m = byte s (i + 1) in
-    if m = 0xff then jpeg s (i + 1)
-    else if m = 0x01 || (m >= 0xd0 && m <= 0xd8) then jpeg s (i + 2)
+    if m = 0xff then jpeg ~turned s (i + 1)
+    else if m = 0x01 || (m >= 0xd0 && m <= 0xd8) then jpeg ~turned s (i + 2)
     else if i + 3 >= n then None
     else if m >= 0xc0 && m <= 0xcf && m <> 0xc4 && m <> 0xc8 && m <> 0xcc then
-      if i + 8 < n then Some (be16 s (i + 7), be16 s (i + 5)) else None
-    else jpeg s (i + 2 + be16 s (i + 2))
+      if i + 8 >= n then None
+      else
+        let width = be16 s (i + 7) and height = be16 s (i + 5) in
+        Some (if turned then (height, width) else (width, height))
+    else jpeg ~turned:(turned || (m = 0xe1 && exif_turned s (i + 4))) s (i + 2 + be16 s (i + 2))
 
 let size s =
   let n = String.length s in
@@ -58,7 +78,7 @@ let write out name ext data =
 
 let resized ~out ~src ~name ~ext width =
   let tmp = Filename.concat out (Printf.sprintf ".%s-%d%s" name width ext) in
-  let command = Printf.sprintf "vips thumbnail %s %s %d" (Filename.quote src) (Filename.quote tmp) width in
+  let command = Printf.sprintf "vips thumbnail %s %s %d --height 1000000" (Filename.quote src) (Filename.quote tmp) width in
   if Sys.command command <> 0 then fail "%s: %s failed" src command;
   let data = read tmp in
   Sys.remove tmp;
