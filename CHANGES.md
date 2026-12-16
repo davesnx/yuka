@@ -6,6 +6,7 @@ First release on opam.
 
 ### yuka
 
+- An island with `` start=`Idle `` starts 2 seconds after the page opens when the browser is never idle. On a slow device it could wait with no end.
 - `Yuka.on_element name handler` listens on the element, so a handler gets an event that does not bubble, such as a `CustomEvent` that a custom element sends with no `bubbles: true`. `Yuka.on` does not change: it listens on the document, except for `focus`, `blur`, `mouseenter`, `mouseleave`, `load`, `error` and `scroll`, so it never gets such an event. When the event bubbles, the `on_element` handler runs before the `Yuka.on` handlers of the outer elements, and its `stop_propagation` stops them (@davesnx)
 - In dev mode, each page has a **Yuka** button at the bottom right. It opens a panel with the islands that run on the page, their named owners and their States with live values. A production bundle keeps no list of them, and the server adds no button (@davesnx)
 - `Yuka.Dev.trace true` starts a trace for dev builds: before each run of an effect, `console.log` gets ``[yuka] effect `save` in `Page` runs: State `count` changed``, with the State whose write made it run, and a line when an island starts and stops. A State or effect with no name shows as `State #n` or `effect #n`. `Yuka.Dev.trace false` stops it. In a production bundle it does nothing (@davesnx)
