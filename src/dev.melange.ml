@@ -101,3 +101,22 @@ let guard : ((unit -> Obj.t[@u]) -> (Obj.t -> unit[@u]) -> Obj.t[@u]) =
   [%mel.raw "function (f, failed) { try { return f() } catch (e) { failed(e); throw e } }"]
 
 let guard f failed = guard f failed [@u]
+
+external delete_name : names -> 'a -> unit = "delete" [@@mel.send]
+external log : string -> unit = "log" [@@mel.scope "console"]
+
+let trace_on = ref false
+let causes = make_names ()
+let set_trace b = if on then trace_on := b
+let tracing () = on && !trace_on
+let cause o s = if on then set_name causes o s
+
+let take_cause o =
+  if on then begin
+    let cause = get_name causes o in
+    delete_name causes o;
+    cause
+  end
+  else None
+
+let trace message = if on then log ("[yuka] " ^ message)

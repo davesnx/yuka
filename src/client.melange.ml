@@ -926,6 +926,7 @@ let boot entries props island =
               let o = Base.new_owner () in
               o.catch <- Some catch;
               o.env <- Scheduler.Root (Option.value (Web.DOM.Element.getAttribute "data-ctx" island) ~default:"");
+              if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " starts");
               match Base.with_owner o (fun () -> Types.with_browser_ids (id ^ "-") (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build)))) with
               | d when !failed ->
                   stop d;
@@ -933,6 +934,7 @@ let boot entries props island =
                   None
               | d ->
                   let d () =
+                    if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " stops");
                     d ();
                     Base.dispose_owner o
                   in
