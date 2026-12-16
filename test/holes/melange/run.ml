@@ -26,6 +26,8 @@ external html : node -> string = "innerHTML" [@@mel.get]
 external text_content : node -> string = "textContent" [@@mel.get]
 external set_html : node -> string -> unit = "innerHTML" [@@mel.set]
 external as_container : node -> Client.container = "%identity"
+external query : node -> string -> node = "querySelector" [@@mel.send]
+external click : node -> unit = "click" [@@mel.send]
 
 let failures = ref 0
 
@@ -129,6 +131,17 @@ let () =
   check "a hole that returns an element with an attribute that reads: after a write" "<p><i title=\"b\">x</i></p>"
     (html c);
   State.set Holes_cases.name "a";
+  dispose ()
+
+let () =
+  let c, dispose =
+    hydrate "keyed counts" Holes_cases.keyed_view
+      "<ul><li>apples<button>2</button></li><li>pears<button>3</button></li></ul>"
+  in
+  let button = query c "button" in
+  click button;
+  check "keyed click" "apples3pears3" (text_content c);
+  check "kept button" "true" (string_of_bool (button == query c "button"));
   dispose ()
 
 let () =

@@ -68,7 +68,7 @@ let row_later () =
   in
   let c, dispose =
     render (fun () ->
-        Context.provide num 1 (fun () -> Dom_cases.div [] [ each ~key:Fun.id (fun () -> State.get items) row ]))
+        Context.provide num 1 (fun () -> Dom_cases.div [] [ each_array ~key:Fun.id (fun () -> State.get items) row ]))
   in
   check "first row" "a11" (Dom_cases.texts c "i");
   State.set items [| "a"; "b"; "c" |];

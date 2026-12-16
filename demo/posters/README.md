@@ -96,7 +96,7 @@ the text. It takes the colours and the text lines as functions, and the
 art as an element, so one component serves three places:
 
 - the island (`shared/playground.mlx`) gives functions that read its
-  States, and the art as `Yuka.each` keyed by the shape index, with an
+  States, and the art as `Yuka.each_array` keyed by the shape index, with an
   `equal` on the path and its paint. A shape renders again only when it
   changes; a colour change sets the fill and stroke attributes only.
 - `/poster.svg` (`server/handlers.ml`, a `Router.get`) prints

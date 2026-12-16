@@ -18,7 +18,7 @@ let qualified_hole_child = <p>(Yuka.State.get count)</p>
 
 let get_inside_fun = <button on_click=(fun _ -> State.set c (State.get c + 1))>(label)</button>
 
-let get_inside_fun_child = <ul>(Yuka.each ~key (fun () -> State.get items) (fun i -> <li>"x"</li>))</ul>
+let get_inside_fun_child = <ul>(Yuka.each_array ~key (fun () -> State.get items) (fun i -> <li>"x"</li>))</ul>
 
 let hole_attribute = <div class_=(if State.get on then "a" else "b") hidden=(State.get h) tabindex=(State.get n) />
 

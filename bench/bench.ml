@@ -81,7 +81,7 @@ let once ?(static = false) wrap rows =
         fun () ->
           element "ul" []
             [
-              each ~key:string_of_int
+              each_array ~key:string_of_int
                 (fun () -> Array.init rows Fun.id)
                 (fun i -> row ~wrap i);
             ] )

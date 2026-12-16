@@ -27,7 +27,7 @@ let form_view (async : string Async.t) =
       Await.make ~async ~loading:(field "wait")
         ~children:(fun v -> element "section" [] [ field v; field (v ^ "2") ])
         ();
-      each ~key:Fun.id (fun () -> State.get rows) (fun k -> field k);
+      each_array ~key:Fun.id (fun () -> State.get rows) (fun k -> field k);
       Catch.make
         ~fallback:(fun ~error:_ ~reset:_ -> field "fallback")
         ~children:(fun () ->
