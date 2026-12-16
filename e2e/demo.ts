@@ -57,16 +57,16 @@ const cspViolations: string[] = [];
 const reportCsp = () =>
   document.addEventListener("securitypolicyviolation", (e) => console.warn(`[csp] ${e.violatedDirective} ${e.blockedURI} ${e.sample}`), true);
 const newContext = browser.newContext.bind(browser);
-browser.newContext = async (options?: Parameters<typeof newContext>[0]) => {
-  const ctx = await newContext(options);
+const collectCsp = async (ctx: Awaited<ReturnType<typeof newContext>>, violations: string[]) => {
   await ctx.addInitScript(reportCsp);
   ctx.on("page", (p: Page) =>
     p.on("console", (m) => {
-      if (m.text().startsWith("[csp] ") || m.text().includes("Content Security Policy")) cspViolations.push(`${p.url()} ${m.text()}`);
+      if (m.text().startsWith("[csp] ") || m.text().includes("Content Security Policy")) violations.push(`${p.url()} ${m.text()}`);
     }),
   );
   return ctx;
 };
+browser.newContext = async (options?: Parameters<typeof newContext>[0]) => collectCsp(await newContext(options), cspViolations);
 const page: Page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
 const consoleErrors: string[] = [];
@@ -790,32 +790,37 @@ await step("3c2. Content-Security-Policy nonce", async () => {
   }
   check("3c2.2 each request gets a new nonce", new Set(nonces).size === 3, nonces.join(" "));
   await pg.close();
-  const ctx = await browser.newContext();
+  const violations: string[] = [];
+  const ctx = await collectCsp(await newContext(), violations);
   await ctx.route(base + "/about", async (route) => {
     const res = await route.fetch();
     await route.fulfill({ response: res, body: (await res.text()).replace("</body>", "<script>window.__injected=1</script></body>") });
   });
-  const before = cspViolations.length;
   const injected = await ctx.newPage();
   await injected.goto(base + "/about", { waitUntil: "networkidle" });
   const ran = await injected.evaluate(() => (window as any).__injected === 1);
-  const reported = await until(() => cspViolations.length > before, 5000);
-  check("3c2.3 the policy holds and a violation is seen: an inline script with no nonce does not run and is reported", !ran && reported, `ran=${ran} ${cspViolations.slice(before).join(" | ")}`);
-  cspViolations.length = before;
+  const reported = await until(() => violations.length > 0, 5000);
+  check("3c2.3 the policy holds and a violation is seen: an inline script with no nonce does not run and is reported", !ran && reported, `ran=${ran} ${violations.join(" | ")}`);
   await ctx.close();
 });
 
-await step("3c3. a prerendered page has a Content-Security-Policy with the hashes of its scripts", async () => {
+const serverProgram = (process.env.YUKA_E2E_SERVER ?? "").split(" ")[0];
+if (serverProgram === "") console.log("SKIP  3c3 no YUKA_E2E_SERVER (run through e2e/run.sh)");
+else await step("3c3. a prerendered page has a Content-Security-Policy with the hashes of its scripts", async () => {
   const out = mkdtempSync(join(tmpdir(), "yuka_e2e_prerender_"));
-  const run = spawnSync((process.env.YUKA_E2E_SERVER ?? "").split(" ")[0], ["--prerender", out], { encoding: "utf8" });
+  const run = spawnSync(serverProgram, ["--prerender", out, ...(bundleMode ? ["--bundle"] : [])], { encoding: "utf8" });
   check("3c3.0 the demo prerenders", run.status === 0, `${run.status} ${run.stderr}`);
-  const html = readFileSync(join(out, "about", "index.html"), "utf8");
-  rmSync(out, { recursive: true, force: true });
+  let html = "";
+  try {
+    html = readFileSync(join(out, "about", "index.html"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
   const served = (body: string) => (route: any) =>
     route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body });
-  const ctx = await browser.newContext();
+  const violations: string[] = [];
+  const ctx = await collectCsp(await newContext(), violations);
   await ctx.route(base + "/about", served(html));
-  const before = cspViolations.length;
   const pg = await ctx.newPage();
   const res = await pg.goto(base + "/about", { waitUntil: "networkidle" });
   const state = await pg.evaluate(() => ({
@@ -832,16 +837,15 @@ await step("3c3. a prerendered page has a Content-Security-Policy with the hashe
     JSON.stringify(state),
   );
   await pg.waitForTimeout(500);
-  check("3c3.2 the prerendered page has no CSP violation", cspViolations.length === before, cspViolations.slice(before).join(" | "));
+  check("3c3.2 the prerendered page has no CSP violation", violations.length === 0, violations.join(" | "));
   await pg.close();
   await ctx.unroute(base + "/about");
   await ctx.route(base + "/about", served(html.replace("</body>", "<script>window.__injected=1</script></body>")));
   const injected = await ctx.newPage();
   await injected.goto(base + "/about", { waitUntil: "networkidle" });
   const ran = await injected.evaluate(() => (window as any).__injected === 1);
-  const reported = await until(() => cspViolations.length > before, 5000);
-  check("3c3.3 the meta policy holds: an inline script with no hash does not run and is reported", !ran && reported, `ran=${ran} ${cspViolations.slice(before).join(" | ")}`);
-  cspViolations.length = before;
+  const reported = await until(() => violations.length > 0, 5000);
+  check("3c3.3 the meta policy holds: an inline script with no hash does not run and is reported", !ran && reported, `ran=${ran} ${violations.join(" | ")}`);
   await ctx.close();
 });
 
