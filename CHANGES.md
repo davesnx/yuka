@@ -6,6 +6,7 @@ First release on opam.
 
 ### yuka
 
+- An island with `` start=`Idle `` starts 2 seconds after the page opens when the browser is never idle. On a slow device it could wait with no end.
 - `Yuka.Server.config ~before` runs before each request under the base: pages, handlers, actions, files and the live socket. `Some response` is the answer and nothing else runs; `None` lets the cycle answer. A failure answers a plain 500. A prerender does not run it.
 - `Yuka.Server.Request.add_header request (name, value)` adds a header to the answer from a guard, a loader, an action, a form action or a handler, so with `Yuka.Server.Cookie.set` each of them can set a cookie. An answer with such a cookie and a shared `cache-control` gets `private, no-store`, and a `keep` rule does not keep its page.
 - With `~dev:true`, a 500 page shows the error message and gets the dev script, in place of the `~error` page of the app.
