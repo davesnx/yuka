@@ -229,17 +229,21 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
     State.set form.progress (Some 0.);
     let settle = Action.track action input in
     let (_ : unit -> unit) =
+      Client.in_flight @@ fun ended ->
       u.send
         (Host.base () ^ "/_yuka/action/" ^ Host.encode_uri (Action.name action))
         ev
         (fun p -> if not !gone then State.set form.progress (Some p))
         (fun status body ->
+          ended ();
           let fields = Bridge.fields body in
           let result = Bridge.of_response status fields in
           match (result, fields) with
           | Ok _, Some fields -> Platform.succeeded fields (fun () -> answer settle result)
           | _ -> answer settle result)
-        (fun cancelled m -> answer settle (Error (Status.Network (if cancelled then "cancelled" else m))))
+        (fun cancelled m ->
+          ended ();
+          answer settle (Error (Status.Network (if cancelled then "cancelled" else m))))
     in
     ()
   and follow = function

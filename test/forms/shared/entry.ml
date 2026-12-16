@@ -23,6 +23,9 @@ type signup = { email : string; [@check email_check] name : string } [@@deriving
 
 type upload = { caption : string; photo : Yuka.Form.file; [@max_bytes 100] } [@@deriving form]
 
+type archive = { data : Yuka.Form.file; [@max_bytes max_int] } [@@deriving form]
+
+let archive = Yuka.Form.action ~name:"archive" ~fields:archive_form ~output:Yuka.Codec.string
 let upload = Yuka.Form.action ~name:"upload" ~fields:upload_form ~output:Yuka.Codec.string
 let save = Yuka.Form.action ~name:"save_entry" ~fields:entry_form ~output:Yuka.Codec.string
 let jot = Yuka.Form.action ~name:"jot" ~fields:note_form ~output:Yuka.Codec.int

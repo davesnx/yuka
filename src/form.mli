@@ -109,9 +109,10 @@ val form_errors_view : ('o, 'f) form -> (string -> 'k Kind.element) -> 'k Kind.e
     post (422) with no field errors, the server prints [autofocus] on it. *)
 
 val progress : ('o, 'f) form -> float option State.read
-(** While an island submit of a form with a file field sends its body:
-    [Some fraction], the part of the body that the browser sent, from [0.]
-    to [1.]. Else [None]. *)
+(** From an island submit of a form with a file field until its answer is
+    handled: [Some fraction], the part of the body that the browser sent,
+    from [0.] to [1.]. It stays [Some 1.] while the server works. Else
+    [None]. *)
 
 val pending : ('o, 'f) form -> bool State.read
 (** True while an island submit waits for its answer. Read it with

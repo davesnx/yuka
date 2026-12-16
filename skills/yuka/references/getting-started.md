@@ -314,15 +314,16 @@ To measure the server, give `~on_event` to the config. The function gets
 one `Yuka.Server.event` for each step of a request: `Route` (the router
 match), `Guards`, `Loaders`, `Action`, `Render_start`, `Render_end`,
 `Stream_end` (the last write of a streamed page) and `Live_connect`. A
-`Live.publish` or `Live.changed` gives `Publish`. Each step has its
-duration in `seconds`. The events of one request have the same `request`
-value, so you can group them, or read a trace header with
-`Yuka.Server.Request.header`.
+`Live.publish` or `Live.changed` gives `Publish`. Each event has the
+duration of its step in `seconds`, except `Render_start`, `Live_connect`
+and `Publish`. The events of one request have the same `request` value,
+so you can group them, or read a trace header with
+`Yuka.Server.Request.header`. `Publish` has no `request`.
 
 ```ocaml
 let on_event : Yuka.Server.event -> unit = function
   | Render_end { request; status; seconds; _ } ->
-      Printf.printf "%s %d %.1f ms\n%!" (Yuka.Server.Request.path request) status (seconds *. 1000.)
+      Printf.eprintf "%s %d %.1f ms\n%!" (Yuka.Server.Request.path request) status (seconds *. 1000.)
   | _ -> ()
 
 let config = Yuka.Server.config ~assets ~on_event ()
@@ -330,7 +331,7 @@ let config = Yuka.Server.config ~assets ~on_event ()
 
 The function runs on the request path. Keep it short. When it raises an
 exception, Yuka logs the exception and the request continues. Without
-`~on_event`, Yuka does not read the clock.
+`~on_event` and `~dev:true`, Yuka does not read the clock for these steps.
 
 With `~dev:true`, a 500 page shows the error message in place of your
 `~error` page, and each answer has a `Server-Timing` header with the

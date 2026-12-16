@@ -97,13 +97,15 @@ let max_note = 7_900
 let keep_seconds = 30.
 let topics : (string * served) list ref = ref []
 
+let quiet log level m = try log level m with _ -> ()
+
 let node ?log ?(max_sockets = 10_000) ?(max_sockets_per_session = 16) ?(max_kept_states = 10_000)
     ?(max_kept_states_per_session = 16) () =
   let random = Random.State.make_self_init () in
   {
     identity = string_of_int (Random.State.bits random) ^ "." ^ string_of_int (Random.State.bits random);
     table = Host.table ();
-    log = (match log with Some f -> f | None -> fun level m -> !Types.default_log level m);
+    log = quiet (match log with Some f -> f | None -> fun level m -> !Types.default_log level m);
     own_log = Option.is_some log;
     on_event = None;
     max_sockets;
@@ -135,7 +137,7 @@ let main () =
       i
 
 let pick = function Some n -> n | None -> main ()
-let use_log node log = if not node.own_log then node.log <- log
+let use_log node log = if not node.own_log then node.log <- quiet log
 let use_events node on_event = if Option.is_some on_event then node.on_event <- on_event
 
 let published node topic =
