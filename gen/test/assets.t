@@ -82,11 +82,11 @@ Errors:
   yuka assets: images/broken.png: not a PNG, JPEG, GIF or WebP file
   [1]
   $ rm images/broken.png
-  $ cp images/dot.gif images/DOT.gif
+  $ cp images/dot.gif images/dot.png
   $ yuka assets --dir images --out img
   yuka assets: two files of images give the name dot
   [1]
-  $ rm images/DOT.gif
+  $ rm images/dot.png
   $ yuka assets --out img 2>&1 | head -1
   yuka assets: give --dir.
   $ yuka assets --out img > /dev/null 2>&1; echo $?
