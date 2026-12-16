@@ -47,4 +47,8 @@ Router.make ~layout:Layouts.root ~not_found:Pages.not_found ~error:Pages.error
     Router.redirect ~path:"/old-docs/:parts<string...>"
       ~to_:(Temporary "/docs/:parts");
     Router.redirect ~path:"/legacy-blog" ~to_:(Temporary "/blog");
+    Router.redirect ~path:"/go/:to_<string>" ~to_:(Temporary "/blog?next=/:to_");
+    Router.redirect ~path:"/out/:to_<string>" ~to_:(Temporary ":to_");
+    Router.redirect ~path:"/go-issue/:id<Params.issue_id>/:parts<string...>"
+      ~to_:(Temporary "/issue/:id/json#/:parts");
   ]

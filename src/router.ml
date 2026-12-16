@@ -1,9 +1,10 @@
-let encode text =
+let percent_encode extra text =
   let b = Buffer.create (String.length text) in
   String.iter
     (function
       | ('A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~') as c ->
           Buffer.add_char b c
+      | c when String.contains extra c -> Buffer.add_char b c
       | c ->
           let hex = "0123456789ABCDEF" and n = Char.code c in
           Buffer.add_char b '%';
@@ -11,6 +12,8 @@ let encode text =
           Buffer.add_char b hex.[n land 15])
     text;
   Buffer.contents b
+
+let encode text = percent_encode "" text
 
 let hex = function
   | '0' .. '9' as c -> Some (Char.code c - 48)
@@ -45,7 +48,7 @@ let escaped text =
   let rec tildes i = if i < n && text.[i] = '~' then tildes (i + 1) else i in
   match String.sub text (tildes 0) (n - tildes 0) with "" | "." | ".." -> true | _ -> false
 
-let segment text = encode (if escaped text then "~" ^ text else text)
+let segment text = percent_encode "!$&'()*+,=:@" (if escaped text then "~" ^ text else text)
 
 let of_segment text =
   if text <> "" && text.[0] = '~' && escaped text then String.sub text 1 (String.length text - 1)

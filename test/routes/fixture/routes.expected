@@ -158,6 +158,8 @@ let find (meth : Yuka.Router.meth) (path : string list)
       match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
       | None -> Yuka.Router.Missing
       | Some p1 -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/issue/" (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param p1)); kind = `Permanent })
+  | [ "go"; p1 ] -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/blog?next=/" (Yuka.Router.encode p1); kind = `Temporary }
+  | [ "out"; p1 ] -> Yuka.Router.Redirect { location = Yuka.Router.encode p1; kind = `Temporary }
   | [ "issue"; p1; "close" ] -> (
       match meth with
       | `POST -> (
@@ -181,11 +183,15 @@ let find (meth : Yuka.Router.meth) (path : string list)
           | None -> Yuka.Router.Missing
           | Some p1 -> Yuka.Router.Found (Update_issue { id = p1 }))
       | _ -> Yuka.Router.Wrong_method [ `GET; `PUT ])
+  | "go-issue" :: p1 :: (_ :: _ as p2) -> (
+      match Yuka.Router.Param.decode Params.issue_id_param (Yuka.Router.of_segment p1) with
+      | None -> Yuka.Router.Missing
+      | Some p1 -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/issue/" (Stdlib.( ^ ) (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param p1)) (Stdlib.( ^ ) "/json#/" (Stdlib.String.concat "/" (Stdlib.List.map Yuka.Router.encode p2)))); kind = `Temporary })
   | "docs" :: (_ :: _ as p1) -> (
       match meth with
       | `GET | `HEAD -> Yuka.Router.Found (Doc { parts = Stdlib.List.map Yuka.Router.of_segment p1 })
       | _ -> Yuka.Router.Wrong_method [ `GET ])
-  | "old-docs" :: (_ :: _ as p1) -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/docs/" (Stdlib.String.concat "/" (Stdlib.List.map Yuka.Router.encode p1)); kind = `Temporary }
+  | "old-docs" :: (_ :: _ as p1) -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/docs/" (Stdlib.String.concat "/" (Stdlib.List.map (fun p -> Yuka.Router.segment (Yuka.Router.of_segment p)) p1)); kind = `Temporary }
   | _ -> Yuka.Router.Missing
 
 let current () = Yuka.runtime_route_current find

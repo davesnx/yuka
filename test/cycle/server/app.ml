@@ -227,7 +227,10 @@ module Pages = struct
              [ team; string_of_int user; squad; profile ]))
 
   let org_item ~org ~n ~org_item () =
-    Server.page (fun () -> text (String.concat " " [ org; string_of_int n; org_item ]))
+    Server.page (fun () ->
+        let item = text (String.concat " " [ org; string_of_int n; org_item ]) in
+        if !typed_links then el "p" [ item; el "a" ~attrs:[ ("href", Routes.org_item ~org ~n ()) ] [ text "self" ] ]
+        else item)
 
   let org_dialog ~org ~n ~org_item () =
     Server.page ~title:"Dialog" (fun () ->

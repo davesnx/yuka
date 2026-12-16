@@ -42,15 +42,19 @@ let rules = [ "headers"; "cache"; "prerender" ]
 let reserved = [ "href"; "fragment"; "req"; "children" ]
 let generated_values = [ "href"; "find"; "current"; "pending"; "replace"; "push" ]
 
-let encode text =
+let percent_encode extra text =
   let b = Buffer.create (String.length text) in
   String.iter
     (function
       | ('A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~') as c ->
           Buffer.add_char b c
+      | c when String.contains extra c -> Buffer.add_char b c
       | c -> Buffer.add_string b (sprintf "%%%02X" (Char.code c)))
     text;
   Buffer.contents b
+
+let encode = percent_encode ""
+let encode_segment = percent_encode "!$&'()*+,=:@"
 
 let is_ident_char = function
   | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
@@ -643,7 +647,7 @@ let path_pieces segs =
   | _ ->
       List.concat_map
         (function
-          | Static s -> [ Lit ("/" ^ encode s) ]
+          | Static s -> [ Lit ("/" ^ encode_segment s) ]
           | Param (n, Int) -> [ Lit "/"; Code ("Stdlib.string_of_int " ^ n) ]
           | Param (n, String) -> [ Lit "/"; Code ("Yuka.Router.segment " ^ n) ]
           | Param (n, Custom { param = m; _ }) ->
@@ -797,19 +801,30 @@ let found name segs search =
       @ [ "})" ]
 
 let redirect segs permanent target =
-  let param p =
+  let param ~in_path p =
     let name = String.sub p 1 (String.length p - 1) in
     let v = var segs name in
     match List.find (function Param (n, _) | Rest n -> n = name | Static _ -> false) segs with
-    | Param (_, Custom { param = m; _ }) -> Code (sprintf "Yuka.Router.segment (%s)" (custom_encode m v))
+    | Param (_, Custom { param = m; _ }) when in_path ->
+        Code (sprintf "Yuka.Router.segment (%s)" (custom_encode m v))
+    | Param (_, String) when in_path -> Code (sprintf "Yuka.Router.segment (Yuka.Router.of_segment %s)" v)
     | Param (_, ty) -> Code (to_url ty v)
-    | Rest _ ->
+    | Rest _ when not in_path ->
         Code (sprintf "Stdlib.String.concat \"/\" (Stdlib.List.map Yuka.Router.encode %s)" v)
+    | Rest _ ->
+        Code
+          (sprintf
+             "Stdlib.String.concat \"/\" (Stdlib.List.map (fun p -> Yuka.Router.segment (Yuka.Router.of_segment p)) %s)" v)
     | Static _ -> assert false
   in
   let pieces =
     String.split_on_char '/' target
-    |> List.map (fun p -> if String.length p > 1 && p.[0] = ':' then param p else Lit p)
+    |> List.fold_left_map
+         (fun in_path p ->
+           if String.length p > 1 && p.[0] = ':' then (in_path, param ~in_path p)
+           else (in_path && not (String.contains p '?' || String.contains p '#'), Lit p))
+         (not (String.starts_with ~prefix:":" target))
+    |> snd
     |> List.fold_left (fun acc p -> match acc with [] -> [ p ] | _ -> acc @ [ Lit "/"; p ]) []
   in
   [
@@ -971,7 +986,7 @@ let seed n =
   | Named { meth = "GET"; _ } when prerendered n.levels ->
       let rec statics acc = function
         | [] -> Some (List.rev acc)
-        | Static s :: rest -> statics (encode s :: acc) rest
+        | Static s :: rest -> statics (encode_segment s :: acc) rest
         | (Param _ | Rest _) :: _ -> None
       in
       (match statics [] n.segs with Some parts -> Some ("/" ^ String.concat "/" parts) | None -> None)
