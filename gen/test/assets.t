@@ -39,6 +39,15 @@ A second run gives the same files and the same module:
   $ yuka assets --dir images --out img > second.ml
   $ cmp first.ml second.ml
 
+A JPEG that its EXIF orientation turns by 90 degrees, as a phone writes it,
+has the size that the browser shows. This one is stored as 200x100.
+
+  $ mkdir turned
+  $ printf '\377\330\377\341\000\042Exif\000\000II\052\000\010\000\000\000\001\000\022\001\003\000\001\000\000\000\006\000\000\000\000\000\000\000' > turned/phone.jpg
+  $ printf '\377\300\000\011\010\000\144\000\310\003' >> turned/phone.jpg
+  $ yuka assets --dir turned --out turned_out | grep width
+    { Yuka.Image.src = "/_yuka/img/phone-11484ed8.jpg"; width = 100; height = 200;
+
 Smaller copies need --widths and the vips command. Without vips on PATH, the
 command says so and writes only the files:
 
@@ -57,7 +66,7 @@ writes a fixed 320x240 PNG to show the call:
   > X
   $ chmod +x bin/vips
   $ PATH=$PWD/bin:$PATH yuka assets --dir images --out sized --widths 320,9999 | grep -A2 'let hero'
-  vips thumbnail images/Hero.png sized/.hero-320.png 320
+  vips thumbnail images/Hero.png sized/.hero-320.png 320 --height 1000000
   let hero : Yuka.Image.t =
     { Yuka.Image.src = "/_yuka/img/hero-3aa82b9b.png"; width = 640; height = 480;
       srcset = [ ("/_yuka/img/hero-320w-cc711ffe.png", 320); ("/_yuka/img/hero-3aa82b9b.png", 640) ] }
