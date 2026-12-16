@@ -3,15 +3,15 @@ type Scheduler.binding += Url of string
 let provide url children = Element.provide_bindings [ Url url ] children
 let request_url () = Element.find_binding (function Url u -> Some u | _ -> None) true (Element.context_env ())
 let page : string State.t option ref = ref None
-let moved () = Option.iter (fun s -> State.set s (Host.current_url ())) !page
 
 let page_url () =
   match !page with
   | Some s -> s
   | None ->
-      let s = State.make (Host.current_url ()) in
+      if String.equal !Platform.shown "" then Platform.shown := Host.current_url ();
+      let s = State.make !Platform.shown in
       page := Some s;
-      Platform.moved := moved;
+      Platform.on_moved := (fun () -> State.set s !Platform.shown);
       s
 
 let typed find url =
@@ -41,7 +41,7 @@ let replace url =
   if same_page url then begin
     Host.history_replace_url url;
     Platform.loaded := Host.current_url ();
-    moved ()
+    Platform.moved ()
   end
   else Browser.navigate ~replace:true url
 
@@ -55,6 +55,6 @@ let push url =
     Navigation_stub.shown_key := key;
     Platform.kept := key :: before :: !Platform.kept;
     Platform.loaded := Host.current_url ();
-    moved ()
+    Platform.moved ()
   end
   else Browser.navigate url
