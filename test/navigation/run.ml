@@ -1496,6 +1496,42 @@ let route_push_back_scroll finish =
           finish ())
         100)
 
+let wake : string -> unit =
+  [%mel.raw {|function (sel) { document.querySelector(sel).dispatchEvent(new window.Event("focusin", { bubbles: true })) }|}]
+
+let late_page () =
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<nav><a id="two" href="/two">two</a></nav><yuka-island data-name="Rt" data-id="i1" data-start="interaction" style="display:contents"><b>start 1</b></yuka-island>|}
+    ^ props "i1"
+    ^ {|<yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p></yuka-outlet>|});
+  capture_warn ();
+  render ~islands:(runtime_registry [ runtime_entry ~name:"Rt" (fun _ -> Ok rt_view) ]) ()
+
+let route_late_replace_url finish =
+  setup "";
+  late_page ();
+  Browser.replace_url "/start?x=9";
+  wake "b";
+  check "late island after replace_url keeps the route of its HTML" "start 1|" (attr_text "b" ^ "|" ^ warns ());
+  finish ()
+
+let route_late_back finish =
+  setup "";
+  late_page ();
+  ignore (click "#two" "");
+  until "the navigation code loads" (fun () -> calls () = 1) (fun () ->
+  resolve_headers 0
+    ({|<yuka-island data-name="Rt" data-id="L0-i1" data-start="interaction" style="display:contents"><b>two</b></yuka-island>|} ^ props "L0-i1")
+    200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  until "the page two shows" (fun () -> count_selector "yuka-outlet yuka-island" = 1) (fun () ->
+      back (fun () ->
+          check "Back is still loading" "2" (ints (calls ()));
+          wake "yuka-outlet b";
+          check "late island during Back shows the route of the page on screen" "two|" (attr_text "yuka-outlet b" ^ "|" ^ warns ());
+          finish ())) 100) 100
+
 let focus_on : string -> unit = [%mel.raw "function (sel) { document.querySelector(sel).focus() }"]
 
 let focused : unit -> string =
@@ -6005,6 +6041,8 @@ let () =
   run
     (match argument () with
     | "back" -> [ ("back and forward before the navigation code loads", cold_back_forward) ]
+    | "late-replace" -> [ ("an island that starts after Browser.replace_url gets the route of its page", route_late_replace_url) ]
+    | "late-back" -> [ ("an island that starts while Back loads gets the route of the page on screen", route_late_back) ]
     | "push" -> [ ("Back after Routes.push before the navigation code loads restores the scroll", cold_route_push_back_scroll) ]
     | "hover" ->
         [ ("a data-yuka-prefetch=visible link does not load the navigation code", marked_link_loads_nothing);

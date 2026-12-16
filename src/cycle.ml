@@ -613,7 +613,7 @@ let newlines text =
     text;
   Buffer.contents b
 
-let inline_scripts html =
+let scripts html =
   let n = String.length html in
   let rec closing i =
     if i >= n then n else if at_ci html i "</script" && script_end html (i + 1) then i else closing (i + 1)
@@ -623,14 +623,33 @@ let inline_scripts html =
     else if at_ci html i "<script" && script_end html i then
       let attrs, start = start_tag_attributes html (i + 7) in
       let stop = closing start in
-      let acc =
-        if List.mem_assoc "src" attrs || not (Printer.executable (List.assoc_opt "type" attrs)) then acc
-        else newlines (String.sub html start (stop - start)) :: acc
-      in
-      go stop acc
+      go stop ((i + 7, attrs, start, stop) :: acc)
     else go (i + 1) acc
   in
   go 0 []
+
+let inline_scripts html =
+  List.filter_map
+    (fun (_, attrs, start, stop) ->
+      if List.mem_assoc "src" attrs || not (Printer.executable (List.assoc_opt "type" attrs)) then None
+      else Some (newlines (String.sub html start (stop - start))))
+    (scripts html)
+
+let add_nonce nonce html =
+  match nonce with
+  | None -> html
+  | Some _ ->
+      let b = Buffer.create (String.length html + 64) in
+      let from =
+        List.fold_left
+          (fun from (name_end, _, _, _) ->
+            Buffer.add_substring b html from (name_end - from);
+            Buffer.add_string b (Printer.nonce_attr nonce);
+            name_end)
+          0 (scripts html)
+      in
+      Buffer.add_substring b html from (String.length html - from);
+      Buffer.contents b
 
 let hash_policy sha256 html =
   let sources =
@@ -701,7 +720,7 @@ let render_now ?(overlay = false) env ~stream_end ~status ~headers layers (page 
                 ~base (dev.state ())
           | _ -> "")
         ^ extra)
-      ~head:(Printer.add_nonce nonce env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
+      ~head:(add_nonce nonce env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
   in
   let routed body () = Kind.to_node (Route.provide env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in

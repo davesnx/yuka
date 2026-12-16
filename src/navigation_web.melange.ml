@@ -56,7 +56,6 @@ external location_origin : string = "origin" [@@mel.scope "window", "location"]
 external query_selector : node -> string -> node Js.null = "querySelector" [@@mel.send]
 external get_attribute_null : node -> string -> string Js.null = "getAttribute" [@@mel.send]
 external has_attribute : node -> string -> bool = "hasAttribute" [@@mel.send]
-external parent_node_null : node -> node Js.null = "parentNode" [@@mel.get]
 external parent_of : node -> node = "parentNode" [@@mel.get]
 external parent_element_null : node -> node Js.null = "parentElement" [@@mel.get]
 external next_sibling_null : node -> node Js.null = "nextSibling" [@@mel.get]
@@ -84,16 +83,6 @@ let active () =
   match Js.Null.toOption active_element with Some a -> a | None -> document_body
 
 let refocus n = focus_with n [%mel.obj { preventScroll = true }]
-
-let route_script () =
-  match Js.Null.toOption (query_selector global_document {|script[data-yuka-context="route"]|}) with
-  | Some s -> (
-      match Js.Null.toOption (parent_node_null s) with Some p -> Some (s, p) | None -> None)
-  | None -> None
-
-let put_back (s, p) =
-  set_bool s "__yuka_seen" false;
-  append_child p s
 
 let layer () =
   match Js.Null.toOption (query_selector global_document "yuka-overlay") with

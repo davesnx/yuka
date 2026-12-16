@@ -2944,6 +2944,12 @@ let csp =
         check_true "import map" (contains r.body ({|<script type="importmap" nonce="|} ^ nonce ^ {|">|}));
         check_true "module script" (contains r.body ({|<script type="module" async src="/_yuka/app/app/main.js" nonce="|} ^ nonce ^ {|"></script>|}));
         check_true "preload" (contains r.body ({|<link rel="modulepreload" href="/_yuka/app/app/counter.js" nonce="|} ^ nonce ^ {|">|})) );
+    ( "a script tag in the text of a head script gets no nonce",
+      fun () ->
+        let text = {|document.write("<script src='/a.js'><\/script>")|} in
+        let r = get ~config:(with_csp ~head:("<script>" ^ text ^ "</script><script src=/b.js></script>") ()) "/islands" in
+        let nonce = {| nonce="|} ^ nonce_of r ^ {|"|} in
+        check_true "only the start tags" (contains r.body ("<script" ^ nonce ^ ">" ^ text ^ "</script><script" ^ nonce ^ " src=/b.js>")) );
     ( "the speculation rules have the nonce",
       fun () ->
         let r = get ~config:(with_csp ()) "/plain" in

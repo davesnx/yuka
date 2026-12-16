@@ -121,28 +121,6 @@ open Base
        | Some ("importmap" | "speculationrules") -> true
        | _ -> false
 
-  let add_nonce nonce html =
-    match nonce with
-    | None -> html
-    | Some _ ->
-        let n = String.length html and b = Buffer.create (String.length html + 64) in
-        let start_tag i =
-          i + 7 <= n
-          && String.lowercase_ascii (String.sub html i 7) = "<script"
-          && (i + 7 = n || match html.[i + 7] with ' ' | '\t' | '\n' | '\r' | '\012' | '>' | '/' -> true | _ -> false)
-        in
-        let rec go from i =
-          if i >= n then Buffer.add_substring b html from (n - from)
-          else if start_tag i then begin
-            Buffer.add_substring b html from (i + 7 - from);
-            Buffer.add_string b (nonce_attr nonce);
-            go (i + 7) (i + 7)
-          end
-          else go from (i + 1)
-        in
-        go 0 0;
-        Buffer.contents b
-
   let inline_script ?nonce code = "<script" ^ nonce_attr nonce ^ ">" ^ code ^ "</script>"
 
   let fill_script_with nonce =
