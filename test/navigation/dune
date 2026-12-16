@@ -20,6 +20,8 @@
    (run node %{dep:out/test/navigation/run.js} push)
    (run node %{dep:out/test/navigation/run.js} late-replace)
    (run node %{dep:out/test/navigation/run.js} late-back)
+   (run node %{dep:out/test/navigation/run.js} late-again)
+   (run node %{dep:out/test/navigation/run.js} late-overlay)
    (run node %{dep:out/test/navigation/run.js} hover)
    (run node %{dep:out/test/navigation/run.js} move)
    (run node %{dep:out/test/navigation/run.js} prefetch)

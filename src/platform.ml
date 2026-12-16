@@ -30,9 +30,12 @@ let kept : string list ref = ref []
 let shown = ref ""
 let on_moved : (unit -> unit) ref = ref ignore
 
-let moved () =
-  shown := Host.current_url ();
+let show url =
+  shown := url;
   !on_moved ()
+
+let moved () = show (Host.current_url ())
+let started () = if String.equal !shown "" then moved ()
 
 let target e = Host.target_element (Web.DOM.Event.target e)
 
