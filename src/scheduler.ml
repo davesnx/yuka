@@ -502,7 +502,7 @@ let changed n =
     flush_all ()
   end
   else if n.first == None then run n
-  else begin
+  else if n.state <> 2 then begin
     n.state <- 2;
     mark n 1
   end
@@ -528,10 +528,15 @@ let fresh n =
   if n.state <> 0 && (n.head != None || !(listener ()) != None) then batch (fun () -> settle 100 n)
 
 let pull n =
-  let rec go = function
-    | w :: rest ->
-        (try fresh w with _ -> ());
-        go rest
-    | [] -> ()
-  in
-  if n.head != None then go !(mine selects)
+  if n.head != None then begin
+    let selects = mine selects and queue = mine queue in
+    let rec go left =
+      match !selects with
+      | w :: rest when left > 0 ->
+          selects := rest;
+          (try fresh w with _ -> queue := w :: !queue);
+          go (left - 1)
+      | _ -> ()
+    in
+    go 100_000
+  end

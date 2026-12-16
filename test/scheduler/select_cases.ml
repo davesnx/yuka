@@ -296,6 +296,40 @@ let removed_after_a_memo_read () =
   check "a memo read in a batch before the parent runs raises nothing" "0" raised;
   dispose ()
 
+let chained_selectors_in_a_batch () =
+  let source = State.make 0 in
+  let (last, others), dispose =
+    with_owner (fun () ->
+        let rec chain n from =
+          if n = 0 then from
+          else
+            let is_selected = State.select from in
+            chain (n - 1) (State.memo (fun () -> if is_selected 1 then 1 else 0))
+        in
+        (chain 150 (State.read_only source), Array.init 150 (fun _ -> chain 1 (State.read_only source))))
+  in
+  let read () = ints (State.get last) ^ ints (Array.fold_left (fun n m -> n + State.get m) 0 others) in
+  check "every answer is up to date in the batch" "1150 00"
+    (batch (fun () ->
+         State.set source 1;
+         let one = read () in
+         State.set source 2;
+         one ^ " " ^ read ()));
+  dispose ()
+
+let selectors_that_write_each_other () =
+  let a = State.make 0 and b = State.make 0 in
+  let total, dispose =
+    with_owner (fun () ->
+        let a_is = State.select a and b_is = State.select b in
+        Effect.before (fun () -> State.set b (if a_is 1 then 1 else 0));
+        Effect.before (fun () -> if b_is 1 then State.set a 2);
+        State.memo (fun () -> State.get a + State.get b))
+  in
+  check "a read in the batch ends" "1" (batch (fun () -> State.set a 1; ints (State.get total)));
+  check "after the batch" "2" (ints (State.get total));
+  dispose ()
+
 let all =
   [
     ("select: a change runs the readers of two keys", change_runs_two_readers);
@@ -318,5 +352,7 @@ let all =
       removed_with_its_parent (fun first ->
           let is_selected = State.select first in
           Effect.before (fun () -> ignore (is_selected 1))) );
+    ("select: chained selectors are up to date in a batch", chained_selectors_in_a_batch);
+    ("select: selectors whose effects write each other", selectors_that_write_each_other);
     ("select: a removed selector pulled by a memo read raises nothing", removed_after_a_memo_read);
   ]

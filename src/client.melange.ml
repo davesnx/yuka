@@ -188,12 +188,13 @@ let before pos =
 
 let lis a =
   let n = Array.length a in
-  let tails = fill (alloc n) 0 in
+  let tails = alloc n in
   let prev = fill (alloc n) (-1) in
   let len = ref 0 in
   for i = 0 to n - 1 do
     if get a i >= 0 then begin
-      let lo = ref 0 and hi = ref !len in
+      let ordered = !len > 0 && get a (get tails (!len - 1)) < get a i in
+      let lo = ref (if ordered then !len else 0) and hi = ref !len in
       while !lo < !hi do
         let mid = (!lo + !hi) / 2 in
         if get a (get tails mid) < get a i then lo := mid + 1 else hi := mid
@@ -592,11 +593,17 @@ and mount_each :
     | _ -> drop e
   in
   let first = State.peek source in
+  let node = (State.signal source).Signal.node in
+  let mounted = node.runs in
+  let duplicate k =
+    Host.console_error ("yuka: each_array: duplicate key " ^ k ^ ", the later item is left out")
+  in
   let seen = Host.table () in
   for i = 0 to Array.length first - 1 do
     let v = get first i in
     let k = key v in
-    if not (Host.table_has seen k) then begin
+    if Host.table_has seen k then (if Dev.on then duplicate k)
+    else begin
       Host.table_set seen k true;
       push !entries (make_entry pos k v)
     end
@@ -611,25 +618,23 @@ and mount_each :
     for j = 0 to Array.length source - 1 do
       let v = get source j in
       let k = key v in
-      if Host.table_has wanted k then begin
-        if Dev.on then
-          Host.console_error ("yuka: each_array: duplicate key " ^ k ^ ", the later item is left out")
-      end
+      if Host.table_has wanted k then (if Dev.on then duplicate k)
       else begin
-        Host.table_set wanted k true;
+        Host.table_set wanted k (Array.length items);
         push items v;
         push keys k
       end
     done;
     let n = Array.length items in
     let es = !entries in
-    let old = Host.table () in
+    let order = fill (alloc n) (-1) in
     let removed = [||] in
     for i = 0 to Array.length es - 1 do
       let e = get es i in
-      if Host.table_has wanted e.key then Host.table_set old e.key (i, e) else push removed e
+      let j = find wanted e.key in
+      if j == Js.undefined then push removed e else set order (defined j) i
     done;
-    if Host.table_size old = 0 && Array.length es > 0 && Option.is_none exit then begin
+    if Array.length removed = Array.length es && Array.length es > 0 && Option.is_none exit then begin
       dispose_all es;
       clear_all ()
     end
@@ -637,21 +642,16 @@ and mount_each :
       for i = 0 to Array.length removed - 1 do
         leave (get removed i)
       done;
-    let order = alloc n in
-    for j = 0 to n - 1 do
-      let o = find old (get keys j) in
-      set order j (if o == Js.undefined then -1 else fst (defined o))
-    done;
     let keep = lis order in
     let fresh anchor = { pos with cur = anchor; adopt = false } in
     let anchor = ref stop in
     let next = alloc n in
     for j = n - 1 downto 0 do
       let item = get items j in
-      let o = find old (get keys j) in
+      let i = get order j in
       let e =
-        if o != Js.undefined then begin
-          let e = snd (defined o) in
+        if i >= 0 then begin
+          let e = get es i in
             if not (equal e.value item) then begin
               let first = e.first and last = e.last in
               e.dispose ();
@@ -676,7 +676,7 @@ and mount_each :
       let next = State.get source in
       Scheduler.untrack (fun () ->
           if Dev.on then Scheduler.body := false;
-          reconcile next))
+          if node.runs <> mounted then reconcile next))
 
 let keep_hook : (Host.node -> string -> attr list -> attr list [@u]) ref = ref (fun [@u] _ _ a -> a)
 
