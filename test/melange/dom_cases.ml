@@ -328,6 +328,43 @@ let each_item_reads_untracked () =
   check "items render" "a0,b1" (texts c "li");
   dispose ()
 
+let cleanup_reads_untracked () =
+  let shown = State.make true and other = State.make 0 in
+  let runs = ref 0 in
+  let row () =
+    Effect.after ~cleanup:(fun () -> ignore (State.get other)) ignore;
+    span [ text "row" ]
+  in
+  let removed name view =
+    State.set shown true;
+    let c = container "" in
+    let dispose = Yuka.Private.render (as_element c) (fun () -> div [] [ view () ]) in
+    State.set shown false;
+    check (name ^ ": removed") "" (texts c "span");
+    runs := 0;
+    State.update other (fun v -> v + 1);
+    check (name ^ ": no run for a State that only the cleanup read") "0" (ints !runs);
+    dispose ()
+  in
+  removed "hole" (fun () ->
+      hole (fun () ->
+          incr runs;
+          if State.get shown then row () else text "gone"));
+  removed "each" (fun () ->
+      each_array ~key:Fun.id
+        (fun () ->
+          incr runs;
+          if State.get shown then [| "a" |] else [||])
+        (fun _ -> row ()));
+  removed "catch" (fun () ->
+      Catch.make
+        ~fallback:(fun ~error:_ ~reset:_ -> text "failed")
+        ~children:(fun () ->
+          hole (fun () ->
+              incr runs;
+              if State.get shown then row () else failwith "gone"))
+        ())
+
 let text_hole_in_place () =
   let n = State.make "a" in
   let c = container "" in
@@ -2125,6 +2162,7 @@ let all =
     ("dom handler in a hole that reads nothing is dead after dispose", handler_in_static_hole_dead_after_dispose);
     ("dom direct handler", direct_handler);
     ("dom each item reads are untracked", each_item_reads_untracked);
+    ("dom a hole does not track the reads of a cleanup", cleanup_reads_untracked);
     ("dom text hole in place", text_hole_in_place);
     ("dom hole swaps element", hole_swaps_element);
     ("dom nested hole disposed", nested_hole_disposed);

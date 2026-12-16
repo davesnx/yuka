@@ -388,7 +388,7 @@ let cleanup_reads_state () =
       incr runs);
   State.set s 1;
   State.set x 1;
-  check "contract silent: a State read with get in a cleanup is a dependency" "3"
+  check "a State read with get in a cleanup is not a dependency" "2"
     (int !runs)
 
 let effects_in_recomputed_memo () =
