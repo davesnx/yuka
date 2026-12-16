@@ -802,12 +802,9 @@ let transport name input k =
       finish ();
       let fields = Bridge.fields body in
       let answer = Bridge.of_response status fields in
-      (match (answer, fields) with
-      | Ok _, Some fields ->
-          !Platform.acted ();
-          !Platform.live_mark fields
-      | _ -> ());
-      k answer)
+      match (answer, fields) with
+      | Ok _, Some fields -> Platform.succeeded fields (fun () -> k answer)
+      | _ -> k answer)
     (fun cancelled message ->
       finish ();
       k (Error (Status.Network (if cancelled then "cancelled" else message))))

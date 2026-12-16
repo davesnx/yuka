@@ -143,6 +143,7 @@ type backend = ..
     live : string -> Json.t -> (Json.t * (string * int) option, Status_error.t) result Async.t;
     backend : backend option;
     base : string;
+    invalidated : (string * Json.t option) list ref;
   }
 
   type cycle_event =

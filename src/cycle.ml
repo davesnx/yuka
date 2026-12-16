@@ -1318,6 +1318,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
           live_used := true;
           Live_server.ssr_state ~sleep node context name key);
       backend = Some r.backend;
+      invalidated = ref [];
       base = config.base;
     }
   in

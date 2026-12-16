@@ -365,6 +365,29 @@ let async =
             check "no fetch" "0" (string_of_int (fetches ()));
             check "ready" "ready L" (shown_late ());
             Yuka.stop ()) );
+    ( "remote: a mutation answer that names a query and an input sends that query again once",
+      fun finish ->
+        fresh_calls ();
+        let a, _ = with_owner (fun () -> Remote.make query (fun () -> "s")) in
+        let _ = with_owner (fun () -> Remote.make query (fun () -> "s")) in
+        let other, _ = with_owner (fun () -> Remote.make query (fun () -> "u")) in
+        respond 0 200 {|{"ok":"S"}|};
+        respond 1 200 {|{"ok":"U"}|};
+        after_ms 10 (fun () ->
+            let called = Action.call mutation "x" in
+            respond 2 200 ({|{"ok":"X","invalidate":[["|} ^ Action.name query ^ {|","s"],["nobody"]]}|});
+            after_ms 10 (fun () ->
+                let sent = fetches () in
+                let body = if sent > 3 then fetch_body 3 else "none" in
+                if sent > 3 then respond 3 200 {|{"ok":"S2"}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "mutation" "X" (call_text (Async.status called));
+                        check "one request" "4" (string_of_int sent);
+                        check "input" {|"s"|} body;
+                        check "the named input" "ready S2" (show (State.get (Remote.state a)));
+                        check "another input" "ready U" (show (State.get (Remote.state other)));
+                        Yuka.stop ())))) );
     ( "remote: refetch after hydration sends a request",
       fun finish ->
         fresh ~shown:"ready A" ~answer:(answer_for "a" {|{"ok":"A"}|}) ();

@@ -120,6 +120,19 @@ let refresh ?retry name wanted =
        (fun waits u -> match u.share retry wanted with Some w -> w :: waits | None -> waits)
        [] (listed name))
 
+let invalidated fields =
+  let one : Json.t -> unit = function
+    | `List [ `String name ] ->
+        mark name;
+        refresh name (fun _ -> true)
+    | `List [ `String name; input ] ->
+        let key = Answers.key name input in
+        mark key;
+        refresh name (String.equal key)
+    | _ -> ()
+  in
+  match List.assoc_opt "invalidate" fields with Some (`List all) -> List.iter one all | _ -> ()
+
 let decode (q : (_, _, _) Action.t) last = function
   | Ok j -> (
       match Codec.decode (Action.output q) j with
@@ -256,6 +269,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     in
     let use = { adopt; share } in
     Host.table_set (uses ()) name (use :: listed name);
+    Platform.invalidated := invalidated;
     Base.own (fun () ->
         cancel ();
         Host.table_set (uses ()) name (List.filter (fun u -> u != use) (listed name)));

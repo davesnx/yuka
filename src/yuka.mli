@@ -1684,6 +1684,18 @@ module Server : sig
         request; outside a request it gets a request with no header and no
         session. *)
 
+    val invalidate : request -> ?input:'i -> ('i, _, [ `Query ]) Action.t -> unit
+    (** [invalidate request ~input query], in an implementation, says that
+        the action changed the answer of [query] for [input]; without
+        [~input], for every input. It is the server side of
+        {!Remote.invalidate}: the answer of the action names the query
+        ([{"ok": output, "invalidate": [[name, input]]}]), and in the
+        browser the mounted {!Remote.make} uses of it send the query again,
+        one request for each input. The island that calls the action does
+        not need to know which queries show the data. Call it before the
+        [Async] of the implementation is done. A failed action sends
+        nothing. *)
+
     val reject : string -> 'a Async.t
     (** A failed [Async] that refuses the input: the action call answers
         400 [{"error": message}], [Action.call] on the server gives

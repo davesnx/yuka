@@ -3,6 +3,17 @@ open Types
 let stopped_key = "__yuka_stopped"
 let acted : (unit -> unit) ref = ref ignore
 let live_mark : ((string * Json.t) list -> unit) ref = ref ignore
+let invalidated : ((string * Json.t) list -> unit) ref = ref ignore
+
+let succeeded fields callbacks =
+  !acted ();
+  !live_mark fields;
+  match callbacks () with
+  | () -> !invalidated fields
+  | exception e ->
+      !invalidated fields;
+      raise e
+
 let client_navigate : (replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit) option ref = ref None
 let reload () = Host.navigate true (Host.current_url ())
 let client_refresh = ref reload

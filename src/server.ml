@@ -474,6 +474,7 @@ let empty_context () : Types.context =
     live = (fun name key -> !Bridge.live_state name key);
     backend = None;
     base = "";
+    invalidated = ref [];
   }
 
 let current_context () =
@@ -484,6 +485,17 @@ let call f context x = Async.guard (fun x -> f context x) x
 type answer = Output of Json.t | Redirect of Json.t * string | Bad_input of string
 
 let with_redirect j location = match j with `Assoc fields -> `Assoc (fields @ [ ("redirect", `String location) ]) | j -> j
+
+let invalidate (context : Types.context) ?input query =
+  let subject = (Action.name query, Option.map (Codec.encode (Action.input query)) input) in
+  if not (List.mem subject !(context.invalidated)) then context.invalidated := !(context.invalidated) @ [ subject ]
+
+let invalidate_field (context : Types.context) : (string * Json.t) list =
+  let all = !(context.invalidated) in
+  match List.filter (fun (name, input) -> input = None || not (List.mem (name, None) all)) all with
+  | [] -> []
+  | subjects ->
+      [ ("invalidate", `List (List.map (fun (name, input) -> `List (`String name :: Option.to_list input)) subjects)) ]
 
 let registry : (string * (Types.context -> Json.t -> answer Async.t)) list ref = ref []
 
@@ -524,7 +536,8 @@ let send name input k =
         | Error (Refused m) -> Error (Status.Rejected m)
         | Error (Broke m) ->
             context.log `Error ("action " ^ name ^ " failed: " ^ m);
-            Error Status.Server))
+            Error Status.Server);
+      if Result.is_ok r then !Platform.invalidated (invalidate_field context))
 
 let register action ~decode f encode =
   let name = Action.name action in
@@ -704,14 +717,14 @@ let accept_action ?origins ~name header =
 
 let answer_with ?origins ~(context : Types.context) ~live ~name answer =
   let host = context.header "host" in
-  let live () = match live () with Some m -> [ ("live", m) ] | None -> [] in
+  let rest () = invalidate_field context @ match live () with Some m -> [ ("live", m) ] | None -> [] in
   let result, resolve, _ = Async.make () in
   Async.on_settled answer (function
     | Async.Done (Bad_input m) -> resolve (action_error 400 ("invalid input: " ^ m))
-    | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: live ())))
+    | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: rest ())))
     | Async.Done (Redirect (j, location)) ->
         if local_location ?origins ~host location then
-          resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: live ())))
+          resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: rest ())))
         else begin
           context.log `Error ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
           resolve (action_error 500 "action failed")

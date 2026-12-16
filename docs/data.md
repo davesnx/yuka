@@ -535,6 +535,19 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
   them, no use of the input reads an answer sent before them, also not one
   of an older navigation or prefetch. This includes a use that starts
   later: it waits on the request in flight or sends one.
+- An action on the server says which queries it changed, so the island
+  that calls it does not need to know who shows the data:
+
+  ```ocaml
+  Yuka.Server.Action.implement Issue.rename (fun request { id; title } ->
+      Store.rename id title;
+      Yuka.Server.Action.invalidate request ~input:id Issue.get;
+      Yuka.Server.Action.invalidate request Issue.list;
+      Yuka.Async.return ())
+  ```
+
+  With `~input`, only the uses with that input send the query again;
+  without it, every use does. A failed action invalidates nothing.
 - `Yuka.Remote.optimistic` shows a change at once and removes it when
   the action fails. When the action succeeds, the change stays, also when
   a navigation sent before that brings an older answer.

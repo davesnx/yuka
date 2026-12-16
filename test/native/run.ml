@@ -326,6 +326,9 @@ let rejecting_late = declare "rejecting_late"
 let rejecting_chain = declare "rejecting_chain"
 let forging = declare "forging"
 let late = declare "late"
+let invalidating = declare "invalidating"
+let item = Yuka.Action.query ~name:"item" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
+let items = Yuka.Action.query ~name:"items" ~input:Yuka.Codec.unit ~output:Yuka.Codec.int
 let late_gate, late_open, _ = Async.make ()
 let call_gate, call_open, _ = Async.make ()
 
@@ -340,6 +343,11 @@ let () =
   Server.Action.implement rejecting_chain (fun _ _ ->
       Async.bind (Async.return ()) (fun () -> Server.Action.reject "from a chain"));
   Server.Action.implement late (fun _ n -> Async.map (fun () -> n) call_gate);
+  Server.Action.implement invalidating (fun request n ->
+      Server.Action.invalidate request ~input:n item;
+      Server.Action.invalidate request items;
+      Server.Action.invalidate request ~input:() items;
+      Async.return n);
   Server.Action.implement forging (fun _ _ -> Async.failed "yuka.reject:forged")
 
 let json_type = Some "application/json"
@@ -369,6 +377,10 @@ let action_cases =
   let happy () =
     check reply "ok" (200, "{\"ok\":{\"title\":\"a\",\"n\":2}}")
       (post "create" "{\"title\":\"a\",\"n\":1}")
+  in
+  let invalidates () =
+    check reply "the queries in the answer" (200, {|{"ok":3,"invalidate":[["item",3],["items"]]}|}) (post "invalidating" "3");
+    check reply "not in the next answer" (200, "{\"ok\":{\"title\":\"a\",\"n\":2}}") (post "create" "{\"title\":\"a\",\"n\":1}")
   in
   let bad_json () =
     let status, body = post "create" "{oops" in
@@ -453,6 +465,7 @@ let action_cases =
     check bool "settles" true (get call = Ok 3)
   in
   [ test_case "happy path" `Quick happy;
+    test_case "an action that invalidates queries" `Quick invalidates;
     test_case "bad JSON" `Quick bad_json;
     test_case "bad input" `Quick bad_input;
     test_case "unknown action" `Quick unknown;
