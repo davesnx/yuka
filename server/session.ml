@@ -91,6 +91,7 @@ let verify t ~id ~now token =
       float_of_string expires > now && signed t [ "yuka-csrf"; id; expires; nonce ] given
   | _ -> false
 
+let flash_cookie t = if t.secure then "__Host-yuka-flash" else "yuka-flash"
 let cookie_mac t ~name value = mac t [ "yuka-cookie"; name; value ]
 
 let signed_cookie t ?max_age ?path ?domain ?same_site ?secure ?http_only name value =
@@ -103,3 +104,22 @@ let verified_cookie t request name =
           let value = String.sub text 0 i in
           if signed t [ "yuka-cookie"; name; value ] (String.sub text (i + 1) (String.length text - i - 1)) then Some value
           else None))
+
+let prefetching request =
+  let header = Yuka.Server.Request.header request in
+  header "yuka-prefetch" <> None
+  || match header "sec-purpose" with Some purpose -> String.starts_with ~prefix:"prefetch" purpose | None -> false
+
+let set_flash t request message =
+  let name = flash_cookie t in
+  Result.bind (signed_cookie t ~max_age:3600 ~secure:t.secure name message) (fun (header, value) ->
+      if String.length value > 4096 then Error "the message is too long for a cookie"
+      else Ok (Yuka.Server.Request.add_header request (header, value)))
+
+let take_flash t request =
+  let name = flash_cookie t in
+  if prefetching request then None
+  else
+    Option.bind (Yuka.Server.Request.cookie request name) (fun _ ->
+        Result.iter (Yuka.Server.Request.add_header request) (Yuka.Server.Cookie.drop name);
+        verified_cookie t request name)

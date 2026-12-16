@@ -83,6 +83,8 @@ let target req =
 
 let session req = Yuka.Server.text (Option.value (Yuka.Server.Request.session req) ~default:"none")
 
+let request_id req = Yuka.Server.text (Option.value (Yuka_server.request_id req) ~default:"none")
+
 let sum req =
   Yuka.Async.bind (Yuka.Server.Request.json req Yuka.Codec.(list int)) (function
     | Error _ -> Yuka.Server.text ~status:400 "bad body"

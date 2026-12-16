@@ -476,6 +476,7 @@ let empty_context () : Types.context =
     base = "";
     invalidated = ref [];
     queries = ref [];
+    add_header = (fun _ -> ());
   }
 
 let current_context () =
@@ -647,6 +648,7 @@ module Request = struct
     | None -> None
 
   let body (r : Types.context) ~limit = r.body ~limit
+  let add_header (r : Types.context) header = r.add_header header
 
   let json ?(limit = max_body) (r : Types.context) codec =
     Async.map

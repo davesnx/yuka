@@ -1683,6 +1683,23 @@ module Server : sig
         read it. After a call gave [Error `Too_large], each later call gives
         [Error `Too_large] too, because the read stopped at that limit. *)
 
+    val add_header : request -> string * string -> unit
+    (** [add_header request (name, value)] adds a header to the answer of
+        the request, from a guard, a loader, an action, a form action or a
+        handler. With {!Cookie.set}, it sets a cookie there.
+
+        - The header replaces one of the same name that the rules or the
+          handler gave. A [set-cookie] is always added, and a [vary] is
+          joined with the [vary] of the answer.
+        - An answer with a [set-cookie] from here and a shared
+          [cache-control] ([public] or [s-maxage]) gets
+          [cache-control: private, no-store] instead.
+        - A {!keep} rule does not keep a page whose loader or render calls
+          this. A guard runs for each request, so it can call it.
+        - After the head of the answer was sent (in the content of a
+          streamed [Await]), it logs a warning and adds nothing. A request
+          of {!Testing.request} ignores it. *)
+
     val json :
       ?limit:int ->
       request ->
@@ -2243,6 +2260,7 @@ module Server : sig
     ?origins:string list ->
     ?log:(log_level -> string -> unit) ->
     ?csp:[ `Nonce | `Hash ] ->
+    ?before:(request -> response option Async.t) ->
     ?on_event:(event -> unit) ->
     ?keep_bytes:int ->
     unit ->
@@ -2310,7 +2328,8 @@ module Server : sig
       [GET /_yuka/dev] with Server-Sent Events of the state file named by
       the environment variable [YUKA_DEV_FILE], full pages get the dev
       script in their head (it reloads the page, or swaps its markup after a
-      server-only build), and [prerendered] is not used. Never set it in
+      server-only build), a 500 page shows the error message in place of the
+      [~error] page of the app, and [prerendered] is not used. Never set it in
       production: [/_yuka/dev] streams that file. A prerender turns it off
       ({!Prerender.config}).
 
@@ -2354,6 +2373,14 @@ module Server : sig
       the nonce. The module script of the page is an inline script that
       adds it, so ['strict-dynamic'] lets it load. A prerendered file does
       not change from one request to the next, so a cache can keep it.
+
+      [before] runs first for each request under [base]: pages, handlers,
+      actions, files and the live socket. [Some response] is the answer,
+      and nothing else runs: a maintenance page, a rate limit, a sign-in
+      redirect for the whole app. [None] lets the cycle answer, with the
+      headers that [before] gave to {!Request.add_header}. When it fails,
+      the answer is a plain 500. A prerender does not run it. For a check
+      of some routes, use [~guard].
 
       [on_event] gets each {!type-event} of a request, in order, when the
       step ends ([Render_start] when it starts). It runs on the request

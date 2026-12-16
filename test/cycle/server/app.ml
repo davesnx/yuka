@@ -128,6 +128,7 @@ let () =
       Async.return ("secret of " ^ key))
 
 let kept_loads = ref 0
+let kept_header : (string * string) option ref = ref None
 let stock_level : (int, string) result ref = ref (Ok 5)
 let stock = Yuka.Action.query ~name:"stock" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
 let restock = Yuka.Action.mutation ~name:"restock" ~input:Yuka.Codec.int ~output:Yuka.Codec.unit
@@ -324,8 +325,9 @@ end
 let last_request : Server.request option ref = ref None
 
 module Loaders = struct
-  let kept _req ~n =
+  let kept req ~n =
     incr kept_loads;
+    Option.iter (Server.Request.add_header req) !kept_header;
     if n = 0 then later () else Async.return (Ok ("product " ^ string_of_int n))
 
   let kept_private req =

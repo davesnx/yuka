@@ -7,16 +7,6 @@ let packages dir =
 
 let target reqd = (Ache.Request_descriptor.request reqd).target
 
-let late_script inner connection reqd =
-  let request = Ache.Request_descriptor.request reqd in
-  match Ache.Headers.get request.headers "referer" with
-  | Some referer
-    when String.ends_with ~suffix:"/before-hydration" referer
-         && String.ends_with ~suffix:"/main.js" request.target ->
-      Lwt.on_success (Lwt_unix.sleep 3.) (fun () ->
-          try inner connection reqd with e -> Ache.Request_descriptor.report_exn reqd e)
-  | _ -> inner connection reqd
-
 let theme_script =
   let open Demo_shared.Theme in
   let pattern slugs = "/^(" ^ String.concat "|" slugs ^ ")$/" in
@@ -31,11 +21,15 @@ let theme_script =
     (Demo_shared.Preference.storage_key "") (Demo_shared.Preference.attribute "")
     (pattern (List.map slug all)) attribute (pattern (List.map Code.slug Code.all)) Code.attribute
 
-let refresh_store base inner connection reqd =
-  let target = target reqd in
-  if not (String.starts_with ~prefix:(base ^ "/static/") target || String.starts_with ~prefix:(base ^ "/_yuka/app/") target) then
-    Demo_shared.Store.refresh ();
-  inner connection reqd
+let before request =
+  let module Request = Yuka.Server.Request in
+  let path = Request.path request in
+  let under prefix = String.starts_with ~prefix path in
+  if not (under "/static/" || under "/_yuka/app/") then Demo_shared.Store.refresh ();
+  match Request.header request "referer" with
+  | Some referer when String.ends_with ~suffix:"/before-hydration" referer && String.ends_with ~suffix:"/main.js" path ->
+      Yuka_server.to_async (Lwt.map (fun () -> None) (Lwt_unix.sleep 3.))
+  | _ -> Yuka.Async.return None
 
 let not_found reqd =
   Ache.Request_descriptor.respond_with_string reqd
@@ -202,7 +196,7 @@ let () =
           ^ base ^ {|/static/favicon.svg">|} ^ theme_script ^ Demo_shared.Code_style.head)
         ~styles:[ base ^ "/static/style.css"; base ^ "/static/markdown.css" ] ~css:Demo_app.Yuka_css.sheets ~images:!image_dir
         ~dev:(!prerender = "" && Sys.getenv_opt "YUKA_DEV" = Some "1")
-        ~csp:`Hash ()
+        ~csp:`Hash ~before ()
     with
     | config -> config
     | exception Invalid_argument message -> stop message
@@ -233,7 +227,7 @@ let () =
     match Yuka_server.sessions ~secret:!secret () with
     | exception Invalid_argument message -> stop message
     | sessions -> (
-        let site = refresh_store base @@ late_script @@ Yuka_server.handler ?node ~sessions config app in
+        let site = Yuka_server.handler ?node ~sessions config app in
         match Yuka_server.serve ~interface:!interface ~port (with_index index ((config, site) :: others)) with
         | served -> served
         | exception Invalid_argument message -> stop message)

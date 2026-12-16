@@ -71,6 +71,27 @@ module Signed_cookie : sig
       when its signature is not valid. *)
 end
 
+(** A message for the next page that a person sees, such as "Saved" after a
+    form: an action sets it, and the loader of the page after the redirect
+    takes it. It is in a signed cookie ([yuka-flash], with [HttpOnly], and
+    [Secure] when the sessions have it) that lives one hour. The browser can
+    read the value in its tools: do not put a secret in it. *)
+module Flash : sig
+  val set : sessions -> Yuka.Server.request -> string -> (unit, string) result
+  (** Sets the message, with {!Yuka.Server.Request.add_header}: call it in
+      a guard, a loader, an action, a form action or a handler. A second
+      message replaces the first. [Error] when the cookie is longer than
+      4096 bytes or the message is not valid UTF-8. For more than a text,
+      encode a value with a codec. *)
+
+  val take : sessions -> Yuka.Server.request -> string option
+  (** The message of an earlier request, and removes it, so the next page
+      does not show it again. Call it in a loader or a guard. [None]
+      without a message, when its signature is not valid, and for a
+      prefetch, which leaves the message for the page that the person
+      opens. *)
+end
+
 type connection
 (** One accepted socket. *)
 
@@ -84,6 +105,7 @@ val handler :
   ?node:Yuka.Server.Live.node ->
   ?sessions:sessions ->
   ?log_requests:bool ->
+  ?trust_proxy:bool ->
   Yuka.Server.config ->
   Yuka.Server.app ->
   handler
@@ -96,9 +118,16 @@ val handler :
     Log: messages go to the [log] of the config, else to the default sink
     of Yuka ({!Yuka.Server.set_default_log}). With [log_requests] (default:
     [true]), each request gives one line at [`Info] when its answer ends:
-    the method, the path without the query, the status and the time in
-    milliseconds. A failure after the head of an answer was sent goes to
+    the method, the path without the query, the status, the time in
+    milliseconds and the request id. A failure after the head of an answer was sent goes to
     the log at [`Error]; a client that left during an answer at [`Debug].
+
+    Request id: each answer of the cycle has an [x-request-id] header (the
+    101 of a live socket has none), and {!request_id}
+    gives the id to the app. It is 32 random hex digits. With [trust_proxy]
+    (default: [false]), the [x-request-id] of the request is used when it
+    has 1 to 128 characters of [A-Z a-z 0-9 - _ . ~ + / =]: set it only
+    behind a proxy that writes or removes this header.
 
     Framing: ache reads the request. A request with both
     [Transfer-Encoding] and [Content-Length], or with a [Content-Length]
@@ -200,6 +229,7 @@ val run :
   ?sessions:sessions ->
   ?node:Yuka.Server.Live.node ->
   ?log_requests:bool ->
+  ?trust_proxy:bool ->
   ?write_timeout:float ->
   ?live_timeout:float ->
   ?max_connections:int ->
@@ -299,6 +329,10 @@ val request : Yuka.Server.request -> Ache.Request_descriptor.t option
     guard, handler or action that needs it. [None] for a request of
     {!prerender}, from another adapter or from
     [Yuka.Server.Testing.request]. *)
+
+val request_id : Yuka.Server.request -> string option
+(** The id of a request that {!handler} made, as in its log line and in the
+    [x-request-id] header of its answer. [None] as for {!request}. *)
 
 val to_async : 'a Lwt.t -> 'a Yuka.Async.t
 (** A failed promise gives a failed [Async] with the exception text. *)

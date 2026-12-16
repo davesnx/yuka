@@ -2546,6 +2546,86 @@ let run_request a =
   | Async.Failed m -> Alcotest.failf "failed: %s" m
   | Async.Pending -> Alcotest.fail "pending"
 
+let before =
+  let cookie = ("set-cookie", "seen=1; Path=/") in
+  let adding ?(headers = [ cookie ]) () =
+    config_with ~assets:modules ~public:[ ("/static", "pub") ] ~prerendered:"pre"
+      ~before:(fun request ->
+        List.iter (Server.Request.add_header request) headers;
+        Async.return None)
+      ()
+  in
+  [
+    ( "an answer of before replaces pages, files, actions and the live socket",
+      fun () ->
+        let seen = ref [] in
+        let config =
+          config_with ~public:[ ("/static", "pub") ]
+            ~before:(fun request ->
+              seen := Server.Request.path request :: !seen;
+              Async.map Option.some (Server.text ~status:503 "closed"))
+            ()
+        in
+        let targets = [ "/plain"; "/static/s.css"; "/_yuka/live"; "/nowhere" ] in
+        List.iter
+          (fun target ->
+            let r = get ~config target in
+            check_status r 503;
+            Alcotest.(check string) target "closed" r.body)
+          targets;
+        check_status (get ~config ~meth:`POST "/_yuka/action/inspect") 503;
+        Alcotest.(check string) "HEAD has no body" "" (get ~config ~meth:`HEAD "/plain").body;
+        Alcotest.(check (list string)) "one call for each request" (targets @ [ "/_yuka/action/inspect"; "/plain" ]) (List.rev !seen) );
+    ( "a before that fails answers 500 and does not run the route",
+      fun () ->
+        List.iter
+          (fun before ->
+            let r = get ~config:(config_with ~before ()) "/plain" in
+            check_status r 500;
+            check_true "no text of the failure" (not (contains r.body "gate secret")))
+          [ (fun _ -> failwith "gate secret"); (fun _ -> Async.failed "gate secret") ] );
+    ( "an added cookie reaches pages and files, and no shared cache",
+      fun () ->
+        let config = adding () in
+        List.iter
+          (fun target ->
+            let r = get ~config target in
+            check_status r 200;
+            check_header r "set-cookie" [ snd cookie ])
+          [ "/"; "/plain"; "/static/s.css"; "/plain-public" ];
+        check_header (get "/plain-public") "cache-control" [ "public, max-age=60" ];
+        check_header (get ~config "/plain-public") "cache-control" [ "private, no-store" ] );
+    ( "an added header replaces that of the rules, and vary is joined",
+      fun () ->
+        let r = get ~config:(adding ~headers:[ ("X-Frame-Options", "SAMEORIGIN"); ("Vary", "Cookie") ] ()) "/entry" in
+        check_header r "x-frame-options" [ "SAMEORIGIN" ];
+        match header r "vary" with
+        | [ vary ] -> check_true vary (contains vary "Cookie" && contains vary "Yuka-Navigate")
+        | all -> Alcotest.failf "%d vary headers" (List.length all) );
+    ( "an added header with a line break answers 500",
+      fun () -> check_status (get ~config:(adding ~headers:[ ("x-a", "1\r\nset-cookie: b=1") ] ()) "/plain") 500 );
+    ( "a kept page never stores a header that its loader added",
+      fun () ->
+        let target = "/kept/7" in
+        Server.revalidate (Cycle_shared.Routes.href (Kept { n = 7 }));
+        Fun.protect
+          ~finally:(fun () -> App.kept_header := None)
+          (fun () ->
+            App.kept_header := Some cookie;
+            check_header (get target) "set-cookie" [ snd cookie ];
+            App.kept_header := None;
+            let loads = !App.kept_loads in
+            check_header (get target) "set-cookie" [];
+            Alcotest.(check int) "rendered again" (loads + 1) !App.kept_loads) );
+    ( "in dev mode the 500 page shows the error; else it does not",
+      fun () ->
+        let r = get ~config:(config_with ~dev:true ()) "/boom" in
+        check_status r 500;
+        check_true "the message" (contains r.body "loader secret");
+        check_true "the dev script" (contains r.body "/_yuka/dev");
+        check_true "not in production" (not (contains (get "/boom").body "loader secret")) );
+  ]
+
 let request_api =
   let module R = Server.Request in
   let json_error = function
@@ -3341,6 +3421,7 @@ let () =
       ("speculation", cases speculation);
       ("layout values", cases layout_values);
       ("request api", cases request_api);
+      ("before and added headers", cases before);
       ("base", cases based);
       ("csp", cases csp);
       ("i18n", cases i18n);

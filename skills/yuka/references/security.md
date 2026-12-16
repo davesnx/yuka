@@ -135,9 +135,17 @@
   name changed. The value is not encrypted: do not put a secret in it. A
   signed value has no time limit of its own: a copy stays valid until the
   secret changes, whatever its `max_age`.
-- Pages, loaders, guards, actions and form actions cannot set a cookie.
-  Set it in a handler (`Router.get`, `Router.post`), or in the browser
-  with `Browser.set_cookie`, which cannot set `HttpOnly`.
+- A guard, a loader, an action or a form action sets a cookie with
+  `Server.Request.add_header request header`, where `header` is the result
+  of `Server.Cookie.set`. An answer with such a cookie is never sent with
+  a shared `cache-control`, and a `keep` rule does not keep it.
+  `Browser.set_cookie` sets a cookie in the browser; it cannot set
+  `HttpOnly`.
+- `Yuka_server.Flash` keeps its message in a signed cookie for one hour.
+  The person can read the value, so do not put a secret in it.
+- With `~trust_proxy:true`, `yuka-server` uses the `x-request-id` header
+  of the request. Set it only behind a proxy that writes or removes that
+  header: else a client chooses the id in your log.
 
 ## Content-Security-Policy
 

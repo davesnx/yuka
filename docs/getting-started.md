@@ -218,6 +218,53 @@ signs the cookie and the CSRF tokens:
 - A page that does not ask for the session or a CSRF token gets no
   `set-cookie`, so it can be cached.
 
+### Cookies and messages for the next page
+
+A guard, a loader, an action or a form action adds a header to its answer
+with `Server.Request.add_header`. With `Server.Cookie.set`, the header
+sets a cookie:
+
+```ocaml
+let remember request theme =
+  Result.map
+    (Yuka.Server.Request.add_header request)
+    (Yuka.Server.Cookie.set ~max_age:31536000 "theme" theme)
+```
+
+`Yuka_server.Flash` gives a message to the next page, for example after a
+form that redirects. The action sets it, and the loader of the next page
+takes it:
+
+```ocaml
+(* in the form action *)
+Yuka_server.Flash.set sessions request "Saved"
+
+(* in the loader *)
+let message = Yuka_server.Flash.take sessions request
+```
+
+`set` gives `Error` for a message that does not fit in a cookie. `take`
+removes the message. A prefetch does not take it.
+
+### Code before each request
+
+`~before` of the config runs before everything else: pages, handlers,
+actions, files and the live socket. `Some response` is the answer, and
+`None` lets Yuka answer:
+
+```ocaml
+let before request =
+  if Sys.file_exists "maintenance" && Yuka.Server.Request.path request <> "/health"
+  then
+    Yuka.Async.map Option.some
+      (Yuka.Server.text ~status:503 "Back soon")
+  else Yuka.Async.return None
+
+let config = Yuka.Server.config ~assets ~before ()
+```
+
+For a check of some routes, use `~guard` of the route or of its group.
+
 ### Your own routes on the server
 
 `Yuka_server.handler` gives a function that answers one request. Write a
@@ -239,6 +286,11 @@ let () = Lwt_main.run (Yuka_server.serve ~port:8080 handler)
 ```
 
 The server has no TLS and no HTTP/2: put a proxy in front for those.
+
+Each answer has an `x-request-id` header. The log line of the request ends
+with the same id, and `Yuka_server.request_id request` gives it to the
+app. Behind a proxy that sets this header, give `~trust_proxy:true` to
+use the id of the proxy.
 
 ### Run on Dream
 
@@ -270,7 +322,7 @@ value, so you can group them, or read a trace header with
 ```ocaml
 let on_event : Yuka.Server.event -> unit = function
   | Render_end { request; status; seconds; _ } ->
-      Dream.log "%s %d %.1f ms" (Yuka.Server.Request.path request) status (seconds *. 1000.)
+      Printf.printf "%s %d %.1f ms\n%!" (Yuka.Server.Request.path request) status (seconds *. 1000.)
   | _ -> ()
 
 let config = Yuka.Server.config ~assets ~on_event ()
@@ -280,7 +332,8 @@ The function runs on the request path. Keep it short. When it raises an
 exception, Yuka logs the exception and the request continues. Without
 `~on_event`, Yuka does not read the clock.
 
-With `~dev:true`, each answer has a `Server-Timing` header with the
+With `~dev:true`, a 500 page shows the error message in place of your
+`~error` page, and each answer has a `Server-Timing` header with the
 durations of the route match, the guards, the loaders, the action and
 the render. The Network panel of the browser developer tools shows them.
 
