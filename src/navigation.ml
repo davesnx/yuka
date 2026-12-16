@@ -168,6 +168,7 @@ type overlay = {
   key : string;
   under : string;
   url : string;
+  route : string;
   title : string;
   focus : Host.node;
   direct : bool;
@@ -428,6 +429,7 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
                   key;
                   under = !shown_key;
                   url = !loaded;
+                  route = !Platform.shown;
                   title = Navigation_web.title ();
                   focus = Navigation_web.active ();
                   direct = not replace;
@@ -632,18 +634,18 @@ let on_popstate _ =
     cancel_pending ();
     incr nav;
     set_idle ();
+    let elsewhere = Host.current_url () <> !loaded in
+    loaded := Host.current_url ();
     Option.iter
       (fun o ->
         hide ();
         unfollow (fun _ -> false);
+        if closing then Platform.show o.route else if elsewhere then Platform.moved ();
         Navigation_web.set_title o.title;
         Navigation_web.refocus o.focus;
         on_out ())
       shown;
-    if Host.current_url () <> !loaded then begin
-      loaded := Host.current_url ();
-      Platform.moved ()
-    end;
+    if elsewhere && Option.is_none shown then Platform.moved ();
     if not closing then Navigation_web.scroll_to y
   end
   else
