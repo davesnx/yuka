@@ -458,6 +458,7 @@ let assets =
 - [`router.md`](router.md): routes, params, loaders, guards and links.
 - [`islands.md`](islands.md): `<Yuka.Client>`, props, start strategies and
   children.
-- [`state.md`](state.md): State, memos, effects and when updates run.
+- [`state.md`](state.md): State, memos and when updates run.
+- [`effects.md`](effects.md): effects, their cleanup and their timing.
 - [`data.md`](data.md): actions, forms, remote data, live data, `Await`
   and `Catch`.
