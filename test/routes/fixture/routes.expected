@@ -159,6 +159,7 @@ let find (meth : Yuka.Router.meth) (path : string list)
       | None -> Yuka.Router.Missing
       | Some p1 -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/issue/" (Yuka.Router.segment (Yuka.Router.Param.encode Params.issue_id_param p1)); kind = `Permanent })
   | [ "go"; p1 ] -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/blog?next=/" (Yuka.Router.encode p1); kind = `Temporary }
+  | [ "out"; p1 ] -> Yuka.Router.Redirect { location = Yuka.Router.encode p1; kind = `Temporary }
   | [ "issue"; p1; "close" ] -> (
       match meth with
       | `POST -> (

@@ -48,7 +48,7 @@ let escaped text =
   let rec tildes i = if i < n && text.[i] = '~' then tildes (i + 1) else i in
   match String.sub text (tildes 0) (n - tildes 0) with "" | "." | ".." -> true | _ -> false
 
-let segment text = percent_encode "!$&'()*+,;=:@" (if escaped text then "~" ^ text else text)
+let segment text = percent_encode "!$&'()*+,=:@" (if escaped text then "~" ^ text else text)
 
 let of_segment text =
   if text <> "" && text.[0] = '~' && escaped text then String.sub text 1 (String.length text - 1)

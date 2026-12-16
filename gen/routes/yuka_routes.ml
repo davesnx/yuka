@@ -54,7 +54,7 @@ let percent_encode extra text =
   Buffer.contents b
 
 let encode = percent_encode ""
-let encode_segment = percent_encode "!$&'()*+,;=:@"
+let encode_segment = percent_encode "!$&'()*+,=:@"
 
 let is_ident_char = function
   | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
@@ -823,7 +823,7 @@ let redirect segs permanent target =
          (fun in_path p ->
            if String.length p > 1 && p.[0] = ':' then (in_path, param ~in_path p)
            else (in_path && not (String.contains p '?' || String.contains p '#'), Lit p))
-         true
+         (not (String.starts_with ~prefix:":" target))
     |> snd
     |> List.fold_left (fun acc p -> match acc with [] -> [ p ] | _ -> acc @ [ Lit "/"; p ]) []
   in

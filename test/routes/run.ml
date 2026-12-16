@@ -111,7 +111,7 @@ let href_cases =
     t "params are encoded" (fun () ->
         check_href "string" "/blog/a%2Fb%20c%3F%23%C3%A9"
           (Post { slug = "a/b c?#\xc3\xa9"; lang = None });
-        check_href "path characters" "/blog/!$&'()*+,;=:@-._~" (Post { slug = "!$&'()*+,;=:@-._~"; lang = None });
+        check_href "path characters" "/blog/!$&'()*+,%3B=:@-._~" (Post { slug = "!$&'()*+,;=:@-._~"; lang = None });
         check_href "search keeps them encoded" "/blog/@?lang=%21%24%26%27%28%29%2A%2B%2C%3B%3D%3A%40"
           (Post { slug = "@"; lang = Some "!$&'()*+,;=:@" });
         check_href "int" "/page/-5" (Page_n { n = -5 });
@@ -304,6 +304,9 @@ let find_cases =
         check lookup "a param in the query is one value"
           (Router.Redirect { location = "/blog?next=/a%26admin%3D1%2B%40"; kind = `Temporary })
           (find "/go/a&admin=1+@");
+        check lookup "a param at the start is not a scheme"
+          (Router.Redirect { location = "http%3Aevil.com"; kind = `Temporary })
+          (find "/out/http:evil.com");
         check lookup "a param in the fragment"
           (Router.Redirect { location = "/issue/YUK-7/json#/a%26b/%40"; kind = `Temporary })
           (find "/go-issue/YUK-7/a&b/@");
