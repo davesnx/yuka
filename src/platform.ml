@@ -16,7 +16,15 @@ let render_key = "__yukaRender"
 let answered : (int -> navigated -> unit) ref = ref (fun _ _ -> ())
 let cleared : (unit -> unit) ref = ref ignore
 let kept : string list ref = ref []
-let moved : (unit -> unit) ref = ref ignore
+let shown = ref ""
+let on_moved : (unit -> unit) ref = ref ignore
+
+let show url =
+  shown := url;
+  !on_moved ()
+
+let moved () = show (Host.current_url ())
+let started () = if String.equal !shown "" then moved ()
 
 let target e = Host.target_element (Web.DOM.Event.target e)
 

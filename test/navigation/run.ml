@@ -1405,14 +1405,12 @@ let rt_view () =
   let r = Yuka.runtime_route_current rt_find in
   element "b" [] [ hole (fun () -> text (rt_show (State.get r))) ]
 
-let route_script url = {|<script type="application/json" data-yuka-context="route" data-name="yuka.route">"|} ^ url ^ {|"</script>|}
-
 let route_page () =
   Yuka.stop ();
   set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
   set_body
-    ({|<nav><a id="two" href="/two">two</a></nav><yuka-island data-name="Rt" data-id="i1" style="display:contents" data-ctx="yuka.route=route"><b>start 1</b></yuka-island>|}
-    ^ route_script "/start?x=1" ^ props "i1"
+    ({|<nav><a id="two" href="/two">two</a></nav><yuka-island data-name="Rt" data-id="i1" style="display:contents"><b>start 1</b></yuka-island>|}
+    ^ props "i1"
     ^ {|<yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p></yuka-outlet>|});
   capture_warn ();
   render ~islands:(runtime_registry [ runtime_entry ~name:"Rt" (fun _ -> Ok rt_view) ]) ()
@@ -1422,10 +1420,9 @@ let route_island finish =
   route_page ();
   check "an island reads the route, no hydration mismatch" "start 1|" (attr_text "b" ^ "|" ^ warns ());
   ignore (click "#two" "");
-  resolve_headers 0 (route_script "/two" ^ {|<p id="new">new</p>|}) 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  resolve_headers 0 {|<p id="new">new</p>|} 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
   tick (fun () ->
       check "a layout island follows a navigation with no island in the outlet" "two" (attr_text "b");
-      check "one route script in the document" "1" (ints (count_selector {|script[data-yuka-context="route"]|}));
       finish ())
 
 let route_replace_push finish =
@@ -1474,6 +1471,64 @@ let route_push_back_scroll finish =
           finish ())
         100)
 
+let wake : string -> unit =
+  [%mel.raw {|function (sel) { document.querySelector(sel).dispatchEvent(new window.Event("focusin", { bubbles: true })) }|}]
+
+let start_late () = render ~islands:(runtime_registry [ runtime_entry ~name:"Rt" (fun _ -> Ok rt_view) ]) ()
+
+let late_page () =
+  Yuka.stop ();
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<nav><a id="two" href="/two">two</a></nav><yuka-island data-name="Rt" data-id="i1" data-start="interaction" style="display:contents"><b>start 1</b></yuka-island>|}
+    ^ props "i1"
+    ^ {|<yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p></yuka-outlet>|});
+  capture_warn ();
+  start_late ()
+
+let route_late_replace_url finish =
+  setup "";
+  late_page ();
+  Browser.replace_url "/start?x=9";
+  wake "b";
+  check "late island after replace_url keeps the route of its HTML" "start 1|" (attr_text "b" ^ "|" ^ warns ());
+  finish ()
+
+let route_late_back ?(again = false) finish =
+  setup "";
+  late_page ();
+  ignore (click "#two" "");
+  until "the navigation code loads" (fun () -> calls () = 1) (fun () ->
+  resolve_headers 0
+    ({|<yuka-island data-name="Rt" data-id="L0-i1" data-start="interaction" style="display:contents"><b>two</b></yuka-island>|} ^ props "L0-i1")
+    200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  until "the page two shows" (fun () -> count_selector "yuka-outlet yuka-island" = 1) (fun () ->
+      back (fun () ->
+          check "Back is still loading" "2" (ints (calls ()));
+          if again then start_late ();
+          wake "yuka-outlet b";
+          check "late island during Back shows the route of the page on screen" "two|" (attr_text "yuka-outlet b" ^ "|" ^ warns ());
+          finish ())) 100) 100
+
+let make_focused : string -> unit = [%mel.raw {|function (sel) { const b = document.querySelector(sel); b.setAttribute("tabindex", "0"); b.focus() }|}]
+let focus_wakes : unit -> unit =
+  [%mel.raw {|function () { const b = document.querySelector("b"), f = b.focus; b.focus = function (o) { f.call(b, o); b.dispatchEvent(new window.Event("focusin", { bubbles: true })) } }|}]
+
+let route_late_overlay finish =
+  setup "";
+  late_page ();
+  make_focused "b";
+  focus_wakes ();
+  Browser.replace_url "/start?x=9";
+  ignore (click "#two" "");
+  until "the navigation code loads" (fun () -> calls () = 1) (fun () ->
+      overlay_answer 0 {|<p id="ov">ov</p>|};
+      until "the overlay shows" (fun () -> count_selector "yuka-overlay #ov" = 1) (fun () ->
+          Browser.replace_url "/start?x=9";
+          back (fun () ->
+              check "an island that the focus starts gets the route of the background" "start 1|" (attr_text "b" ^ "|" ^ warns ());
+              finish ())) 100) 100
+
 let focus_on : string -> unit = [%mel.raw "function (sel) { document.querySelector(sel).focus() }"]
 
 let focused : unit -> string =
@@ -1485,7 +1540,7 @@ let route_overlay finish =
   route_page ();
   focus_on "#two";
   ignore (click "#two" "");
-  resolve_headers 0 (route_script "/two" ^ {|<p id="ov">ov</p>|}) 200
+  resolve_headers 0 {|<p id="ov">ov</p>|} 200
     [| ("yuka-layer", "overlay"); ("yuka-build", "b1") |];
   tick (fun () ->
       check "the route is the overlay's while it shows" "two" (attr_text "b");
@@ -1493,9 +1548,8 @@ let route_overlay finish =
       back (fun () ->
           check "Back: the route of the background, no request" "start 1 1" (attr_text "b" ^ " " ^ ints (calls ()));
           check "the focus comes back" "two" (focused ());
-          check "one route script in the document" "1" (ints (count_selector {|script[data-yuka-context="route"]|}));
           forward (fun () ->
-              resolve_headers 1 (route_script "/two" ^ {|<p id="ov">ov</p>|}) 200
+              resolve_headers 1 {|<p id="ov">ov</p>|} 200
                 [| ("yuka-layer", "overlay"); ("yuka-build", "b1") |];
               tick (fun () ->
                   check "Forward: the overlay's route again" "two" (attr_text "b");
@@ -5671,6 +5725,10 @@ let () =
   run
     (match argument () with
     | "back" -> [ ("back and forward before the navigation code loads", cold_back_forward) ]
+    | "late-replace" -> [ ("an island that starts after Browser.replace_url gets the route of its page", route_late_replace_url) ]
+    | "late-back" -> [ ("an island that starts while Back loads gets the route of the page on screen", fun finish -> route_late_back finish) ]
+    | "late-again" -> [ ("a second render while Back loads keeps the route of the page on screen", fun finish -> route_late_back ~again:true finish) ]
+    | "late-overlay" -> [ ("an island that the focus starts when an overlay closes gets the route of the background", route_late_overlay) ]
     | "push" -> [ ("Back after Routes.push before the navigation code loads restores the scroll", cold_route_push_back_scroll) ]
     | "hover" ->
         [ ("a data-yuka-prefetch=visible link does not load the navigation code", marked_link_loads_nothing);

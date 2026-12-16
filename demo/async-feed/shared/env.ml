@@ -1,5 +1,6 @@
 let default_zone () = "UTC"
 let valid_zone zone = zone = "UTC"
+let cookie _ = None
 let short ~zone:_ time = Clock.utc time
 let day ~zone:_ time = Clock.utc_day time
 let weekday ~zone:_ time = Clock.utc_weekday time

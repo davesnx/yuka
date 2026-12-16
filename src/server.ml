@@ -83,7 +83,7 @@ let broken session items =
          | Types.Pending_async _ | Types.Pending_answer _ -> None)
        items)
 
-let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready ?frame ?keep
+let drive ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ?context ?on_ready ?frame ?keep
     ?(shown = false) ~timeout ~sleep build ~on_shell ~on_fill ~on_value =
   let session = Printer.session ~streaming:true ~islands_only:true in
   session.context <- context;
@@ -93,7 +93,6 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?f
   session.entry <- entry;
   session.current <- current;
   session.id_prefix <- id_prefix;
-  session.route_printed <- route_printed;
   session.id_scope <- id_prefix ^ "p-";
   let frame =
     match frame with
@@ -302,7 +301,7 @@ type page =
 let line (json : Json.t) = Json.to_string json ^ "\n"
 let part id html = line (`List [ `String id; `String html ])
 
-let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~sleep build =
+let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?form ?csrf ?context ?frame ?keep ~sleep build =
   let document = ref "" and values = Buffer.create 64 and streaming = ref false in
   let early = ref [] in
   let writer = ref (fun piece ->
@@ -331,7 +330,7 @@ let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix 
         resolve (Streamed { shell = !document ^ Buffer.contents values ^ failed; fills; rest }))
   in
   let driven_result =
-    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~timeout ~sleep
+    drive ?preload ?entry ?current ?id_prefix ?form ?csrf ?context ?frame ?keep ~timeout ~sleep
       ?on_ready:(if stream then Some (fun ~fills ~failed -> if !driven then send_shell ~fills ~failed else ready := Some (fills, failed)) else None)
       (fun () -> build ())
       ~on_shell:(fun ~fills:_ ~failed:_ shell ->
