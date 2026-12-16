@@ -677,7 +677,7 @@ let mount_element pos tag attrs children =
     else if svg then Web.DOM.Document.createElementNS ~namespace:svg_ns ~name:tag pos.doc
     else Web.DOM.Document.createElement tag pos.doc
   in
-  let attrs = if is_adopted then (!keep_hook) el tag attrs [@u] else attrs in
+  let attrs = (!keep_hook) el tag attrs [@u] in
   let inner_svg = svg && tag <> "foreignObject" in
   let inner =
     if is_adopted then { pos with parent = el; cur = first_child el; svg = inner_svg }
@@ -706,6 +706,26 @@ let use_url_check () = url_hook := fun [@u] tag name v -> Url.check ~tag ~log:Ty
 let use_element () =
   use_url_check ();
   element_hook := fun [@u] pos tag attrs children -> mount_element pos tag attrs children
+
+let bind_property el tag = function
+  | Dynamic (name, f) when Types.is_property name ->
+      let name = String.sub name 1 (String.length name - 1) and tag = Host.lowercase tag in
+      if (not (String.contains tag '-')) && Url.checked ~tag (Host.lowercase name) then
+        invalid_arg ("Yuka: refused property " ^ name ^ " of " ^ tag);
+      Base.run_effect Scheduler.queue (fun () -> Option.iter (fun v -> Host.set_prop el name (Js.Json.parseExn v)) (f ()));
+      false
+  | _ -> true
+
+let props_hook = ref None
+
+let use_props () =
+  let next = !keep_hook in
+  match !props_hook with
+  | Some hook when hook == next -> ()
+  | _ ->
+      let hook = fun [@u] el tag attrs -> next el tag (List.filter (bind_property el tag) attrs) [@u] in
+      props_hook := Some hook;
+      keep_hook := hook
 
 let use_await () =
   await_hook := { run = (fun [@u] pos async loading failed render -> mount_await pos async loading failed render) }

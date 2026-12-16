@@ -70,6 +70,13 @@ let hole_attr_unchecked name f =
   Dynamic (name, f)
 let on name handler = Handler (name, handler)
 
+let prop name codec f =
+  let lower = Host.lowercase name in
+  if (not (Url.valid_name name)) || lower = "innerhtml" || lower = "outerhtml" then
+    invalid_arg ("Yuka: refused property name " ^ name);
+  Client.use_props ();
+  Dynamic ("/" ^ name, fun () -> if Host.in_browser then Some (Json.to_string (Codec.encode codec (f ()))) else None)
+
 let each_array ?(equal = Signal.same) ~key items render =
   Kind.of_node (Each { items; key; equal; render = Kind.fn render })
 

@@ -1822,6 +1822,15 @@ let server_event_detail () =
   | Error message ->
       Alcotest.(check string) "message" "Event.detail: there is no event on the server" message
 
+let server_prop () =
+  let card =
+    Yuka.element "user-card"
+      [ Yuka.attr "label" "card"; Yuka.prop "user" Yuka.Codec.int (fun () -> Alcotest.fail "read on the server") ]
+      []
+  in
+  Alcotest.(check string) "html" {|<user-card label="card"></user-card>|}
+    (Yuka.Private.render_html (fun () -> Yuka.Private.node card))
+
 let () =
   Alcotest.run "yuka"
     [
@@ -1844,5 +1853,6 @@ let () =
       ("island loading", loading_cases);
       ("css", css_cases);
       ("event", [ Alcotest.test_case "Event.detail on the server is an Error" `Quick server_event_detail ]);
+      ("prop", [ Alcotest.test_case "the server prints nothing and does not read the value" `Quick server_prop ]);
       ("scheduler", List.map (fun (name, case) -> Alcotest.test_case name `Quick case) Scheduler_cases.all);
     ]
