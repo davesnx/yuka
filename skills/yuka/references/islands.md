@@ -238,7 +238,7 @@ The `start` prop says when the browser downloads and starts the island:
 | `start` | Download | Start |
 |---|---|---|
 | `` `Load `` (default) | when the page opens | when the page opens |
-| `` `Idle `` | when the page opens | when the browser is idle |
+| `` `Idle `` | when the page opens | when the browser is idle, or after 2 seconds |
 | `` `Visible `` | when the page opens | when the island is visible |
 | `` `Interaction `` | when the page opens | at the first pointer, focus or touch event inside it |
 | `` `Lazy trigger `` | at `trigger` | at `trigger` |

@@ -6,6 +6,7 @@ First release on opam.
 
 ### yuka
 
+- An island with `` start=`Idle `` starts 2 seconds after the page opens when the browser is never idle. On a slow device it could wait with no end.
 - In a batch, a read through a chain of `Yuka.State.select` gives the new answer. It could give the old one until the end of the batch.
 - Less work for State and lists: repeated writes to a State in a batch go through its readers one time, a read of a memo visits each pending selector one time, and `Yuka.each` asks the key of each item one time when it mounts.
 - `Yuka.Server.config ~fonts` puts the `@font-face` rule and the preload of each `Yuka.Server.font` in the head of each page. The default `font-display: optional` does not move the text. `yuka assets` copies `.woff2` files with a hash in the name and prints their URLs.
