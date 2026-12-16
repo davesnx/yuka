@@ -368,7 +368,41 @@ let valid_base base =
      && base.[0] = '/'
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
-let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(head = "") ?(timeout = 10.)
+type font = { family : string; weight : string; style : string; display : string; preload : bool; src : string }
+
+let font ?(weight = "400") ?(style = `Normal) ?(display = `Optional) ?(preload = true) ~family src =
+  let check name ok value =
+    if value = "" || not (String.for_all ok value) then
+      invalid_arg (Printf.sprintf "Yuka.Server.font: %s %S is not valid" name value)
+  in
+  let word = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | ' ' | '-' | '_' -> true | _ -> false in
+  check "family" word family;
+  check "weight" word weight;
+  check "URL" (function '/' | '.' | ':' | '%' -> true | c -> word c && c <> ' ') src;
+  {
+    family;
+    weight;
+    style = (match style with `Normal -> "normal" | `Italic -> "italic");
+    display = (match display with `Optional -> "optional" | `Swap -> "swap");
+    preload;
+    src;
+  }
+
+let fonts_html ~base fonts =
+  let url f = Site.join base f.src in
+  let link f =
+    if f.preload then
+      Printf.sprintf {|<link rel="preload" as="font" type="font/woff2" href="%s" crossorigin>|} (url f)
+    else ""
+  in
+  let face f =
+    Printf.sprintf {|@font-face{font-family:"%s";font-weight:%s;font-style:%s;font-display:%s;src:url("%s") format("woff2")}|}
+      f.family f.weight f.style f.display (url f)
+  in
+  if fonts = [] then ""
+  else String.concat "" (List.map link fonts) ^ "<style>" ^ String.concat "" (List.map face fonts) ^ "</style>"
+
+let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(fonts = []) ?(head = "") ?(timeout = 10.)
     ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?before ?on_event ?(keep_bytes = 67_108_864) () =
   if not (valid_base base) then
     invalid_arg
@@ -397,7 +431,7 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
           else invalid_arg (Printf.sprintf "Yuka.Server.config: css file name %S is not one path segment" name))
         css;
     images;
-    head;
+    head = fonts_html ~base fonts ^ head;
     timeout;
     keep_bytes;
     bots = List.filter (fun b -> b <> "") (List.map String.lowercase_ascii bots);

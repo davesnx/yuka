@@ -56,6 +56,7 @@ let size s =
   else if has s 0 "\xff\xd8" then jpeg s 2
   else None
 
+let font_extension = ".woff2"
 let extensions = [ ".png"; ".jpg"; ".jpeg"; ".gif"; ".webp" ]
 
 let ident stem =
@@ -98,6 +99,12 @@ let image ~out ~widths path =
       let copies = List.map (resized ~out ~src:path ~name ~ext) (List.filter (fun w -> w < width) widths) in
       (name, src, width, height, List.sort (fun (_, a) (_, b) -> Int.compare a b) ((src, width) :: copies))
 
+let font ~out path =
+  let name = ident (Filename.remove_extension (Filename.basename path)) in
+  let data = read path in
+  if not (has data 0 "wOF2") then fail "%s: not a WOFF2 file" path;
+  (name, write out name font_extension data)
+
 let parse_widths text =
   List.map
     (fun w -> match int_of_string_opt (String.trim w) with Some n when n > 0 -> n | _ -> fail "--widths: %S is not a width in pixels" w)
@@ -108,11 +115,11 @@ let command =
   ( { Cli.name = "assets";
       usage =
         "usage: yuka assets --dir DIR --out DIR [--widths W,W...]\n\
-         Copy each PNG, JPEG, GIF and WebP file of the images directory to the output directory with a hash in its name, and print the OCaml module with one Yuka.Image.t per file.\n\
+         Copy each PNG, JPEG, GIF, WebP and WOFF2 file of the directory to the output directory with a hash in its name, and print the OCaml module with one Yuka.Image.t per image and the URL of each font.\n\
          With --widths and the vips command on PATH, also write a smaller copy for each width under the width of the file.";
       specs =
         [
-          ("--dir", Arg.Set_string dir, "DIR The directory of the images");
+          ("--dir", Arg.Set_string dir, "DIR The directory of the images and fonts");
           ("--out", Arg.Set_string out, "DIR The directory to write the files to, served at /_yuka/img/");
           ("--widths", Arg.Set_string widths, "W,W... Widths in pixels of the smaller copies (needs vips)");
         ] },
@@ -135,7 +142,7 @@ let main argv =
       if not (Sys.file_exists !out) then Sys.mkdir !out 0o755;
       let files =
         Sys.readdir !dir |> Array.to_list |> List.sort String.compare
-        |> List.filter (fun f -> f.[0] <> '.' && List.mem (String.lowercase_ascii (Filename.extension f)) extensions)
+        |> List.filter (fun f -> f.[0] <> '.' && List.mem (String.lowercase_ascii (Filename.extension f)) (font_extension :: extensions))
       in
       let names = List.map (fun f -> ident (Filename.remove_extension f)) files in
       List.iteri
@@ -143,7 +150,10 @@ let main argv =
           if List.exists (String.equal name) (List.filteri (fun j _ -> j < i) names) then
             fail "two files of %s give the name %s" !dir name)
         names;
-      let images = List.map (fun f -> image ~out:!out ~widths (Filename.concat !dir f)) files in
+      let fonts, images = List.partition (fun f -> String.lowercase_ascii (Filename.extension f) = font_extension) files in
+      let fonts = List.map (fun f -> font ~out:!out (Filename.concat !dir f)) fonts in
+      let images = List.map (fun f -> image ~out:!out ~widths (Filename.concat !dir f)) images in
+      List.iter (fun (name, url) -> Printf.printf "let %s = %S\n" name url) fonts;
       List.iter
         (fun (name, src, width, height, srcset) ->
           Printf.printf "let %s : Yuka.Image.t =\n  { Yuka.Image.src = %S; width = %d; height = %d;\n    srcset = [ %s ] }\n" name src

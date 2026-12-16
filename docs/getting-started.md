@@ -648,6 +648,40 @@ the file, `yuka assets` runs `vips thumbnail` and adds the copy to
 files, and the module stays correct. The copies are written at build
 time, so put `vips` on the build machine, not on the server.
 
+### Fonts
+
+`yuka assets` also copies the `.woff2` files of the directory, and prints
+the URL of each one with the name of its file. Give them to the config:
+
+```ocaml
+Yuka.Server.config ~assets ~images:"_build/default/shared/img"
+  ~fonts:
+    [
+      Yuka.Server.font ~family:"Inter" ~weight:"100 900" Images.inter;
+      Yuka.Server.font ~family:"Inter" ~weight:"100 900" ~style:`Italic
+        ~preload:false Images.inter_italic;
+    ]
+  ()
+```
+
+```css
+body {
+  font-family: Inter, system-ui, sans-serif;
+}
+```
+
+- Each page gets the `@font-face` rule and a preload, so the browser asks
+  for the file before it reads the styles. The file comes from your
+  server, with no request to a font host.
+- The text does not move: when the file does not arrive in about 0.1
+  seconds, the page keeps the fallback font, and the next page uses the
+  file from the cache. To show the font as soon as it arrives instead,
+  give ``~display:`Swap``.
+- `~weight` is one weight (default `"400"`) or the range of a variable
+  font.
+- Yuka does not download fonts. Put the `.woff2` files in your repository,
+  with only the characters that you need.
+
 ### Accessibility warnings
 
 The ppx gives warning 22 (`[preprocessor]`) at an HTML tag in `.mlx`

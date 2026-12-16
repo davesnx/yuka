@@ -292,6 +292,25 @@ let assets =
         check_status r 404;
         Alcotest.(check (list (pair string string)))
           "served_dirs" [ ("/_yuka/app", "js"); ("/_yuka/img", "img") ] (Server.Prerender.served_dirs config) );
+    ( "fonts are preloaded under the base and do not move the text",
+      fun () ->
+        let src = "/_yuka/img/inter-1234.woff2" in
+        let fonts =
+          [ Server.font ~family:"Inter" ~weight:"100 900" src; Server.font ~family:"Mono" ~style:`Italic ~display:`Swap ~preload:false src ]
+        in
+        let r = get ~config:(config_with ~base:"/app" ~fonts ()) "/app/kept/1" in
+        check_status r 200;
+        check_true "preload"
+          (contains r.body {|<link rel="preload" as="font" type="font/woff2" href="/app/_yuka/img/inter-1234.woff2" crossorigin><style>|});
+        check_true "variable weight"
+          (contains r.body
+             {|@font-face{font-family:"Inter";font-weight:100 900;font-style:normal;font-display:optional;src:url("/app/_yuka/img/inter-1234.woff2") format("woff2")}|});
+        check_true "swap" (contains r.body {|font-family:"Mono";font-weight:400;font-style:italic;font-display:swap|});
+        Alcotest.(check int) "one preload" 1 (count r.body {|as="font"|});
+        let refused f = match f () with _ -> false | exception Invalid_argument _ -> true in
+        check_true "family" (refused (fun () -> Server.font ~family:{|a"}</style>|} src));
+        check_true "weight" (refused (fun () -> Server.font ~family:"a" ~weight:"1;" src));
+        check_true "URL" (refused (fun () -> Server.font ~family:"a" {|/x")|})) );
     ( "css names are decoded, other methods are 405, bad names are refused",
       fun () ->
         let config = config_with ~css:[ ("a b.css", "x") ] () in
