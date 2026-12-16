@@ -13,6 +13,7 @@ let[@client] make () =
         <label for_="attach-file">"File (at most 64,000 bytes)"</label>
         <input id="attach-file" type_=`file name="file" />
         (Yuka.Form.field_error_view form `File (fun ~id message -> <p id class_="error">(Yuka.text message)</p>))
+        (Yuka.Form.form_errors_view form (fun message -> <p class_="error">(Yuka.text message)</p>))
         (Yuka.hole (fun () ->
            match Yuka.State.get (Yuka.Form.progress form) with
            | Some p -> <p class_="attach-progress">(Yuka.text (percent p))</p>
