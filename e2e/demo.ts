@@ -2074,7 +2074,7 @@ await step("6h. insights", async () => {
   await pg.waitForFunction(() => Number((document.querySelector('[data-metric="nodes"]')?.textContent ?? "").replace(/,/g, "")) === document.querySelectorAll("[data-chart] *").length).catch(() => {});
   const nodeCounts = await counted();
   check("6h.20 after a change the node counts are the counts of the page", nodeCounts.svg === nodeCounts.svgPage && nodeCounts.svg > hundredPoints && nodeCounts.dom === nodeCounts.domPage, JSON.stringify(nodeCounts));
-  const hud = pg.locator("aside[data-hud]");
+  const hud = pg.locator("[data-hud]");
   const toggle = hud.locator("button[aria-controls]");
   await pg.evaluate(() => { const m = document.querySelector(".main")!; m.scrollTop = m.scrollHeight; });
   const pinned = await hud.evaluate((element) => {
@@ -2099,7 +2099,7 @@ await step("6h. insights", async () => {
   await pg.waitForSelector("#insights-dates:popover-open");
   const narrow = await pg.evaluate(() => {
     const inside = (selector: string) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; };
-    return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, hud: inside("aside[data-hud]"), dialog: inside("#insights-dates"), animate: inside("button[data-animate]") };
+    return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, hud: inside("[data-hud]"), dialog: inside("#insights-dates"), animate: inside("button[data-animate]") };
   });
   check("6h.26 at 390 px nothing scrolls sideways and the panel, the range dialog and Animate fit", narrow.overflow <= 0 && narrow.hud && narrow.dialog && narrow.animate, JSON.stringify(narrow));
   await pg.keyboard.press("Escape");
