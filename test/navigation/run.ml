@@ -1490,7 +1490,7 @@ let route_overlay finish =
       back (fun () ->
           check "Back: the route of the background, no request" "start 1 1" (attr_text "b" ^ " " ^ ints (calls ()));
           check "the focus comes back" "two" (focused ());
-              forward (fun () ->
+          forward (fun () ->
               resolve_headers 1 {|<p id="ov">ov</p>|} 200
                 [| ("yuka-layer", "overlay"); ("yuka-build", "b1") |];
               tick (fun () ->

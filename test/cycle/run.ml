@@ -1544,7 +1544,7 @@ let navigation =
         check_header r "content-type" [ "text/html; charset=utf-8" ];
         check_header r "vary" [ "Yuka-Navigate, Yuka-Prefetch, Yuka-Overlay" ];
         check_header r "x-frame-options" [ "DENY" ];
-        Alcotest.(check string) "body, after the route script"
+        Alcotest.(check string) "body"
           "<p>plain</p>"
           r.body );
     ( "the deepest shared layout is the outlet",
