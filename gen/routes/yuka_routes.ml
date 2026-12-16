@@ -801,13 +801,16 @@ let found name segs search =
       @ [ "})" ]
 
 let redirect segs permanent target =
-  let param p =
+  let param ~in_path p =
     let name = String.sub p 1 (String.length p - 1) in
     let v = var segs name in
     match List.find (function Param (n, _) | Rest n -> n = name | Static _ -> false) segs with
-    | Param (_, Custom { param = m; _ }) -> Code (sprintf "Yuka.Router.segment (%s)" (custom_encode m v))
-    | Param (_, String) -> Code (sprintf "Yuka.Router.segment (Yuka.Router.of_segment %s)" v)
+    | Param (_, Custom { param = m; _ }) when in_path ->
+        Code (sprintf "Yuka.Router.segment (%s)" (custom_encode m v))
+    | Param (_, String) when in_path -> Code (sprintf "Yuka.Router.segment (Yuka.Router.of_segment %s)" v)
     | Param (_, ty) -> Code (to_url ty v)
+    | Rest _ when not in_path ->
+        Code (sprintf "Stdlib.String.concat \"/\" (Stdlib.List.map Yuka.Router.encode %s)" v)
     | Rest _ ->
         Code
           (sprintf
@@ -816,7 +819,12 @@ let redirect segs permanent target =
   in
   let pieces =
     String.split_on_char '/' target
-    |> List.map (fun p -> if String.length p > 1 && p.[0] = ':' then param p else Lit p)
+    |> List.fold_left_map
+         (fun in_path p ->
+           if String.length p > 1 && p.[0] = ':' then (in_path, param ~in_path p)
+           else (in_path && not (String.contains p '?' || String.contains p '#'), Lit p))
+         true
+    |> snd
     |> List.fold_left (fun acc p -> match acc with [] -> [ p ] | _ -> acc @ [ Lit "/"; p ]) []
   in
   [

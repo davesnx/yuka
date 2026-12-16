@@ -301,6 +301,12 @@ let find_cases =
         check lookup "catch-all keeps the escape"
           (Router.Redirect { location = "/docs/~/~~."; kind = `Temporary })
           (find "/old-docs/~/~~.");
+        check lookup "a param in the query is one value"
+          (Router.Redirect { location = "/blog?next=/a%26admin%3D1%2B%40"; kind = `Temporary })
+          (find "/go/a&admin=1+@");
+        check lookup "a param in the fragment"
+          (Router.Redirect { location = "/issue/YUK-7/json#/a%26b/%40"; kind = `Temporary })
+          (find "/go-issue/YUK-7/a&b/@");
         check lookup "static"
           (Router.Redirect { location = "/blog"; kind = `Temporary })
           (find ~meth:`DELETE "/legacy-blog"));
