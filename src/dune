@@ -8,6 +8,7 @@
   action
   answers
   async
+  async_memo
   async_reader
   base
   bridge
@@ -24,7 +25,6 @@
   island
   json_diff
   json_patch
-  kept
   kept
   live_server
   multipart

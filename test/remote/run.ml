@@ -383,6 +383,54 @@ let answers =
         Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
         Alcotest.(check bool) "timeout" true
           (contains (String.concat "" !chunks) {|{"error":{"kind":"network","message":"timeout"}}|}) );
+    ( "Async.memo: a query call in an island writes its answer",
+      fun () ->
+        reset ();
+        let html =
+          Server.to_string (fun () ->
+              runtime_island ~name:"Memo" ~props:`Null (fun () ->
+                  let r = Async.memo (fun () -> Action.call echo "m") in
+                  element "b" [] [ text (show (State.get r)) ]))
+        in
+        Alcotest.(check bool) "data in the HTML" true (contains html "<b>ready echo m</b>");
+        Alcotest.(check bool) "answer written" true
+          (contains html {|data-yuka-answer="r:echo &quot;m&quot;">{"ok":"echo m"}</script>|}) );
+    ( "Async.memo: a query call outside an island writes no answer",
+      fun () ->
+        reset ();
+        let html =
+          Server.to_string (fun () ->
+              let r = Async.memo (fun () -> Action.call echo "o") in
+              element "b" [] [ text (show (State.get r)) ])
+        in
+        Alcotest.(check bool) "data" true (contains html "<b>ready echo o</b>");
+        Alcotest.(check bool) "no answer" false (contains html "data-yuka-answer") );
+    ( "Async.memo: streaming a pending query call, then its full answer",
+      fun () ->
+        reset ();
+        let chunks = ref [] in
+        let write c =
+          chunks := c :: !chunks;
+          Async.return ()
+        in
+        let never _ =
+          let a, _, _ = Async.make () in
+          a
+        in
+        let p =
+          Private.stream ~sleep:never ~write (fun () ->
+              runtime_island ~name:"Memo" ~props:`Null (fun () ->
+                  let r = Async.memo (fun () -> Action.call gated "s") in
+                  element "b" [] [ text (show (State.get r)) ]))
+        in
+        let all () = String.concat "" (List.rev !chunks) in
+        Alcotest.(check bool) "pending element" true
+          (contains (all ()) {|data-yuka-answer="r:gated &quot;s&quot;" data-pending></script>|});
+        Alcotest.(check bool) "loading shown" true (contains (all ()) "<b>loading</b>");
+        settle 0 "S";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        Alcotest.(check bool) "full element later" true
+          (contains (all ()) {|data-yuka-answer="r:gated &quot;s&quot;">{"ok":"S"}</script>|}) );
     ( "settled render writes every answer",
       fun () ->
         reset ();

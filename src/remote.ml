@@ -89,30 +89,6 @@ let uses () =
 
 let listed name = Option.value (Host.table_get (uses ()) name) ~default:[]
 
-let refreshed () : int Host.table =
-  match Host.get_prop Web.DOM.document "__yukaRefreshed" with
-  | Some t -> t
-  | None ->
-      let t = Host.table () in
-      Host.set_prop Web.DOM.document "__yukaRefreshed" t;
-      t
-
-let every_key = ""
-
-let mark subject =
-  if Host.in_browser then begin
-    let t = refreshed () in
-    incr Platform.clock;
-    let full = Host.table_size t >= 200 in
-    if full then Host.table_clear t;
-    Host.table_set t (if full then every_key else subject) !Platform.clock
-  end
-
-let outdated name key sent =
-  let t = refreshed () in
-  let after subject = match Host.table_get t subject with Some at -> sent < at | None -> false in
-  after every_key || after name || after key
-
 let refresh ?retry name wanted =
   List.iter
     (fun wait -> wait ())
@@ -123,11 +99,11 @@ let refresh ?retry name wanted =
 let invalidated fields =
   let one : Json.t -> unit = function
     | `List [ `String name ] ->
-        mark name;
+        Answers.mark name;
         refresh name (fun _ -> true)
     | `List [ `String name; input ] ->
         let key = Answers.key name input in
-        mark key;
+        Answers.mark key;
         refresh name (String.equal key)
     | _ -> ()
   in
@@ -164,9 +140,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     let name = Action.name q in
     incr next_use;
     let id = !next_use in
-    let island = !Types.hydrating_island in
-    let render = match island with Some id -> Answers.render id | None -> None in
-    let own = match render with Some r -> r.sent | None -> 0 in
+    let source = Answers.source () in
     let generation = ref 0 and stop = ref ignore and current = ref None and first = ref true in
     let cancel () =
       incr generation;
@@ -195,41 +169,15 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
       State.set base (Status.Loading (Status.data (State.peek base)));
       if not read then attempt g input 1
       else
-        let key = Answers.key name input in
-        let find () = if outdated name key own then Answers.Absent else Answers.find ?island ?render key in
-        match find () with
-        | Answers.Found r -> embedded g input r
-        | Answers.Absent -> attempt g input 1
-        | Answers.Pending on_end ->
-            let waiting = ref true in
-            let read () =
-              if !waiting then
-                match find () with
-                | Answers.Found r ->
-                    !stop ();
-                    embedded g input r
-                | Answers.Absent ->
-                    !stop ();
-                    attempt g input 1
-                | Answers.Pending _ -> ()
-            in
-            let stop_watch =
-              Host.watch_added (fun _ ->
-                  read ();
-                  not !waiting)
-            in
-            let stop_end = on_end read in
-            stop :=
-              fun () ->
-                waiting := false;
-                stop_watch ();
-                stop_end ()
+        Answers.read source ~stop name (Answers.key name input) (function
+          | Some r -> embedded g input r
+          | None -> attempt g input 1)
     in
-    let committed () = match !current with Some (key, _) -> mark key | None -> () in
+    let committed () = match !current with Some (key, _) -> Answers.mark key | None -> () in
     let refetch () =
       match !current with
       | Some (key, _) ->
-          mark key;
+          Answers.mark key;
           refresh ~retry name (String.equal key)
       | None -> ()
     in
@@ -253,7 +201,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
         end);
     let adopt sent key r =
       match !current with
-      | Some (k, input) when String.equal k key && sent >= own && not (outdated name key sent) ->
+      | Some (k, input) when String.equal k key && sent >= source.sent && not (Answers.outdated name key sent) ->
           cancel ();
           embedded !generation input r
       | _ -> ()
@@ -281,7 +229,7 @@ let state r = r.state
 let refetch (r : _ t) = r.refetch ()
 
 let invalidate (q : (_, _, [ `Query ]) Action.t) =
-  mark (Action.name q);
+  Answers.mark (Action.name q);
   refresh (Action.name q) (fun _ -> true)
 
 let optimistic ?commit r ~change run =
