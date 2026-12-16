@@ -547,6 +547,28 @@ the file, `yuka assets` runs `vips thumbnail` and adds the copy to
 files, and the module stays correct. The copies are written at build
 time, so put `vips` on the build machine, not on the server.
 
+### Accessibility warnings
+
+The ppx gives warning 22 (`[preprocessor]`) at an HTML tag in `.mlx`
+for these problems:
+
+- An `<img>` has no `alt`. Write `alt=""` when the image is decoration.
+- An HTML tag that is not interactive has `on_click`, but no `role` and
+  `tabindex`. A keyboard cannot use it. Use `<button>`, or add `role` and
+  `tabindex`. `<a>`, `<area>`, `<button>`, `<details>`, `<input>`,
+  `<option>`, `<select>`, `<summary>` and `<textarea>` are interactive.
+  A tag with `aria_hidden` and an SVG tag such as `<g>` get no warning.
+  Nor does a part of a widget that keeps the focus itself, with
+  `aria_activedescendant`: the role `option`, `menuitem`,
+  `menuitemcheckbox`, `menuitemradio`, `treeitem`, `gridcell`, `row` or
+  `tab`, written in the tag.
+- A `<label>` has no `for_` and no control in it: no `<button>`, `<input>`,
+  `<meter>`, `<output>`, `<progress>`, `<select>`, `<textarea>` or
+  component tag.
+
+In the dune `dev` profile, a warning is an error. To stop these warnings
+in one file, write `[@@@warning "-22"]` at its top.
+
 ## Next
 
 - [`router.md`](router.md): routes, params, loaders, guards and links.
