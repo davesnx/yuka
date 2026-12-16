@@ -197,13 +197,13 @@ let render ?islands ?navigation ?transitions ?on_error ?root () =
       (match root with Some r -> Client.render_root r | None -> ());
       match islands with
       | Some { Client.start } ->
-          Platform.moved ();
           start ((match navigation with Some n -> n | None -> true), transitions, on_error)
       | None -> ())
 
 let stop () =
   Client.stop_roots ();
-  Navigation_stub.stop ()
+  Navigation_stub.stop ();
+  Platform.shown := ""
 
 type runtime_template = Template.t
 type 'kind runtime_part = 'kind Template.part
@@ -238,6 +238,7 @@ let runtime_registry ?(lazy_entries = []) ?navigation:load entries =
   {
     Client.start =
       (fun (navigation, transitions, on_error) ->
+        Platform.started ();
         Option.iter (fun f -> Client.on_error := f) on_error;
         match load with
         | Some load when navigation ->
