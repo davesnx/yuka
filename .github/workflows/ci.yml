@@ -45,9 +45,11 @@ jobs:
         with:
           fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
 
-      - name: Find Homebrew libpq
+      - name: Find Homebrew libpq and OpenSSL
         if: runner.os == 'macOS'
-        run: echo "PKG_CONFIG_PATH=$(brew --prefix)/opt/libpq/lib/pkgconfig" >> "$GITHUB_ENV"
+        run: |
+          echo "PKG_CONFIG_PATH=$(brew --prefix)/opt/libpq/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$(brew --prefix openssl)/lib" >> "$GITHUB_ENV"
 
       - name: Install Oniguruma
         if: runner.os == 'Linux'
