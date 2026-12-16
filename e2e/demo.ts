@@ -2,9 +2,10 @@ import type { Page, Response } from "/home/me/workplace/davesnx/sancho.dev/node_
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { request } from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { connect } from "node:net";
-import { readFileSync, writeFileSync, openSync } from "node:fs";
+import { readFileSync, writeFileSync, openSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const playwrightPath =
   process.env.PLAYWRIGHT_CORE ??
@@ -52,6 +53,20 @@ const rowsBetween = (p: Page, low: number, high: number) =>
   }, [low, high]).catch(() => {});
 
 const browser = await chromium.launch({ headless: true });
+const cspViolations: string[] = [];
+const reportCsp = () =>
+  document.addEventListener("securitypolicyviolation", (e) => console.warn(`[csp] ${e.violatedDirective} ${e.blockedURI} ${e.sample}`), true);
+const newContext = browser.newContext.bind(browser);
+const collectCsp = async (ctx: Awaited<ReturnType<typeof newContext>>, violations: string[]) => {
+  await ctx.addInitScript(reportCsp);
+  ctx.on("page", (p: Page) =>
+    p.on("console", (m) => {
+      if (m.text().startsWith("[csp] ") || m.text().includes("Content Security Policy")) violations.push(`${p.url()} ${m.text()}`);
+    }),
+  );
+  return ctx;
+};
+browser.newContext = async (options?: Parameters<typeof newContext>[0]) => collectCsp(await newContext(options), cspViolations);
 const page: Page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
 const consoleErrors: string[] = [];
@@ -500,6 +515,15 @@ await step("3c. partial navigation", async () => {
   }));
   check("3c.3b the fills replace the skeleton in the outlet and every island there starts", filled.comments > 0 && filled.islands > 0, JSON.stringify(filled));
   check("3c.5 title changed", (await page.title()) === "YUK-3", await page.title());
+  const owned = await page.evaluate(() =>
+    Array.from(document.head.querySelectorAll("[data-yuka-head]"), (m) => `${m.getAttribute("name") ?? m.getAttribute("property")}=${m.getAttribute("content")}`).join("|"),
+  );
+  const issueTitle = (await page.locator(".issue-title").textContent())?.trim();
+  check(
+    "3c.5b the head tags with data-yuka-head are those of the new page, merged with the group defaults",
+    owned === `description=${issueTitle}|og:site_name=Yuka demo|og:title=${issueTitle}`,
+    owned,
+  );
   const focusState = () =>
     page.evaluate(() => {
       const a = document.activeElement!, outlet = document.querySelector("yuka-outlet")!;
@@ -750,6 +774,81 @@ await step("3m. scroll positions survive a reload and a cross-document Back", as
   await ctx.close();
 });
 
+await step("3c2. Content-Security-Policy nonce", async () => {
+  const pg = await browser.newPage();
+  const nonces: string[] = [];
+  for (const path of ["/issue/YUK-2", "/issue/YUK-2", "/about"]) {
+    const res = await pg.goto(base + path, { waitUntil: "networkidle" });
+    const policy = res?.headers()["content-security-policy"] ?? "";
+    const nonce = /^script-src 'nonce-([0-9a-f]{32})' 'strict-dynamic'; object-src 'none'; base-uri 'none'$/.exec(policy)?.[1] ?? "";
+    nonces.push(nonce);
+    const scripts = await pg.evaluate(() =>
+      [...document.scripts].filter((s) => !/json/.test(s.type)).map((s) => ({ nonce: s.nonce, attribute: s.getAttribute("nonce") })),
+    );
+    check(`3c2.1 ${path} has a nonce policy, and each script that the page keeps has its nonce`,
+      nonce !== "" && scripts.length > 0 && scripts.every((s) => s.nonce === nonce && s.attribute === ""), `${policy} ${JSON.stringify(scripts)}`);
+  }
+  check("3c2.2 each request gets a new nonce", new Set(nonces).size === 3, nonces.join(" "));
+  await pg.close();
+  const violations: string[] = [];
+  const ctx = await collectCsp(await newContext(), violations);
+  await ctx.route(base + "/about", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replace("</body>", "<script>window.__injected=1</script></body>") });
+  });
+  const injected = await ctx.newPage();
+  await injected.goto(base + "/about", { waitUntil: "networkidle" });
+  const ran = await injected.evaluate(() => (window as any).__injected === 1);
+  const reported = await until(() => violations.length > 0, 5000);
+  check("3c2.3 the policy holds and a violation is seen: an inline script with no nonce does not run and is reported", !ran && reported, `ran=${ran} ${violations.join(" | ")}`);
+  await ctx.close();
+});
+
+const serverProgram = (process.env.YUKA_E2E_SERVER ?? "").split(" ")[0];
+if (serverProgram === "") console.log("SKIP  3c3 no YUKA_E2E_SERVER (run through e2e/run.sh)");
+else await step("3c3. a prerendered page has a Content-Security-Policy with the hashes of its scripts", async () => {
+  const out = mkdtempSync(join(tmpdir(), "yuka_e2e_prerender_"));
+  const run = spawnSync(serverProgram, ["--prerender", out, ...(bundleMode ? ["--bundle"] : [])], { encoding: "utf8" });
+  check("3c3.0 the demo prerenders", run.status === 0, `${run.status} ${run.stderr}`);
+  let html = "";
+  try {
+    html = readFileSync(join(out, "about", "index.html"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+  const served = (body: string) => (route: any) =>
+    route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body });
+  const violations: string[] = [];
+  const ctx = await collectCsp(await newContext(), violations);
+  await ctx.route(base + "/about", served(html));
+  const pg = await ctx.newPage();
+  const res = await pg.goto(base + "/about", { waitUntil: "networkidle" });
+  const state = await pg.evaluate(() => ({
+    policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
+    theme: document.documentElement.getAttribute("data-theme"),
+    nonces: [...document.scripts].filter((s) => s.hasAttribute("nonce")).length,
+    rules: document.querySelectorAll('script[type="speculationrules"]').length,
+  }));
+  check(
+    "3c3.1 the file has no header and no nonce, its meta policy lists sha256 hashes, and its inline scripts run",
+    res?.headers()["content-security-policy"] === undefined
+      && /^script-src ('sha256-[A-Za-z0-9+/]+=*' )+'strict-dynamic'; object-src 'none'; base-uri 'none'$/.test(state.policy)
+      && state.theme !== null && state.nonces === 0 && state.rules === 1,
+    JSON.stringify(state),
+  );
+  await pg.waitForTimeout(500);
+  check("3c3.2 the prerendered page has no CSP violation", violations.length === 0, violations.join(" | "));
+  await pg.close();
+  await ctx.unroute(base + "/about");
+  await ctx.route(base + "/about", served(html.replace("</body>", "<script>window.__injected=1</script></body>")));
+  const injected = await ctx.newPage();
+  await injected.goto(base + "/about", { waitUntil: "networkidle" });
+  const ran = await injected.evaluate(() => (window as any).__injected === 1);
+  const reported = await until(() => violations.length > 0, 5000);
+  check("3c3.3 the meta policy holds: an inline script with no hash does not run and is reported", !ran && reported, `ran=${ran} ${violations.join(" | ")}`);
+  await ctx.close();
+});
+
 await step("3d. a page with no island loads no script", async () => {
   const pg = await browser.newPage();
   const scripts: string[] = [];
@@ -874,7 +973,7 @@ await step("3j. themes and the navigation progress bar", async () => {
   }
   const html = await (await fetch(base + "/")).text();
   const at = (needle: string) => html.indexOf(needle);
-  const script = html.slice(html.lastIndexOf("<script", at("yuka-demo-theme")), html.indexOf("</script>", at("yuka-demo-theme")));
+  const script = html.slice(html.indexOf(">", html.lastIndexOf("<script", at("yuka-demo-theme"))) + 1, html.indexOf("</script>", at("yuka-demo-theme")));
   check(
     "3j.2 one script in the head, before the stylesheet and the body, restores the theme, the code style and the settings",
     at("yuka-demo-theme") > 0 && at("yuka-demo-theme") < at('rel="stylesheet"') && at("yuka-demo-theme") < at("<body") && script.includes("yuka-demo-code-theme") && script.includes('["font-size",') && script.length < 700 && !html.includes("data-code-style"),
@@ -3055,6 +3154,7 @@ for (const f of streamFailures) {
   else failedRequests.push(`${f.line} (stream neither complete nor aborted by the page, page ${f.at})`);
 }
 check("12 no unexpected failed requests in whole run", failedRequests.length === 0, failedRequests.join(" | "));
+check("13 no Content-Security-Policy violation in whole run", cspViolations.length === 0, cspViolations.join(" | "));
 
 await browser.close();
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);

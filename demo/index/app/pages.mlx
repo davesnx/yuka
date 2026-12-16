@@ -290,7 +290,7 @@ h2{font-size:24px;letter-spacing:-.02em;font-weight:600;margin:0 0 8px}
 @media (prefers-reduced-motion:reduce){.card,.github{transition:none}}
 |}
 
-let head = {|<meta name="viewport" content="width=device-width, initial-scale=1"><style>|} ^ style ^ {|</style>|}
+let head = {|<style>|} ^ style ^ {|</style>|}
 
 let card demo : Yuka.server Yuka.element =
   <li>

@@ -877,7 +877,7 @@ let reviewed =
         check_header r "cache-control" [ "no-store" ] );
     ( "a prerender refuses a page with live state and has no dev script",
       fun () ->
-        let pre = Server.Prerender.config (config_with ~dev:true ~assets:modules ()) in
+        let pre = Server.Prerender.config ~sha256:Fun.id (config_with ~dev:true ~assets:modules ()) in
         let r = get ~config:pre ~headers:[ ("x-user", "ann") ] "/live" in
         check_status r 500;
         check_true "no state" (not (contains r.body "secret of ann"));
@@ -1639,6 +1639,38 @@ let navigation =
       fun () ->
         let r = nav "L0" "/find" in
         check_header r "yuka-title" [ "Caf%C3%A9%20%E2%9C%93" ] );
+    ( "lang and html attributes: on <html> in a document, in Yuka-Html in an outlet answer",
+      fun () ->
+        let shell = {|<!DOCTYPE html><html lang="es" data-theme="a&quot;b"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>|} in
+        check_true "streamed document" (String.starts_with ~prefix:shell (get "/find").body);
+        let r = nav "X0" "/find" in
+        check_true "full-document navigation answer" (String.starts_with ~prefix:shell r.body);
+        check_header r "yuka-html" [];
+        check_header (nav "L0" "/find") "yuka-html" [ "%20lang%3D%22es%22%20data-theme%3D%22a%26quot%3Bb%22" ];
+        check_header (nav "L0" "/plain") "yuka-html" [];
+        check_true "no attributes"
+          (String.starts_with
+             ~prefix:{|<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Plain</title>|}
+             (get "/plain").body) );
+    ( "typed head: the ~head of the groups merged below the page, escaped, in the document and in an outlet answer",
+      fun () ->
+        let tags =
+          {|<meta name="description" content="Item" data-yuka-head><meta name="robots" content="noindex" data-yuka-head><link rel="canonical" href="https://example.com/x?a=1&amp;b=&quot;2&quot;" data-yuka-head><link rel="alternate" hreflang="es" href="/es/x" data-yuka-head><meta property="og:image" content="/a.png" data-yuka-head><meta property="og:image" content="/b.png" data-yuka-head><meta property="og:title" content="Item &quot;2&quot;" data-yuka-head><meta name="twitter:card" content="summary" data-yuka-head><script type="application/ld+json" data-yuka-head>{"@type":"Organization","name":"\u003c/script>\u003cb>"}</script><script type="application/ld+json" data-yuka-head>{"@type":"Article"}</script>|}
+        in
+        let r = get "/org/acme/x/2" in
+        check_true "layout title" (contains r.body "<title>Org acme</title>");
+        check_true "merged tags in the head" (contains r.body ({|<meta name="yuka-prefetch" content="idle">|} ^ tags ^ {|<link rel="stylesheet"|}));
+        let r = nav "L0" "/org/acme/x/2" in
+        check_header r "yuka-title" [ "Org%20acme" ];
+        check_true "outlet answer starts with the tags" (String.starts_with ~prefix:("<template data-yuka-head>" ^ tags ^ "</template>") r.body);
+        let r = get ~headers:[ ("Yuka-Navigate", "L0"); ("Yuka-Overlay", "1") ] "/org/acme/x/2" in
+        check_true "no tags in an overlay answer" (not (contains r.body "data-yuka-head"));
+        let r = get "/org/acme/x/404" in
+        check_true "not found: own title" (contains r.body "<title>Org missing</title>");
+        check_true "not found: group tags"
+          (contains r.body {|<meta name="description" content="Org &lt;acme> &amp; co" data-yuka-head><meta name="robots" content="noindex" data-yuka-head>|});
+        check_true "no tags outside the group" (not (contains (get "/plain").body "data-yuka-head"));
+        check_true "no template outside the group" (not (contains (nav "L0" "/plain").body "data-yuka-head")) );
     ( "a streamed document has the build meta",
       fun () ->
         let r = get "/plain" in
@@ -2606,7 +2638,230 @@ let based =
         Alcotest.(check string) "no base target" "/plain" (Server.Prerender.target config "/plain") );
   ]
 
+let csp =
+  let with_csp ?(head = "") () = config_with ~assets:modules ~csp:`Nonce ~head () in
+  let policy r =
+    match header r "content-security-policy" with
+    | [ p ] -> p
+    | l -> Alcotest.failf "%d Content-Security-Policy headers" (List.length l)
+  in
+  let nonce_of r =
+    let p = policy r in
+    let start = String.length "script-src 'nonce-" in
+    match String.index_from_opt p start '\'' with
+    | Some stop when String.starts_with ~prefix:"script-src 'nonce-" p ->
+        Alcotest.(check string) "policy"
+          ("script-src 'nonce-" ^ String.sub p start (stop - start) ^ "' 'strict-dynamic'; object-src 'none'; base-uri 'none'")
+          p;
+        String.sub p start (stop - start)
+    | _ -> Alcotest.failf "policy %S" p
+  in
+  let script_tags body =
+    let lower = String.lowercase_ascii body in
+    let rec scan from acc =
+      match index (String.sub lower from (String.length lower - from)) "<script" with
+      | -1 -> List.rev acc
+      | i ->
+          let start = from + i in
+          let stop = String.index_from body start '>' in
+          scan (stop + 1) (String.sub body start (stop - start + 1) :: acc)
+    in
+    scan 0 []
+  in
+  let all_nonced nonce body =
+    let tags = script_tags body in
+    check_true "has scripts" (tags <> []);
+    List.iter
+      (fun tag ->
+        if contains tag {|type="application/json"|} then check_true ("no nonce on " ^ tag) (not (contains tag "nonce"))
+        else check_true ("nonce on " ^ tag) (contains tag (" nonce=\"" ^ nonce ^ "\"")))
+      tags
+  in
+  let hashed body =
+    let start = {|<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="script-src |} in
+    let at = index body start in
+    check_true "policy after the viewport meta" (at >= 0);
+    let from = at + String.length start in
+    let policy = String.sub body from (String.index_from body from '"' - from) in
+    check_true ("policy end " ^ policy)
+      (String.ends_with ~suffix:" 'strict-dynamic'; object-src 'none'; base-uri 'none'" policy);
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+    let decode s =
+      let b = Buffer.create 64 and bits = ref 0 and n = ref 0 in
+      String.iter
+        (fun c ->
+          match String.index_opt alphabet c with
+          | Some v ->
+              bits := (!bits lsl 6) lor v;
+              n := !n + 6;
+              if !n >= 8 then begin
+                n := !n - 8;
+                Buffer.add_char b (Char.chr ((!bits lsr !n) land 255))
+              end
+          | None -> ())
+        s;
+      Buffer.contents b
+    in
+    List.filter_map
+      (fun source ->
+        if String.starts_with ~prefix:"'sha256-" source then
+          Some (decode (String.sub source 8 (String.length source - 9)))
+        else None)
+      (String.split_on_char ' ' policy)
+  in
+  let streamed config value =
+    let a = Past.handler config Cycle_server.Yuka_routes.app (request "/slow") in
+    App.finish_slow value;
+    match Async.status a with Async.Done r -> r | _ -> Alcotest.fail "not done"
+  in
+  [
+    ( "every script of a page has the nonce of its header",
+      fun () ->
+        let config = with_csp ~head:{|<script>window.h=1</script><SCRIPT src="/x.js"></SCRIPT><meta name="x">|} () in
+        let r = get ~config "/islands" in
+        let nonce = nonce_of r in
+        all_nonced nonce r.body;
+        check_true "head scripts" (contains r.body ({|<script nonce="|} ^ nonce ^ {|">window.h=1</script><SCRIPT nonce="|} ^ nonce ^ {|" src="/x.js">|}));
+        check_true "import map" (contains r.body ({|<script type="importmap" nonce="|} ^ nonce ^ {|">|}));
+        check_true "module script" (contains r.body ({|<script type="module" async src="/_yuka/app/app/main.js" nonce="|} ^ nonce ^ {|"></script>|}));
+        check_true "preload" (contains r.body ({|<link rel="modulepreload" href="/_yuka/app/app/counter.js" nonce="|} ^ nonce ^ {|">|})) );
+    ( "a script tag in the text of a head script gets no nonce",
+      fun () ->
+        let text = {|document.write("<script src='/a.js'><\/script>")|} in
+        let r = get ~config:(with_csp ~head:("<script>" ^ text ^ "</script><script src=/b.js></script>") ()) "/islands" in
+        let nonce = {| nonce="|} ^ nonce_of r ^ {|"|} in
+        check_true "only the start tags" (contains r.body ("<script" ^ nonce ^ ">" ^ text ^ "</script><script" ^ nonce ^ " src=/b.js>")) );
+    ( "the speculation rules have the nonce",
+      fun () ->
+        let r = get ~config:(with_csp ()) "/plain" in
+        let nonce = nonce_of r in
+        all_nonced nonce r.body;
+        check_true "rules" (contains r.body ({|<script type="speculationrules" nonce="|} ^ nonce ^ {|">|})) );
+    ( "streamed fills and the scripts in them have the nonce, JSON scripts do not",
+      fun () ->
+        let r = streamed (with_csp ()) "scripts" in
+        let nonce = nonce_of r in
+        all_nonced nonce r.body;
+        check_true "fill script" (contains r.body (Yuka.Private.fill_script_with (Some nonce)));
+        check_true "fill call" (contains r.body ({|<script nonce="|} ^ nonce ^ {|">__yukaFill("|}));
+        check_true "page script" (contains r.body ({|<script nonce="|} ^ nonce ^ {|">window.a=1</script>|}));
+        check_true "JSON script" (contains r.body {|<script type="application/json">{}</script>|}) );
+    ( "each request gets a new nonce",
+      fun () ->
+        let config = with_csp () in
+        let nonces = List.init 3 (fun _ -> nonce_of (get ~config "/plain")) in
+        List.iter
+          (fun n ->
+            Alcotest.(check int) "32 hex digits" 32 (String.length n);
+            check_true "hex" (String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) n))
+          nonces;
+        Alcotest.(check int) "all different" 3 (List.length (List.sort_uniq compare nonces)) );
+    ( "the error page has the nonce",
+      fun () ->
+        let r = get ~config:(with_csp ()) "/broken" in
+        check_status r 500;
+        all_nonced (nonce_of r) r.body );
+    ( "the dev script has the nonce",
+      fun () ->
+        Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
+        let r = get ~config:(config_with ~dev:true ~csp:`Nonce ()) "/plain" in
+        let nonce = nonce_of r in
+        all_nonced nonce r.body;
+        check_true "dev script" (contains r.body ({|<script nonce="|} ^ nonce ^ {|">(function(){var s=|})) );
+    ( "a navigation answer has no nonce and no header",
+      fun () ->
+        let config = with_csp () in
+        List.iter
+          (fun keys ->
+            let r = get ~config ~headers:[ ("Yuka-Navigate", keys) ] "/islands" in
+            check_status r 200;
+            check_header r "content-security-policy" [];
+            check_true "no nonce" (not (contains r.body "nonce")))
+          [ "L0"; "-" ] );
+    ( "a prerender has no nonce and no header",
+      fun () ->
+        let r = get ~config:(Server.Prerender.config ~sha256:Fun.id (with_csp ())) "/plain" in
+        check_header r "content-security-policy" [];
+        check_true "no nonce" (not (contains r.body "nonce")) );
+    ( "a prerender with ~csp:`Hash puts a policy with the hash of each inline script in the page",
+      fun () ->
+        let config =
+          Server.Prerender.config ~sha256:Fun.id
+            (config_with ~assets:modules ~csp:`Hash
+               ~head:{|<script>window.h=1</script><script type="application/json">{}</script>|} ())
+        in
+        let r = get ~config "/islands" in
+        check_header r "content-security-policy" [];
+        check_true "no nonce" (not (contains r.body "nonce"));
+        let texts = hashed r.body in
+        check_true "head script" (List.mem "window.h=1" texts);
+        check_true "import map" (List.exists (fun t -> String.starts_with ~prefix:{|{"imports"|} t) texts);
+        check_true "the module script is an inline script that adds it"
+          (List.exists (fun t -> contains t {|createElement("script")|} && contains t {|"/_yuka/app/app/main.js"|}) texts);
+        check_true "no module script with src" (not (contains r.body {|<script type="module" async src=|}));
+        check_true "no JSON script" (not (List.mem "{}" texts));
+        let inline =
+          List.filter (fun tag -> not (contains tag "src=" || contains tag "json")) (script_tags r.body)
+        in
+        Alcotest.(check int) "one hash per inline script" (List.length inline) (List.length texts);
+        Alcotest.(check string) "the same page each time" r.body (get ~config "/islands").body );
+    ( "the scripts of ~head are found after a comment and with a type in no quotes",
+      fun () ->
+        let head =
+          {|<!-- <script src="old.js"> --><!--> <script>window.a=1</script><script type=text/javascript>window.b=1</script><script type=application/json>{}</script>|}
+        in
+        let config = Server.Prerender.config ~sha256:Fun.id (config_with ~csp:`Hash ~head ()) in
+        Alcotest.(check (list string)) "hashes" [ "window.a=1"; "window.b=1" ]
+          (List.filter (fun t -> String.starts_with ~prefix:"window." t) (hashed (get ~config "/plain").body));
+        let r = get ~config:(with_csp ~head ()) "/plain" in
+        check_true "no nonce in the comment" (contains r.body {|<!-- <script src="old.js"> -->|}) );
+    ( "a prerender with ~csp:`Hash puts each fill in its place and hashes the scripts of a fill",
+      fun () ->
+        let config = Server.Prerender.config ~sha256:Fun.id (config_with ~assets:modules ~csp:`Hash ()) in
+        let r = streamed config "scripts" in
+        let texts = hashed r.body in
+        check_true "no fill script" (not (contains r.body "__yukaFill"));
+        check_true "no fill template" (not (contains r.body "data-yuka-fill"));
+        check_true "no loading view" (not (contains r.body "wait"));
+        check_true "page script" (List.mem "window.a=1" texts);
+        check_true "no JSON script" (not (List.mem "{}" texts)) );
+    ( "a prerender with ~csp:`Nonce has no policy in the page",
+      fun () ->
+        let r = get ~config:(Server.Prerender.config ~sha256:Fun.id (with_csp ())) "/plain" in
+        check_true "no meta" (not (contains r.body "Content-Security-Policy")) );
+    ( "without ~csp: no nonce and no header",
+      fun () ->
+        let r = streamed config "scripts" in
+        check_header r "content-security-policy" [];
+        check_true "no nonce" (not (contains r.body "nonce")) );
+  ]
+
 let cases tests = List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tests
+
+let i18n =
+  [
+    ( "a locale route group: lang, title and messages of the locale, and the locale of an island",
+      fun () ->
+        let es = get "/es/hello" in
+        check_status es 200;
+        check_true "lang es" (contains es.body {|<html lang="es">|});
+        check_true "title es" (contains es.body "<title>Mensajes</title>");
+        check_true "page message" (contains es.body "<h1>\xc2\xa1Hola, Ada!</h1>");
+        check_true "island message on the server" (contains es.body "<p>\xc2\xa1Hola, island!</p>");
+        check_true "locale in the props of the island" (contains es.body {|">"es"</script>|});
+        let en = get "/en/hello" in
+        check_true "lang en" (contains en.body {|<html lang="en">|});
+        check_true "page message en" (contains en.body "<h1>Hello, Ada!</h1>");
+        check_true "island message en" (contains en.body "<p>Hello, island!</p>");
+        check_status (get "/fr/hello") 404 );
+    ( "locale formats: the island prints the numbers and the date of the locale on the server",
+      fun () ->
+        check_true "es formats" (contains (get "/es/hello").body "<span>1.234,50 | 98.765 | 22 de noviembre de 2026</span>");
+        check_true "en formats" (contains (get "/en/hello").body "<span>1,234.50 | 98,765 | November 22, 2026</span>") );
+    ( "locale formats: the same samples as in the browser",
+      fun () ->
+        Alcotest.(check (list string)) "samples" I18n_shared.Format_samples.expected (I18n_shared.Format_samples.samples ()) );
+  ]
 
 let () =
   Alcotest.run "cycle"
@@ -2630,4 +2885,6 @@ let () =
       ("layout values", cases layout_values);
       ("request api", cases request_api);
       ("base", cases based);
+      ("csp", cases csp);
+      ("i18n", cases i18n);
     ]

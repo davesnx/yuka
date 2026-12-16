@@ -1,5 +1,5 @@
 let head base =
-  {|<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/svg+xml" href="|}
+  {|<link rel="icon" type="image/svg+xml" href="|}
   ^ base ^ {|/static/favicon.svg">|}
 
 let read path = In_channel.with_open_bin path In_channel.input_all

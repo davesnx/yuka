@@ -300,6 +300,24 @@ let prerender_dev_off () =
   check_true "no dev script in a page" (not (contains (read "index.html") "EventSource"));
   check_true "no dev script in 404.html" (not (contains (read "404.html") "EventSource"))
 
+let prerender_csp_hash () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let config = Yuka.Server.config ~csp:`Hash ~head:"<script>window.h=1</script>" () in
+  ignore (prerender ~config out);
+  let read name = In_channel.with_open_bin (Filename.concat out name) In_channel.input_all in
+  List.iter
+    (fun name ->
+      let page = read name in
+      check_true (name ^ ": the policy with the SHA-256 of the head script and of the speculation rules")
+        (contains page
+           {|<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="script-src 'sha256-z9dxGau2HJDQDksB0x5j3weTbs9kxMvoQ5Nk8KkQV8I=' 'sha256-noc9jWPkx7Sf6fj4Eowojtg1qcTXxDSHRgItGG0axUw=' 'strict-dynamic'; object-src 'none'; base-uri 'none'"><title>|});
+      check_true (name ^ ": no nonce") (not (contains page "nonce")))
+    [ "index.html"; "404.html" ];
+  let handler = make (Yuka.Server.config ~prerendered:out ~csp:`Hash ()) in
+  let r = call handler "/" in
+  Alcotest.(check string) "the file" (read "index.html") r.body;
+  Alcotest.(check (option string)) "no header" None (header "content-security-policy" r)
+
 let out_inside_a_served_dir () =
   let dir = Filename.temp_dir "yuka_static" "" in
   Out_channel.with_open_bin (Filename.concat dir "s.css") (fun oc -> output_string oc "x");
@@ -1777,6 +1795,7 @@ let () =
           case "under a base: requests and links have it, file names do not" based;
           case "the handler serves prerendered files" serve;
           case "a prerender with ~dev:true writes no dev script" prerender_dev_off;
+          case "a prerender with ~csp:`Hash writes the policy with the hashes in each page" prerender_csp_hash;
           case "out inside a served directory is refused" out_inside_a_served_dir;
         ] );
       ( "cycle",

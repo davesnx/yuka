@@ -185,11 +185,11 @@ let () =
         ~public:[ ("/static", !static_dir) ]
         ?prerendered:(if !prerendered = "" then None else Some !prerendered)
         ~head:
-          ({|<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/svg+xml" href="|}
+          ({|<link rel="icon" type="image/svg+xml" href="|}
           ^ base ^ {|/static/favicon.svg">|} ^ theme_script ^ Demo_shared.Code_style.head)
         ~styles:[ base ^ "/static/style.css"; base ^ "/static/markdown.css" ] ~css:Demo_app.Yuka_css.sheets
         ~dev:(!prerender = "" && Sys.getenv_opt "YUKA_DEV" = Some "1")
-        ()
+        ~csp:`Hash ()
     with
     | config -> config
     | exception Invalid_argument message -> stop message

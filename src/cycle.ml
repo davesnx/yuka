@@ -11,9 +11,17 @@ type stop =
   | Redirect_off_site of { location : string; kind : redirect }
   | Fail of string
 
-type page = { title : string; head : string; body : unit -> node }
+type page = { head : Head.t; html : string; body : unit -> node }
 
-let page ?(title = "") ?(head = "") body = { title; head; body }
+let page ?title ?lang ?(html_attributes = []) ?(head = Head.empty) body =
+  let b = Printer.Buffer.create 16 in
+  List.iter
+    (fun (name, value) -> Printer.add_attr b ~tag:"html" name value)
+    (match lang with Some l -> ("lang", l) :: html_attributes | None -> html_attributes);
+  { head = Head.merge head (Head.make ?title ()); html = Printer.Buffer.contents b; body }
+
+let with_heads heads (p : page) = { p with head = List.fold_right Head.merge heads p.head }
+let page_title (p : page) = Option.value p.head.title ~default:""
 
 type layer = { key : string; wrap : server Kind.element -> server Kind.element }
 
@@ -261,9 +269,9 @@ let dev_state () =
   in
   { state }
 
-let dev_script ~base state =
+let dev_script ?nonce ~base state =
   let json = String.concat "\\u003c" (String.split_on_char '<' state) in
-  "<script>(function(){var s=" ^ json
+  "<script" ^ Printer.nonce_attr nonce ^ ">(function(){var s=" ^ json
   ^ {|,b=s.build,p=s.page,k="yuka-dev-scroll",o=null;try{var y=sessionStorage.getItem(k);if(y!==null){sessionStorage.removeItem(k);addEventListener("load",function(){scrollTo(0,+y)})}}catch(e){}function show(t){if(!t){if(o){o.remove();o=null}return}if(!o){o=document.createElement("pre");o.id="yuka-dev-error";o.style.cssText="position:fixed;inset:0;z-index:2147483647;margin:0;padding:16px;overflow:auto;background:rgba(30,0,0,.94);color:#fdd;font:13px/1.4 monospace;white-space:pre-wrap"}o.textContent=t;(document.body||document.documentElement).appendChild(o)}var e=new EventSource(|} ^ Json.to_string (`String (base ^ "/_yuka/dev")) ^ {|);e.onmessage=function(m){var d=JSON.parse(m.data);show(d.error);if(d.error)return;if(d.session!==s.session||d.page>p){try{sessionStorage.setItem(k,String(scrollY))}catch(x){}s.session=d.session;p=d.page;location.reload();return}if(d.build>b){b=d.build;document.querySelectorAll('link[rel="stylesheet"]').forEach(function(l){if(l.hasAttribute("data-yuka-css"))return;var u=new URL(l.getAttribute("href"),location.href);if(u.origin!==location.origin)return;u.searchParams.set("v",String(b));l.href=u.href})}}})()</script>|}
 
 type config = {
@@ -280,6 +288,8 @@ type config = {
   log : (Types.log_level -> string -> unit) option;
   prerendering : bool;
   warned : string list ref;
+  csp : [ `Nonce | `Hash ] option;
+  sha256 : (string -> string) option;
 }
 
 let valid_file_segment s =
@@ -307,7 +317,7 @@ let valid_base base =
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
 let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
-    ?(dev = false) ?origins ?log () =
+    ?(dev = false) ?origins ?log ?csp () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
@@ -316,6 +326,8 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
   Types.config_base := base;
   {
     base;
+    csp;
+    sha256 = None;
     dev = (if dev then Some (dev_state ()) else None);
     origins;
     log;
@@ -344,7 +356,10 @@ let log config = match config.log with Some f -> f | None -> fun level m -> !Typ
 let log_quietly config level m = try log config level m with _ -> ()
 let default_log sink config = match config.log with Some _ -> config | None -> { config with log = Some sink }
 
-let prerender_config config = { config with dev = None; prerendering = true }
+let prerendering config = { config with dev = None; prerendering = true; csp = None }
+
+let prerender_config ~sha256 config =
+  { (prerendering config) with sha256 = (match config.csp with Some `Hash -> Some sha256 | _ -> config.sha256) }
 
 let css_files config = List.map (fun (file, text) -> ("_yuka/css/" ^ file, text)) config.css
 
@@ -458,12 +473,149 @@ let rec shared sent (layers : layer list) =
   | s :: sent, l :: layers when String.equal s l.key && not (String.ends_with ~suffix:"#-" s) -> 1 + shared sent layers
   | _ -> 0
 
-let speculation_rules base =
-  {|<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":|}
+let speculation_rules ?nonce base =
+  {|<script type="speculationrules"|} ^ Printer.nonce_attr nonce ^ {|>{"prefetch":[{"where":{"and":[{"href_matches":|}
   ^ Json.to_string (`String (if base = "" then "/*" else base ^ "{/*}?"))
   ^ {|},{"not":{"selector_matches":"[data-yuka-prefetch=off],[download],[target]"}}]},"eagerness":"conservative"}]}</script>|}
 
+let csp_policy sources =
+  "script-src "
+  ^ (match sources with [] -> "'none'" | sources -> String.concat " " sources ^ " 'strict-dynamic'")
+  ^ "; object-src 'none'; base-uri 'none'"
+
+let base64 raw =
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+  let n = String.length raw in
+  String.init
+    ((n + 2) / 3 * 4)
+    (fun i ->
+      let group = i / 4 * 3 in
+      let byte k = if group + k < n then Char.code raw.[group + k] else 0 in
+      let bits = (byte 0 lsl 16) lor (byte 1 lsl 8) lor byte 2 in
+      if group + (i mod 4) - 1 >= n then '=' else alphabet.[(bits lsr (18 - (6 * (i mod 4)))) land 63])
+
+let at_ci html i part =
+  let n = String.length part in
+  i + n <= String.length html && String.lowercase_ascii (String.sub html i n) = part
+
+let script_end html i =
+  i + 7 > String.length html
+  || match html.[i + 7] with ' ' | '\t' | '\n' | '\r' | '\012' | '>' | '/' -> true | _ -> false
+
+let start_tag_attributes html from =
+  let n = String.length html in
+  let rec skip i = if i < n && String.contains " \t\n\r\012/" html.[i] then skip (i + 1) else i in
+  let rec ws i = if i < n && String.contains " \t\n\r\012" html.[i] then ws (i + 1) else i in
+  let rec name_end i = if i < n && not (String.contains " \t\n\r\012/>=" html.[i]) then name_end (i + 1) else i in
+  let rec value_end i = if i < n && not (String.contains " \t\n\r\012>" html.[i]) then value_end (i + 1) else i in
+  let rec attrs i acc =
+    let i = skip i in
+    if i >= n then (List.rev acc, n)
+    else if html.[i] = '>' then (List.rev acc, i + 1)
+    else
+      let j = name_end i in
+      let name = String.lowercase_ascii (String.sub html i (j - i)) in
+      let k = ws j in
+      if k < n && html.[k] = '=' then
+        let v = ws (k + 1) in
+        let value, after =
+          if v < n && (html.[v] = '"' || html.[v] = '\'') then
+            match String.index_from_opt html (v + 1) html.[v] with
+            | Some e -> (String.sub html (v + 1) (e - v - 1), e + 1)
+            | None -> (String.sub html (v + 1) (n - v - 1), n)
+          else
+            let e = value_end v in
+            (String.sub html v (e - v), e)
+        in
+        attrs after ((name, value) :: acc)
+      else attrs (max j (i + 1)) ((name, "") :: acc)
+  in
+  attrs from []
+
+let newlines text =
+  let b = Buffer.create (String.length text) in
+  String.iteri
+    (fun i c ->
+      if c <> '\r' then Buffer.add_char b c
+      else if not (i + 1 < String.length text && text.[i + 1] = '\n') then Buffer.add_char b '\n')
+    text;
+  Buffer.contents b
+
+let scripts html =
+  let n = String.length html in
+  let rec closing i =
+    if i >= n then n else if at_ci html i "</script" && script_end html (i + 1) then i else closing (i + 1)
+  in
+  let rec go i acc =
+    if i >= n then List.rev acc
+    else if at_ci html i "<!--" then
+      go (match Server.find_from html "-->" (i + 2) with Some e -> e + 3 | None -> n) acc
+    else if at_ci html i "<script" && script_end html i then
+      let attrs, start = start_tag_attributes html (i + 7) in
+      let stop = closing start in
+      go stop ((i + 7, attrs, start, stop) :: acc)
+    else go (i + 1) acc
+  in
+  go 0 []
+
+let inline_scripts html =
+  List.filter_map
+    (fun (_, attrs, start, stop) ->
+      if List.mem_assoc "src" attrs || not (Printer.executable (List.assoc_opt "type" attrs)) then None
+      else Some (newlines (String.sub html start (stop - start))))
+    (scripts html)
+
+let add_nonce nonce html =
+  match nonce with
+  | None -> html
+  | Some _ ->
+      let b = Buffer.create (String.length html + 64) in
+      let from =
+        List.fold_left
+          (fun from (name_end, _, _, _) ->
+            Buffer.add_substring b html from (name_end - from);
+            Buffer.add_string b (Printer.nonce_attr nonce);
+            name_end)
+          0 (scripts html)
+      in
+      Buffer.add_substring b html from (String.length html - from);
+      Buffer.contents b
+
+let hash_policy sha256 html =
+  let sources =
+    List.fold_left
+      (fun acc text ->
+        let source = "'sha256-" ^ base64 (sha256 text) ^ "'" in
+        if List.exists (String.equal source) acc then acc else acc @ [ source ])
+      [] (inline_scripts html)
+  in
+  let meta =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\""
+    ^ Printer.escape ~quote:true (csp_policy sources)
+    ^ "\">"
+  in
+  match Server.find_from html Server.viewport_meta 0 with
+  | Some i ->
+      let at = i + String.length Server.viewport_meta in
+      String.sub html 0 at ^ meta ^ String.sub html at (String.length html - at)
+  | None -> html
+
+let module_loader url =
+  let literal = String.concat "\\u003c" (String.split_on_char '<' (Json.to_string (`String url))) in
+  Printer.inline_script
+    ("document.head.appendChild(Object.assign(document.createElement(\"script\"),{type:\"module\",src:" ^ literal ^ "}))")
+
 let render ?(overlay = false) env ~status ~headers layers (page : page) =
+  match
+    match (env.config.csp, env.navigate) with
+    | Some (`Nonce | `Hash), None -> Option.map Option.some (Host.random_hex 16)
+    | _ -> Some None
+  with
+  | None -> Async.failed "Content-Security-Policy nonce: cannot read random bytes from /dev/urandom"
+  | Some nonce ->
+  let headers =
+    match nonce with Some n -> headers @ [ ("content-security-policy", csp_policy [ "'nonce-" ^ n ^ "'" ]) ] | None -> headers
+  in
   let assets = env.config.assets and base = env.config.base in
   let preload =
     match assets with
@@ -474,34 +626,34 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
   let entry =
     match assets with
     | Some (a : assets) ->
+        let url = base ^ "/_yuka/app/" ^ a.entry in
         Some
-          ("<script type=\"module\" async src=\""
-          ^ Printer.escape ~quote:true (base ^ "/_yuka/app/" ^ a.entry)
-          ^ "\"></script>")
+          (if Option.is_some env.config.sha256 then module_loader url
+           else "<script type=\"module\" async src=\"" ^ Printer.escape ~quote:true url ^ "\"" ^ Printer.nonce_attr nonce ^ "></script>")
     | None -> None
   in
   let import_map =
     match assets with Some a -> List.map (fun (k, v) -> (k, Site.join base v)) a.import_map | None -> []
   in
   let head extra =
-    Server.head
+    Server.head ?nonce
       ~extra:
         ("<meta name=\"yuka-build\" content=\"" ^ Printer.escape ~quote:true env.build ^ "\">"
         ^ (if env.prefetch = Prefetch.default then ""
            else "<meta name=\"yuka-prefetch\" content=\"" ^ Prefetch.name env.prefetch ^ "\">")
         ^ (if base = "" then "" else "<meta name=\"yuka-base\" content=\"" ^ Printer.escape ~quote:true base ^ "\">")
         ^ (match (env.config.dev, env.navigate) with
-          | Some dev, None -> dev_script ~base (dev.state ())
+          | Some dev, None -> dev_script ?nonce ~base (dev.state ())
           | _ -> "")
         ^ extra)
-      ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles ()
+      ~head:(add_nonce nonce env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
   in
   let routed body () = Kind.to_node (Route.provide env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
   let respond ?id_prefix ?entry ?frame ?keep build =
-    Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
+    Server.page ?nonce ~stream:(not (shared_rule || Option.is_some env.config.sha256)) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
       ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
   in
   let streamed first piece last rest write =
@@ -541,7 +693,9 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
             merge_headers
               [
                 headers;
-                [ (if overlay then ("yuka-layer", "overlay") else ("yuka-outlet", outlet)); ("yuka-title", Router.encode page.title) ];
+                (if overlay then ("yuka-layer", "overlay") else ("yuka-outlet", outlet))
+                :: ("yuka-title", Router.encode (page_title page))
+                :: (if overlay || page.html = "" then [] else [ ("yuka-html", Router.encode page.html) ]);
               ]
           in
           let below () =
@@ -554,10 +708,12 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
                    ^ "\"> is inside an island or a list: this page renders without the values that its layouts provide");
                 routed (nest (List.filteri (fun i _ -> i >= n) layers) page.body) ()
           in
-          answer headers Fun.id ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
+          let tags = if overlay then "" else Head.to_html page.head in
+          let wrap body = if tags = "" then body else String.concat "" [ "<template data-yuka-head>"; tags; "</template>"; body ] in
+          answer headers wrap ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
   | None ->
       let close islands =
-        (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"
+        (if islands || env.prefetch = `Off then "" else speculation_rules ?nonce base) ^ "</body></html>"
       in
       let framed = ref false and kept = ref None in
       let frame ~islands =
@@ -579,12 +735,14 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
               kept := None;
               { status; headers; body = Fixed { length; write } }
           | Server.Settled { body; _ } when !framed -> { status; headers; body = String (taken () ^ body) }
-          | Server.Settled { body; islands } -> { status; headers; body = String (String.concat "" [ head ""; body; close islands ]) }
+          | Server.Settled { body; islands } ->
+              let page = String.concat "" [ head ""; body; close islands ] in
+              { status; headers; body = String (match env.config.sha256 with Some sha256 -> hash_policy sha256 page | None -> page) }
           | Server.Streamed { shell; fills; rest } ->
               let shell = taken () ^ shell in
-              let piece = function Server.Fill (id, html) -> Server.fill_chunk id html | Server.Value html -> html in
-              { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script else "") ^ shell) piece close rest) })
-        (respond ?entry ~frame ~keep build)
+              let piece = function Server.Fill (id, html) -> Server.fill_chunk ?nonce id html | Server.Value html -> html in
+              { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script_with nonce else "") ^ shell) piece close rest) })
+        (if Option.is_some env.config.sha256 then respond ?entry build else respond ?entry ~frame ~keep build)
 
 let internal_error () = plain 500 "Internal Server Error" []
 
@@ -1288,7 +1446,7 @@ let links html =
   scan 0 []
 
 let missing_page config (App a) ~sleep =
-  let config = prerender_config config in
+  let config = prerendering config in
   let env =
     {
       config;

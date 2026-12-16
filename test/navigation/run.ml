@@ -857,6 +857,31 @@ let kept_remote_adopts_answer finish =
           check "still no fetch" "2" (ints (calls ()));
           finish ()))
 
+let keep_html_attr : unit -> unit = [%mel.raw "function () { document.documentElement.setAttribute('data-mode', 'keep') }"]
+
+let html_attributes finish =
+  setup (page {|<a id="l" href="/one">one</a>|});
+  keep_html_attr ();
+  plain_start ();
+  ignore (click "#l" "");
+  resolve_call 0 {|<!doctype html><html lang="fr" dir="rtl"><head><title>One</title></head><body><main>one</main></body></html>|} "";
+  tick (fun () ->
+      check "document: lang" "fr" (attr "html" "lang");
+      check "document: dir" "rtl" (attr "html" "dir");
+      check "document: other attribute kept" "keep" (attr "html" "data-mode");
+      setup "";
+      outlet_page ();
+      keep_html_attr ();
+      render ~islands:(runtime_registry [ probe_entry ]) ();
+      ignore (click "#two" "");
+      resolve_headers 0 "<p>new</p>" 200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1"); ("yuka-html", "%20lang%3D%22es%22%20class%3D%22a%26quot%3Bb%22") |];
+      tick (fun () ->
+          check "outlet: lang" "es" (attr "html" "lang");
+          check "outlet: escaped value" {|a"b|} (attr "html" "class");
+          check "outlet: other attribute kept" "keep" (attr "html" "data-mode");
+          finish ()))
+
 let count_selector : string -> int = [%mel.raw "function (sel) { return document.querySelectorAll(sel).length }"]
 
 let resolve_stream : int -> (string * string) array -> unit =
@@ -5430,6 +5455,116 @@ let outer_waits_through how close expected finish =
               check "the end of its stream" expected (outer () ^ ", " ^ ints (calls ()));
               finish ())))
 
+let head_tags : unit -> string =
+  [%mel.raw
+    {|function () { return Array.from(document.head.querySelectorAll("meta[name=description],meta[name=other]"), function (m) { return m.getAttribute("name") + "=" + m.getAttribute("content") + (m.hasAttribute("data-yuka-head") ? "*" : ""); }).join(" ") }|}]
+
+let add_head : string -> unit = [%mel.raw "function (h) { document.head.insertAdjacentHTML('beforeend', h) }"]
+
+let head_tags_replaced finish =
+  setup (page {|<a id="l" href="/one">one</a>|});
+  add_head {|<meta name="description" content="old" data-yuka-head><meta name="other" content="kept">|};
+  plain_start ();
+  ignore (click "#l" "");
+  resolve_call 0
+    {|<!doctype html><html><head><title>One</title><meta name="other" content="not copied"><meta name="description" content="one" data-yuka-head></head><body><main>one</main></body></html>|}
+    "";
+  tick (fun () ->
+      check "document: owned tags replaced, others kept" "other=kept description=one*" (head_tags ());
+      setup "";
+      outlet_page ();
+      add_head {|<meta name="description" content="old" data-yuka-head><meta name="other" content="kept">|};
+      render ~islands:(runtime_registry [ probe_entry ]) ();
+      ignore (click "#two" "");
+      resolve_headers 0
+        {|<template data-yuka-head><meta name="description" content="two" data-yuka-head></template><p id="new">new</p>|}
+        200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "outlet: owned tags replaced, others kept" "other=kept description=two*" (head_tags ());
+          check "outlet: template removed" "0" (ints (count_selector "template"));
+          check "outlet: content" "new" (attr_text "#new");
+          ignore (click "#home" "");
+          resolve_headers 1 "<p>home</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Home"); ("yuka-build", "b1") |];
+          tick (fun () ->
+              check "outlet without a template: owned tags removed" "other=kept" (head_tags ());
+              finish ())))
+
+let title_count = State.make 0
+
+let titled_entry =
+  runtime_entry ~name:"Titled" (fun json ->
+      Result.map
+        (fun name () ->
+          Browser.title (fun () -> name ^ " " ^ ints (State.get title_count));
+          element "span" [] [ text "t" ])
+        (Codec.decode Codec.string json))
+
+let titled id name =
+  {|<yuka-island data-name="Titled" data-id="|} ^ id
+  ^ {|" style="display:contents"><span>t</span></yuka-island><script type="application/json" data-yuka-props="|}
+  ^ id ^ {|">"|} ^ name ^ {|"</script>|}
+
+let title_page island_outside island_inside =
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<nav><a id="two" href="/two">two</a><a id="three" href="/three">three</a></nav>|} ^ island_outside
+   ^ {|<yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p>|} ^ island_inside ^ "</yuka-outlet>")
+
+let island_title finish =
+  Yuka.stop ();
+  State.set title_count 0;
+  setup "";
+  title_page "" (titled "i1" "inner");
+  render ~islands:(runtime_registry [ titled_entry ]) ();
+  check "outlet island: sets the title at start" "inner 0" (title ());
+  State.set title_count 1;
+  check "outlet island: a State change sets the title" "inner 1" (title ());
+  ignore (click "#two" "");
+  resolve_headers 0 "<p>two</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "outlet island: the navigation sets the title of the new page" "Two" (title ());
+      State.set title_count 2;
+      check "outlet island: a disposed island does not set the title" "Two" (title ());
+      Yuka.stop ();
+      State.set title_count 0;
+      setup "";
+      title_page (titled "i1" "layout") "";
+      render ~islands:(runtime_registry [ titled_entry ]) ();
+      check "layout island: sets the title at start" "layout 0" (title ());
+      ignore (click "#two" "");
+      resolve_headers 0 "<p>two</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "layout island: the navigation sets the title of the new page" "Two" (title ());
+          State.set title_count 1;
+          check "layout island: the next State change sets the title again" "layout 1" (title ());
+          ignore (click "#three" "");
+          resolve_headers 1 "<p>three</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Three"); ("yuka-build", "b1") |];
+          tick (fun () ->
+              check "layout island: the next navigation sets the title again" "Three" (title ());
+              finish ())))
+
+let layout_title_under_overlay finish =
+  Yuka.stop ();
+  State.set title_count 0;
+  setup "";
+  title_page (titled "i1" "layout") "";
+  render ~islands:(runtime_registry [ titled_entry ]) ();
+  ignore (click "#two" "");
+  overlay_answer 0 {|<p id="over">over</p>|};
+  tick (fun () ->
+      check "the overlay sets its title" "Two" (title ());
+      back (fun () ->
+          check "Back gives the title of the background" "layout 0" (title ());
+          ignore (click "#two" "");
+          overlay_answer 1 {|<p id="over">over</p>|};
+          tick (fun () ->
+              State.set title_count 1;
+              check "a layout island sets the title under an overlay" "layout 1" (title ());
+              back (fun () ->
+                  check "Back keeps the newer title of the layout" "layout 1" (title ());
+                  finish ()))))
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -5521,6 +5656,10 @@ let all =
     ("an outer island waits through a newer navigation (overlay), and its stream breaks", outer_waits_through `Overlay (fun () -> push_error 0) "loading, 3");
     ("an outer island waits through a newer navigation (failed) and reads its answer", outer_waits_through `Failed (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
     ("an outer island waits through a newer navigation (failed), and its stream breaks", outer_waits_through `Failed (fun () -> push_error 0) "loading, 3");
+    ("a navigation answer sets the attributes of <html>", html_attributes);
+    ("a navigation answer replaces the head tags with data-yuka-head", head_tags_replaced);
+    ("Browser.title: a State change sets the title, a navigation sets the title of the new page", island_title);
+    ("Browser.title: a layout island that sets the title under an overlay keeps it on Back", layout_title_under_overlay);
     ("overlay: shown over the page, Back removes it with no request, Forward shows it", overlay);
     ("overlay: Routes.current and the focus follow the overlay", route_overlay);
     ("overlay: replaced from inside, Browser.back loads the background, a background link closes it", overlay_replaced);

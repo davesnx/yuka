@@ -138,6 +138,8 @@ module Async = Async
 
 module Codec = Codec
 
+module Locale = Locale
+
 type server
 (** The kind of an element that only the server prints. *)
 
@@ -918,6 +920,9 @@ module Private : sig
       content of its [await], and fails each async value that did not come
       with ["broken"]. *)
 
+  val fill_script_with : string option -> string
+  (** {!fill_script} with [nonce="N"] for [Some N]. *)
+
   type session
   (** One server render. Counts ids and collects pending parts. *)
 
@@ -1362,12 +1367,16 @@ val render :
     [Yuka-Outlet: KEY] answer it stops only the islands inside that outlet
     (and aborts their action calls), replaces its content, sets
     [document.title] from [Yuka-Title] (the raw value if it does not
-    decode), and sets [aria-current="page"] on the links outside the outlet
+    decode), sets the [<html>] attributes from [Yuka-Html] and the head
+    tags with [data-yuka-head] from the [<template data-yuka-head>] of the
+    answer (see [Server.page]), and sets [aria-current="page"] on the links outside the outlet
     and outside islands whose [href] is the new path and that have no
     [aria-current], removing it from the others that have [page]; islands
     outside the outlet keep running. If that outlet is not on the page, it
     does [location.assign]. Without [Yuka-Outlet] it stops every island and
-    replaces [<body>] and [document.title] with those of the response. Then it starts
+    replaces [<body>], [document.title] and the head tags with
+    [data-yuka-head] with those of the response and sets the attributes
+    of its [<html>]. Then it starts
     the new islands, pushes a history entry (after the page loaded; when
     the new URL without its fragment is the URL shown, it replaces the
     current entry) and scrolls to the fragment or to the top. It then writes the new
@@ -1876,13 +1885,79 @@ module Server : sig
         (** The error page, status 500. The message goes to [log],
             never to the page. *)
 
-  type page
-  (** What a page function returns: a title, extra head HTML and the body. *)
+  (** The head tags of a page that Yuka owns: title, description, robots,
+      canonical, alternates, Open Graph, Twitter and JSON-LD. A page gives
+      one with [page ~head]; a [~head] attachment of [Router.make] or
+      [Router.group] in [Routes.ml] gives the defaults of the routes below
+      it. *)
+  module Head : sig
+    type t
 
-  val page : ?title:string -> ?head:string -> (unit -> server element) -> page
+    val make :
+      ?title:string ->
+      ?description:string ->
+      ?canonical:string ->
+      ?robots:string ->
+      ?og:(string * string) list ->
+      ?twitter:(string * string) list ->
+      ?alternates:(string * string) list ->
+      ?json_ld:Json.t list ->
+      unit ->
+      t
+    (** Each value is escaped when it is printed. In this order:
+        - [description], [robots]: [<meta name="description" content="...">].
+        - [canonical]: [<link rel="canonical" href="...">].
+        - [alternates]: [(hreflang, href)] pairs,
+          [<link rel="alternate" hreflang="..." href="...">].
+        - [og]: [("title", "Post")] gives
+          [<meta property="og:title" content="Post">].
+        - [twitter]: [("card", "summary")] gives
+          [<meta name="twitter:card" content="summary">].
+        - [json_ld]: one [<script type="application/ld+json">] for each
+          value, with [<] written as [\u003c].
+
+        Each tag has the attribute [data-yuka-head]. [title] is the
+        [<title>].
+
+        A head below replaces the one above it, from the root to the
+        page: [title], [description], [canonical] and [robots] replace the
+        value above when they are given. In [og], [twitter] and
+        [alternates], a name replaces all the pairs of that name above; a
+        name repeated in one list is kept (two [og:image]). [json_ld] adds
+        to the values above. *)
+  end
+
+  type page
+  (** What a page function returns: its head, the [<html>] attributes
+      and the body. *)
+
+  val page :
+    ?title:string ->
+    ?lang:string ->
+    ?html_attributes:(string * string) list ->
+    ?head:Head.t ->
+    (unit -> server element) ->
+    page
   (** [page ~title body]. The cycle calls [body] when it renders, for
-      [HEAD] too (to send the length of the [GET] answer). [head] is raw
-      HTML added to the document head. *)
+      [HEAD] too (to send the length of the [GET] answer). [title]
+      replaces the title of [head]. The tags of [head], merged with the
+      [~head] attachments of the route (see {!Head.make}), come after
+      [<meta name="viewport" content="width=device-width, initial-scale=1">],
+      which every document has, and after the [head] of {!config}.
+
+      A client navigation replaces the tags with [data-yuka-head] in
+      [<head>] with those of the new page: from the new document, or, for
+      an outlet answer, from a [<template data-yuka-head>] at the start of
+      the answer. An overlay answer does not change them.
+
+      [lang] and [html_attributes] are the attributes of [<html>], in this
+      order: [page ~lang:"es" ~html_attributes:[ ("class", "dark") ]]
+      prints [<html lang="es" class="dark">]. The values are escaped. An
+      attribute name that is not valid raises [Invalid_argument], and the
+      page is the error page. A client navigation sets these attributes on
+      the [<html>] of the page, from the new document or, for an outlet
+      answer, from the header [Yuka-Html]. It does not remove an attribute
+      that the new page does not give: give the same names on each page. *)
 
   type cache
   (** The [cache-control] value of a route rule. In [Routes.ml], the
@@ -1996,6 +2071,7 @@ module Server : sig
     ?dev:bool ->
     ?origins:string list ->
     ?log:(log_level -> string -> unit) ->
+    ?csp:[ `Nonce | `Hash ] ->
     unit ->
     config
   (** [base] (default [""]: none) serves the app under a path prefix, as
@@ -2064,7 +2140,28 @@ module Server : sig
       header) or [`Warn], and the {!Yuka.Console} calls of a server render
       of a request. Without it, the adapter may give its own log
       ({!Adapter.default_log}); else messages go to the default sink: one
-      line on stderr, [yuka: LEVEL MESSAGE], without [`Debug]. *)
+      line on stderr, [yuka: LEVEL MESSAGE], without [`Debug].
+
+      [csp] (default none): with [`Nonce], each full page that the cycle
+      renders gets a new random nonce, and the header
+      [Content-Security-Policy: script-src 'nonce-N' 'strict-dynamic';
+      object-src 'none'; base-uri 'none']. Each script that Yuka prints in
+      the page has [nonce="N"]: the module scripts, the import map, the
+      streamed fills, the speculation rules, the dev script, a JavaScript
+      [<script>], import map or speculation rules of the page tree, and each
+      [<script] start tag in [head]. JSON scripts do not get it. A
+      navigation answer has no nonce and no header: the client does not run
+      the scripts of an answer. A prerendered file and a prerender do not
+      get a nonce ({!Prerender.config}).
+
+      With [`Hash], the cycle does the same as with [`Nonce], and a
+      prerender writes the policy into each page that it renders: a
+      [<meta http-equiv="Content-Security-Policy">] after the viewport
+      meta, with ['sha256-H'] of the text of each inline JavaScript
+      [<script>], import map and speculation rules of the page in place of
+      the nonce. The module script of the page is an inline script that
+      adds it, so ['strict-dynamic'] lets it load. A prerendered file does
+      not change from one request to the next, so a cache can keep it. *)
 
   val set_default_log : (log_level -> string -> unit) -> unit
   (** Replaces the default sink: where messages go outside a request (a
@@ -2289,9 +2386,14 @@ module Server : sig
       [Yuka_dream.prerender] run them with a server. *)
 
   module Prerender : sig
-    val config : config -> config
+    val config : sha256:(string -> string) -> config -> config
     (** The config a prerender renders with: [dev] off, whatever [~dev]
-        says, so no static file gets the dev script or the dev state; and a
+        says, so no static file gets the dev script or the dev state; [csp]
+        off, so no static file has a nonce that every visitor shares; with
+        [~csp:`Hash], each page gets a policy with the hashes of its inline
+        scripts, made with [sha256] (the 32 bytes of the SHA-256 digest of
+        a string, not encoded), and the page is complete before it is given:
+        it does not stream; and a
         page that renders a {!Yuka.Live.make} gives the 500 page and a log
         message instead of a file, since its state depends on the request.
         {!missing_page} uses it too. *)
@@ -2397,6 +2499,10 @@ module Server : sig
     val default_error : unit -> page
     (** An [<h1>Internal Server Error</h1>] page, for a [Routes.ml] without
         [error]. *)
+
+    val with_heads : Head.t list -> page -> page
+    (** The page with the [~head] attachments of its route, outermost
+        first, merged below its own head. *)
 
     (** What a matched route runs. *)
     type target =

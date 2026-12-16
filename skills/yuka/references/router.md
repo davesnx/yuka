@@ -41,6 +41,90 @@ let post (_ : Yuka.Server.request) ~slug =
     (if slug = "hello" then Ok "Hello, world" else Error Yuka.Server.Not_found)
 ```
 
+`Yuka.Server.page` also takes the attributes of `<html>`:
+`~lang:"es"` and `~html_attributes:[ ("class", "dark") ]` give
+`<html lang="es" class="dark">`. A client navigation sets them on the
+`<html>` of the page. It does not remove an attribute that the new page
+does not give, so give the same names on each page. Every document has
+`<meta name="viewport" content="width=device-width, initial-scale=1">`
+in its head; do not add it again in the `~head` of `Yuka.Server.config`.
+
+## Head tags
+
+`Yuka.Server.Head.make` gives the head tags of a page: `~title`,
+`~description`, `~canonical`, `~robots`, `~og`, `~twitter`,
+`~alternates` and `~json_ld`. A page gives one with `~head`. A `~head`
+attachment on `Router.make` or `Router.group` gives the defaults of the
+routes below it:
+
+```ocaml
+(* Routes.ml *)
+Router.make ~head:Heads.site
+  [
+    Router.group ~path:"/blog" ~head:Heads.blog
+      [ Router.route Post ~path:"/:slug<string>" ~page:Pages.post ];
+  ]
+
+(* heads.ml *)
+let site () =
+  Yuka.Server.Head.make ~title:"Yuka" ~og:[ ("site_name", "Yuka") ]
+    ~twitter:[ ("card", "summary") ] ()
+
+let blog () = Yuka.Server.Head.make ~description:"The blog" ()
+
+(* pages.mlx *)
+let post ~slug () =
+  Yuka.Server.page ~title:slug
+    ~head:
+      (Yuka.Server.Head.make ~description:("Post " ^ slug)
+         ~og:[ ("type", "article") ]
+         ~json_ld:[ `Assoc [ ("@type", `String "BlogPosting") ] ]
+         ())
+    (fun () -> <article>(Yuka.text slug)</article>)
+```
+
+`/blog/hello` gets the title `hello`, the description `Post hello`,
+`og:site_name`, `og:type`, `twitter:card` and the JSON-LD.
+
+- The heads merge from the root to the page. A `~title`,
+  `~description`, `~canonical` or `~robots` below replaces the one
+  above. In `~og`, `~twitter` and `~alternates`, a name replaces all
+  the pairs of that name above; a name repeated in one list is kept
+  (two `og:image`). `~json_ld` adds to the values above.
+- The `~title` of `Yuka.Server.page` replaces the title of its `~head`.
+- The not-found and error pages get the heads of the nodes above them.
+- Yuka escapes each value. `~json_ld` is written with `<` as `\u003c`.
+- Each tag has the attribute `data-yuka-head`. A client navigation
+  removes these tags from `<head>` and adds those of the new page. An
+  outlet answer starts with `<template data-yuka-head>` that holds them.
+  An overlay does not change them.
+- Raw HTML for the head of every page goes in the `~head` of
+  `Yuka.Server.config`.
+
+### Title from an island
+
+An island cannot use `Yuka.Server.Head`. To change the title after a
+client action, call `Yuka.Browser.title` in the body of the island:
+
+```ocaml
+(* shared/inbox.mlx *)
+let[@client] make ~(count : int) () =
+  let unread = Yuka.State.make count in
+  Yuka.Browser.title (fun () ->
+      string_of_int (Yuka.State.get unread) ^ " unread");
+  <button on_click=(fun _ -> Yuka.State.set unread 0)>"Read all"</button>
+```
+
+- It sets `document.title` after the island starts, and again after each
+  change of a State that the function reads.
+- The server prints the title of the page. `Yuka.Browser.title` does
+  nothing during a server render.
+- When the island is disposed, and the title is still the last value
+  that it set, the title before the island comes back.
+- A client navigation sets the title of the new page. An island that
+  stays, as in a layout, sets its title again at the next change of a
+  State that it reads.
+
 ## Nodes
 
 - `Router.make [ nodes ]`: the root.
@@ -172,6 +256,7 @@ and `Yuka_dream.request req` a `Dream.request option`.
 | `~page` | route | `~params ~search ~loaded () -> Yuka.Server.page` |
 | `?overlay` | route | as `~page` |
 | `~layout` | make, group | `~params ~loaded ~children () -> Yuka.server Yuka.element` |
+| `~head` | make, group | `~params ~loaded () -> Yuka.Server.Head.t` |
 | `~loader` | group, route | `req -> ~params -> ('a, Yuka.Server.stop) result Yuka.Async.t` |
 | `~guard` | all but redirect | `req -> ~params -> (unit, Yuka.Server.stop) result Yuka.Async.t` |
 | `~handler` | method nodes | `req -> ~params -> ~search -> Yuka.Server.response Yuka.Async.t` |
@@ -179,13 +264,13 @@ and `Yuka_dream.request req` a `Dream.request option`.
 | `~error` | make, group | `~params () -> Yuka.Server.page` |
 
 - `~params` are the path params of the node and the groups above it. A
-  layout gets those of its group, and a client navigation keeps it only
+  layout or a head gets those of its group, and a client navigation keeps it only
   while they do not change.
 - `~search` are the search fields of the node and the groups above it,
   after the params.
 - `~loaded` are the loader results. Each result is labelled with the last
-  name of the loader: `~loader:Loaders.post` gives `~post`. A layout gets
-  the results of the loaders on its group and above. The loaders run on
+  name of the loader: `~loader:Loaders.post` gives `~post`. A layout or a
+  head gets the results of the loaders on its group and above. The loaders run on
   each client navigation, and the navigation keeps the layout only while
   its results stay the same: the key of its outlet holds an MD5 digest of
   a random secret of the process and the results written with `Marshal`,
@@ -200,8 +285,8 @@ and `Yuka_dream.request req` a `Dream.request option`.
 - A stop is `Not_found`, `Forbidden` (403), `Redirect`,
   `Redirect_off_site` or `Fail`.
 - `not_found` and `error` use the nearest one above the node. A
-  `not_found` or `error` below a layout that takes a loader result is an
-  error.
+  `not_found` or `error` below a layout or a head that takes a loader
+  result is an error.
 
 Rules, on any node except a redirect. `Router.post`, `Router.put`,
 `Router.patch` and `Router.delete` take no `~cache` and no `~prerender`:

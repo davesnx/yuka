@@ -65,9 +65,9 @@ let routes =
         ~guard:App.Guards.thing;
       Router.post Hook ~path:"/hook" ~handler:App.Api.hook
         ~cross_origin:true;
-      Router.group ~path:"/org/:org<string>" ~layout:App.Layouts.org
+      Router.group ~path:"/org/:org<string>" ~layout:App.Layouts.org ~head:App.Heads.org
         [
-          Router.group ~path:"/x" ~not_found:App.Pages.org_missing
+          Router.group ~path:"/x" ~not_found:App.Pages.org_missing ~head:App.Heads.x
             [
               Router.route Org_item ~path:"/:n<int>" ~page:App.Pages.org_item
                 ?overlay:App.Pages.org_dialog ~loader:App.Loaders.org_item;
@@ -78,6 +78,8 @@ let routes =
       Router.get Later ~path:"/later" ~handler:App.Api.later;
       Router.delete Clear_feed ~path:"/feed.xml"
         ~handler:App.Api.clear;
+      Router.group ~path:"/:locale<I18n_shared.Messages.locale>"
+        [ Router.route Hello ~path:"/hello" ~page:App.Pages.hello ];
       Router.redirect ~path:"/old" ~to_:(Permanent "/");
       Router.redirect ~path:"/tmp/:x<string>" ~to_:(Temporary "/team/:x/json");
     ]

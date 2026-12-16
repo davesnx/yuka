@@ -89,6 +89,18 @@ module Layouts = struct
 
   let team ~team:_ ~squad ~children () =
     el "section" ~attrs:[ ("class", "team") ] [ text ("squad " ^ squad); children ]
+
+end
+
+module Heads = struct
+  let org ~org () =
+    Server.Head.make ~title:("Org " ^ org) ~description:("Org <" ^ org ^ "> & co")
+      ~og:[ ("title", "Org"); ("image", "/a.png"); ("image", "/b.png") ]
+      ~twitter:[ ("card", "summary") ]
+      ~json_ld:[ `Assoc [ ("@type", `String "Organization"); ("name", `String "</script><b>") ] ]
+      ()
+
+  let x ~org:_ () = Server.Head.make ~robots:"noindex" ~canonical:"https://example.com/x?a=1&b=\"2\"" ()
 end
 
 let jot_form key =
@@ -155,8 +167,18 @@ module Pages = struct
   let plain () = Server.page ~title:"Plain" (fun () -> el "p" [ text "plain" ])
 
   let find ~q ~tag () =
-    Server.page ~title:"Caf\xc3\xa9 \xe2\x9c\x93" (fun () ->
+    Server.page ~title:"Caf\xc3\xa9 \xe2\x9c\x93" ~lang:"es" ~html_attributes:[ ("data-theme", "a\"b") ] (fun () ->
         text (Option.value q ~default:"-" ^ "|" ^ String.concat "," tag))
+
+  let hello ~locale () =
+    let open I18n_shared in
+    Server.page ~lang:(Messages.tag locale) ~title:(Messages.title locale) (fun () ->
+        el "main"
+          [ el "h1" [ text (Messages.hello locale ~name:"Ada") ];
+            Yuka.runtime_island ~name:"Greeting" ~props:(Yuka.Codec.encode Messages.locale_codec locale) (fun () ->
+                el "div"
+                  [ el "p" [ text (Messages.hello locale ~name:"island") ];
+                    el "span" [ text (Format_samples.line locale) ] ]) ])
 
   let island name =
     Yuka.runtime_island ~name ~props:`Null (fun () ->
@@ -195,6 +217,10 @@ module Pages = struct
             if v = "explode" then failwith "fill secret"
             else if v = "island" then island "Late"
             else if v = "live" then live_island ()
+            else if v = "scripts" then
+              Yuka.fragment
+                [ el "script" [ text "window.a=1" ];
+                  el "script" ~attrs:[ ("type", "application/json") ] [ text "{}" ] ]
             else text v)
           ())
 
@@ -227,7 +253,13 @@ module Pages = struct
              [ team; string_of_int user; squad; profile ]))
 
   let org_item ~org ~n ~org_item () =
-    Server.page (fun () ->
+    Server.page
+      ~head:
+        (Server.Head.make ~description:"Item" ~og:[ ("title", "Item \"2\"") ]
+           ~alternates:[ ("es", "/es/x") ]
+           ~json_ld:[ `Assoc [ ("@type", `String "Article") ] ]
+           ())
+      (fun () ->
         let item = text (String.concat " " [ org; string_of_int n; org_item ]) in
         if !typed_links then el "p" [ item; el "a" ~attrs:[ ("href", Routes.org_item ~org ~n ()) ] [ text "self" ] ]
         else item)
