@@ -382,3 +382,13 @@ or with a ~cache the generator cannot read (a let), is accepted
     Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(public ~max_age:60 ()) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
     Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
     Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(none) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
+
+A prerendered path and a link keep the characters that a URL segment allows
+
+  $ gen <<'EOF'
+  > Router.make [ Router.route A ~path:"/@me/a&b c" ~page:Pages.a ~prerender:true ]
+  > EOF
+  $ grep '@me/' out.ml
+      ~prerender:[ "/@me/a&b%20c" ]
+  $ yuka routes --shared --source Routes.ml | grep '@me/'
+      | A -> "/@me/a&b%20c"

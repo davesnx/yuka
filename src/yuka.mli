@@ -1187,11 +1187,13 @@ module Router : sig
       release can change these values. *)
 
   val encode : string -> string
-  (** Percent-encodes one path segment or one query part. Only
+  (** Percent-encodes one query part or a fragment. Only
       [A-Z a-z 0-9 - . _ ~] stay as they are. *)
 
   val segment : string -> string
-  (** [encode] for one path segment that [href] writes. The request cycle
+  (** Percent-encodes one path segment that [href] writes. The characters
+      that RFC 3986 allows in a segment stay as they are: those of {!encode}
+      and [! $ & ' ( ) * + , ; = : @]. The request cycle
       drops empty segments and browsers resolve dot segments (also written
       [%2E]), so [segment] adds a [~] before a value that is tildes and
       then [""], ["."] or [".."]: [""] gives ["~"], [".."] gives ["~.."]

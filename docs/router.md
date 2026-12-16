@@ -282,6 +282,11 @@ in front, and `find` removes it: `Routes.post ~slug:"" ()` gives
 `"/blog/~~"`. Other values, such as `"~a"`, stay as they are. A
 catch-all with no element raises `Invalid_argument`.
 
+A path segment keeps the characters that RFC 3986 allows in it,
+`A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , ; = : @`, and percent-encodes the
+others: `Routes.post ~slug:"@a b" ()` gives `"/blog/@a%20b"`. A search
+field and a fragment keep only `A-Z a-z 0-9 - . _ ~`.
+
 The last optional argument, `?fragment`, adds `#` and the encoded
 fragment; `~fragment:""` adds `#` alone. A param, search field or loader
 named `fragment` is a build error. The server never receives the fragment,

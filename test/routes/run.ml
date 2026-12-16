@@ -111,6 +111,9 @@ let href_cases =
     t "params are encoded" (fun () ->
         check_href "string" "/blog/a%2Fb%20c%3F%23%C3%A9"
           (Post { slug = "a/b c?#\xc3\xa9"; lang = None });
+        check_href "path characters" "/blog/!$&'()*+,;=:@-._~" (Post { slug = "!$&'()*+,;=:@-._~"; lang = None });
+        check_href "search keeps them encoded" "/blog/@?lang=%21%24%26%27%28%29%2A%2B%2C%3B%3D%3A%40"
+          (Post { slug = "@"; lang = Some "!$&'()*+,;=:@" });
         check_href "int" "/page/-5" (Page_n { n = -5 });
         check_href "custom" "/issue/YUK-3/close" (Close_issue { id = 3 }));
     t "static segment is encoded" (fun () -> check_href "cafe" "/caf%C3%A9" Cafe);
@@ -200,7 +203,7 @@ let round_trip =
             | target -> check lookup target (Router.Found r) (find target))
           edge_values);
     t "href of any string round-trips and has no empty or dot segment" (fun () ->
-        let pieces = [ ""; "."; ".."; "~"; "~."; "/"; "%"; "%2E"; "a"; "\xc3\xa9"; "?#" ] in
+        let pieces = [ ""; "."; ".."; "~"; "~."; "/"; "%"; "%2E"; "a"; "\xc3\xa9"; "?#"; "!$&'()*+,;=:@" ] in
         let strings =
           List.concat_map
             (fun a -> List.concat_map (fun b -> List.map (fun c -> a ^ b ^ c) pieces) pieces)
@@ -257,6 +260,10 @@ let find_cases =
         check lookup "none" Router.Missing (find "/docs");
         check lookup "one" (found (Doc { parts = [ "a" ] })) (find "/docs/a");
         check lookup "decoded" (found (Doc { parts = [ "a/b"; "c" ] })) (find "/docs/a%2Fb/c"));
+    t "a path character matches as it is and percent-encoded" (fun () ->
+        List.iter
+          (fun target -> check lookup target (found (Post { slug = "@david"; lang = None })) (find target))
+          [ "/blog/@david"; "/blog/%40david" ]);
     t "int is strict" (fun () ->
         List.iter
           (fun s -> check lookup s Router.Missing (find ("/page/" ^ s)))
@@ -288,6 +295,9 @@ let find_cases =
         check lookup "catch-all"
           (Router.Redirect { location = "/docs/a%20b/c"; kind = `Temporary })
           (find "/old-docs/a%20b/c");
+        check lookup "path characters"
+          (Router.Redirect { location = "/docs/@a:b/c+d&e%2F"; kind = `Temporary })
+          (find "/old-docs/%40a:b/c+d&e%2F");
         check lookup "catch-all keeps the escape"
           (Router.Redirect { location = "/docs/~/~~."; kind = `Temporary })
           (find "/old-docs/~/~~.");
@@ -330,7 +340,7 @@ let router_cases =
           [ ("plain", "text"); ("plus", "a b"); ("percent", "a+b"); ("both", "a b/c"); ("a b", ""); ("bad", "%zz%2") ]
           (Yuka.Private.query "/?plain=text&plus=a+b&percent=a%2Bb&both=a+b%2Fc&a+b&bad=%zz%2"));
     t "segment" (fun () ->
-        check string "encoded" "a%2Fb" (Router.segment "a/b");
+        check string "encoded" "a%2Fb%20%5C%3F%23%25%22%3C%3E" (Router.segment "a/b \\?#%\"<>");
         List.iter
           (fun (v, seg) ->
             check string ("segment " ^ v) seg (Router.segment v);

@@ -153,6 +153,11 @@ let get ?config ?meth ?headers ?body target =
   | Async.Failed m -> Alcotest.failf "%s failed: %s" target m
   | Async.Pending -> Alcotest.failf "%s is pending" target
 
+let typed config target =
+  let r = request target in
+  App.typed_links := true;
+  match Async.status (call ~config r) with Async.Done v -> v | _ -> Alcotest.failf "%s not done" target
+
 let contains text part =
   let n = String.length part in
   let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
@@ -505,7 +510,8 @@ let matching =
       fun () ->
         let r = get ~meth:`PUT "/tmp/x?y=1" in
         check_status r 307;
-        check_header r "location" [ "/team/x/json?y=1" ] );
+        check_header r "location" [ "/team/x/json?y=1" ];
+        check_header (get "/tmp/@x%2F%0D") "location" [ "/team/@x%2F%0D/json" ] );
     ( "405 with the exact Allow",
       fun () ->
         let r = get ~meth:`POST "/feed.xml" in
@@ -1113,6 +1119,14 @@ let render =
         let r = get "/" in
         check_true "home" (contains r.body {|<a href="/" aria-current="page">|});
         Alcotest.(check int) "once" 1 (count r.body "aria-current") );
+    ( "aria-current on a typed link whose param has path characters",
+      fun () ->
+        let r = typed config "/org/@david/x/1" in
+        check_status r 200;
+        check_true "at sign" (contains r.body {|<a href="/org/@david/x/1" aria-current="page">self</a>|});
+        let r = typed config "/org/a&b'c=d/x/1" in
+        check_status r 200;
+        check_true "ampersand" (contains r.body {|<a href="/org/a&amp;b'c=d/x/1" aria-current="page">self</a>|}) );
     ( "title, styles and the document",
       fun () ->
         let r = get "/plain" in
@@ -2422,11 +2436,6 @@ let based =
   let base = "/demo/lux" in
   let based = config_with ~base ~assets:modules ~public:[ ("/static", "pub") ] () in
   let get_based ?meth ?headers ?body target = get ~config:based ?meth ?headers ?body target in
-  let typed config target =
-    let r = request target in
-    App.typed_links := true;
-    match Async.status (call ~config r) with Async.Done v -> v | _ -> Alcotest.failf "%s not done" target
-  in
   let same_origin = [ ("sec-fetch-site", "same-origin") ] in
   [
     ( "a base must be a clean path prefix",

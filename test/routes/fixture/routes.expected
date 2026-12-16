@@ -185,7 +185,7 @@ let find (meth : Yuka.Router.meth) (path : string list)
       match meth with
       | `GET | `HEAD -> Yuka.Router.Found (Doc { parts = Stdlib.List.map Yuka.Router.of_segment p1 })
       | _ -> Yuka.Router.Wrong_method [ `GET ])
-  | "old-docs" :: (_ :: _ as p1) -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/docs/" (Stdlib.String.concat "/" (Stdlib.List.map Yuka.Router.encode p1)); kind = `Temporary }
+  | "old-docs" :: (_ :: _ as p1) -> Yuka.Router.Redirect { location = Stdlib.( ^ ) "/docs/" (Stdlib.String.concat "/" (Stdlib.List.map (fun p -> Yuka.Router.segment (Yuka.Router.of_segment p)) p1)); kind = `Temporary }
   | _ -> Yuka.Router.Missing
 
 let current () = Yuka.runtime_route_current find
