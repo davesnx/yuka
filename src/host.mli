@@ -12,7 +12,7 @@ type 'a promise
 
 val in_browser : bool
 val walk : node -> int array -> node array
-val delete_between : node -> node -> node -> unit
+val delete_between : node -> node -> unit
 val set_string : node -> string -> string -> unit
 val set_bool : node -> string -> bool -> unit
 val set_prop : 'o -> string -> 'a -> unit

@@ -86,14 +86,24 @@ let each list render =
   each_array ~key (fun () -> Array.of_list (State.get items)) render
 
 module Await = struct
-  let make ~async ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?(blocking = `Timeout 0.1) ~children () =
+  let make ~async ?loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?(blocking = `Timeout 0.1) ~children () =
     Client.use_await ();
-    Kind.of_node (Await { async; loading = Kind.to_node loading; failed = Kind.fn failed; render = Kind.fn children; blocking })
+    let loading =
+      match loading with
+      | Some l -> Kind.to_node l
+      | None ->
+          if (not (!Async.waiter.wait async ignore)) && Dev.on && Async.status async = Async.Pending then
+            Host.console_error
+              "yuka: an Await with no loading has no Pending above it, so it shows nothing until its value is settled";
+          Fragment []
+    in
+    Kind.of_node (Await { async; loading; failed = Kind.fn failed; render = Kind.fn children; blocking })
 end
 
 module Catch = struct
   let make ~fallback ~children () =
-    let client at =
+    let client pos =
+      let at = Client.at pos in
       let outer = match !(Base.current_owner ()) with Some o -> o.catch | None -> None in
       let failed =
         match at with
@@ -167,7 +177,7 @@ let provide_bindings bindings children =
         Kind.to_node (Scheduler.untrack children))
   in
   Client.use_catch ();
-  Kind.of_node (Provide { add; children = Kind.fn children; client })
+  Kind.of_node (Provide { add; children = Kind.fn children; client; pending = None })
 
 module Context = struct
   type binding = Scheduler.binding

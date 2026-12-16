@@ -375,6 +375,8 @@ For a local computation, use `Yuka.Async.map Result.ok`.
 memo again. For a query that they name, use `Yuka.Remote.make`.
 
 Read the status with `<Yuka.Show>` (see `data.md`, "Show a status").
+To change the page one time when many memos load, put them under a
+`<Yuka.Pending>` (see `data.md`, "Wait for many values: Pending").
 
 ## Selectors
 

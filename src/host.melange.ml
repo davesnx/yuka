@@ -331,8 +331,8 @@ external set_start_after : range -> node -> unit = "setStartAfter" [@@mel.send]
 external set_end_before : range -> node -> unit = "setEndBefore" [@@mel.send]
 external delete_contents : range -> unit = "deleteContents" [@@mel.send]
 
-let delete_between parent start stop =
-  let r = create_range (owner_document parent) in
+let delete_between start stop =
+  let r = create_range (owner_document start) in
   set_start_after r start;
   set_end_before r stop;
   delete_contents r

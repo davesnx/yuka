@@ -126,7 +126,9 @@ let on_server ~enabled (q : (_, _, _) Action.t) args base =
     | Async.Done r ->
         State.set base (decode q None r);
         Answers.record (Answers.key (Action.name q) input) (Some r) settled
-    | _ -> Answers.record (Answers.key (Action.name q) input) None settled
+    | _ ->
+        Answers.record (Answers.key (Action.name q) input) None settled;
+        ignore (!Async.waiter.wait settled (fun r -> State.set base (decode q None r)))
 
 let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Query ]) Action.t)
     (args : unit -> 'i) : 'o t =
@@ -140,14 +142,19 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     let name = Action.name q in
     incr next_use;
     let id = !next_use in
-    let source = Answers.source () in
+    let source = Answers.source () and joined = Source.join () in
+    let loading () = State.set base (Status.Loading (Status.data (State.peek base))) in
     let generation = ref 0 and stop = ref ignore and current = ref None and first = ref true in
     let cancel () =
       incr generation;
       !stop ();
       stop := ignore
     in
-    let finish g r = if g = !generation then State.set base (decode q (Status.data (State.peek base)) r) in
+    let finish g r =
+      if g = !generation then
+        Source.settle joined (fun () ->
+            if g = !generation then State.set base (decode q (Status.data (State.peek base)) r))
+    in
     let attempt ?(retry = retry) g input n =
       let key = Answers.key name input in
       stop := (fun () -> leave key id);
@@ -159,14 +166,14 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
         stop :=
           Host.set_timeout (retry.delay_ms 1) (fun () ->
               if g = !generation then begin
-                State.set base (Status.Loading (Status.data (State.peek base)));
+                Source.run joined loading;
                 attempt g input 2
               end)
     in
     let start input ~read =
       cancel ();
       let g = !generation in
-      State.set base (Status.Loading (Status.data (State.peek base)));
+      Source.run joined loading;
       if not read then attempt g input 1
       else
         Answers.read source ~stop name (Answers.key name input) (function
@@ -197,7 +204,8 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
           current := None;
           first := false;
           cancel ();
-          State.set base Status.Idle
+          let g = !generation in
+          Source.settle joined (fun () -> if g = !generation then State.set base Status.Idle)
         end);
     let adopt sent key r =
       match !current with
@@ -211,7 +219,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
       | Some (key, input) when wanted key ->
           cancel ();
           let g = !generation in
-          State.set base (Status.Loading (Status.data (State.peek base)));
+          Source.run joined loading;
           Some (fun () -> attempt ?retry:r g input 1)
       | _ -> None
     in
@@ -220,6 +228,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     Platform.invalidated := invalidated;
     Base.own (fun () ->
         cancel ();
+        Source.leave joined;
         Host.table_set (uses ()) name (List.filter (fun u -> u != use) (listed name)));
     { state; base; changes; refetch; committed }
   end

@@ -11,6 +11,7 @@
   async_memo
   async_reader
   base
+  boundary
   bridge
   browser
   buffer
@@ -34,6 +35,8 @@
   navigation_web
   optimistic
   page_context
+  pending
+  pending_dom
   platform
   prefetch
   printer
@@ -43,6 +46,7 @@
   server
   signal
   site
+  source
   state
   status_error
   template

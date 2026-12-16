@@ -29,28 +29,31 @@ let reading f =
 
 let make ?equal f =
   let out = State.make ?equal:(Option.map same equal) (Status.Loading None) in
-  let session = !(Types.current_session ()) and run = ref 0 in
+  let session = !(Types.current_session ()) and source = Source.join () and run = ref 0 in
   let last () = Status.data (State.peek out) in
   let start () =
     incr run;
     let mine = !run in
     let a = if mine = 1 then reading (Async.guard f) else Async.guard f () in
     (match Async.status a with
-    | Pending -> if mine > 1 then State.set out (Status.Loading (last ()))
+    | Pending -> Source.run source (fun () -> State.set out (Status.Loading (last ())))
     | Done _ | Failed _ -> ());
+    let write status = Source.settle source (fun () -> if mine = !run then State.set out (status ())) in
     Async.on_settled a (fun status ->
         if mine = !run then
           match status with
           | Pending -> ()
-          | Done (Ok data) -> State.set out (Status.Ready { data; stale = false })
-          | Done (Error error) -> State.set out (Status.Failed { error; last = last () })
+          | Done (Ok data) -> write (fun () -> Status.Ready { data; stale = false })
+          | Done (Error error) -> write (fun () -> Status.Failed { error; last = last () })
           | Failed message ->
               ignore (Types.shown ~session "Async.memo" message);
-              State.set out (Status.Failed { error = Status.Server; last = last () }))
+              write (fun () -> Status.Failed { error = Status.Server; last = last () }))
   in
   if !(Base.server_rendering ()) then start ()
   else begin
     Base.run_effect Scheduler.queue start;
-    Base.own (fun () -> incr run)
+    Base.own (fun () ->
+        incr run;
+        Source.leave source)
   end;
   State.read_only out

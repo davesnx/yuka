@@ -47,6 +47,10 @@ let settle i v =
   let _, (_, resolve, _) = List.nth !gates i in
   resolve v
 
+let settle_input input v =
+  let _, (_, resolve, _) = List.find (fun (i, _) -> String.equal i input) (List.rev !gates) in
+  resolve v
+
 let fail i m =
   let _, (_, _, failure) = List.nth !gates i in
   failure m
@@ -232,6 +236,31 @@ let transport =
         dispose ();
         settle 0 "A";
         check_status "still loading" "loading" r );
+    ( "Remote in a boundary: the first answer waits for the second, then both switch",
+      fun () ->
+        reset ();
+        let (a, b, busy), _ =
+          in_owner (fun () ->
+              let (a, b), busy =
+                Pending.boundary (fun () ->
+                    (Remote.make gated (fun () -> "one"), Remote.make gated (fun () -> "two")))
+              in
+              (a, b, busy))
+        in
+        Alcotest.(check bool) "busy" true (State.peek busy);
+        settle_input "one" "ONE";
+        check_status "the first answer waits" "loading" a;
+        Alcotest.(check bool) "still busy" true (State.peek busy);
+        settle_input "two" "TWO";
+        check_status "first" "ready ONE" a;
+        check_status "second" "ready TWO" b;
+        Alcotest.(check bool) "not busy" false (State.peek busy);
+        Remote.refetch a;
+        check_status "a refetch keeps the old data" "ready ONE" a;
+        Alcotest.(check bool) "busy again" true (State.peek busy);
+        settle_input "one" "ONE'";
+        check_status "switched" "ready ONE'" a;
+        Alcotest.(check bool) "not busy at the end" false (State.peek busy) );
     ( "a failed refetch keeps the last data",
       fun () ->
         reset ();
@@ -364,6 +393,34 @@ let answers =
         Alcotest.(check bool) "full element later" true
           (contains (List.nth (List.rev !chunks) (List.length !chunks - 2))
              {|data-yuka-answer="r:gated &quot;s&quot;">{"ok":"S"}</script>|}) );
+    ( "streaming: a pending query under a Pending holds the fill until its answer",
+      fun () ->
+        reset ();
+        let chunks = ref [] in
+        let write c =
+          chunks := c :: !chunks;
+          Async.return ()
+        in
+        let never _ =
+          let a, _, _ = Async.make () in
+          a
+        in
+        let p =
+          Private.stream ~sleep:never ~write (fun () ->
+              runtime_island ~name:"Query" ~props:`Null (fun () ->
+                  Pending.make ~fallback:(text "F")
+                    ~children:(fun () ->
+                      let r = Remote.make gated (fun () -> "p") in
+                      element "b" [] [ hole (fun () -> text (show (State.get (Remote.state r)))) ])
+                    ()))
+        in
+        let all () = String.concat "" (List.rev !chunks) in
+        Alcotest.(check bool) "the fallback first" true (contains (all ()) "<!--[s1-->F<!--]-->");
+        Alcotest.(check bool) "no loading" false (contains (all ()) "loading");
+        settle 0 "P";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        Alcotest.(check bool) "the fill has the data" true
+          (contains (all ()) {|<template data-yuka-fill="s1"><b>ready P</b></template>|}) );
     ( "streaming timeout writes a network error",
       fun () ->
         reset ();

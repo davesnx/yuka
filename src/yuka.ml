@@ -22,6 +22,7 @@ type client = Types.client
 type trigger = Types.trigger
 type start = Types.start
 include Element
+module Pending = Pending
 module Client = struct
   include Client
 
