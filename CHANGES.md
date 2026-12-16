@@ -6,6 +6,7 @@ First release on opam.
 
 ### yuka
 
+- An island with `` start=`Idle `` starts 2 seconds after the page opens when the browser is never idle. On a slow device it could wait with no end.
 - `Yuka.Server.config ~fonts` puts the `@font-face` rule and the preload of each `Yuka.Server.font` in the head of each page. The default `font-display: optional` does not move the text. `yuka assets` copies `.woff2` files with a hash in the name and prints their URLs.
 - `keep ~max_age:60 no_cache` renders a kept page again when its answer is older than 60 seconds. The request that finds it old gets the old answer at once, and the render runs in the background, at most once in each period. A failed render leaves the old answer.
 - `Yuka.Server.config ~before` runs before each request under the base: pages, handlers, actions, files and the live socket. `Some response` is the answer and nothing else runs; `None` lets the cycle answer. A failure answers a plain 500. A prerender does not run it.
