@@ -3013,12 +3013,24 @@ let csp =
         in
         Alcotest.(check int) "one hash per inline script" (List.length inline) (List.length texts);
         Alcotest.(check string) "the same page each time" r.body (get ~config "/islands").body );
+    ( "the scripts of ~head are found after a comment and with a type in no quotes",
+      fun () ->
+        let head =
+          {|<!-- <script src="old.js"> --><!--> <script>window.a=1</script><script type=text/javascript>window.b=1</script><script type=application/json>{}</script>|}
+        in
+        let config = Server.Prerender.config ~sha256:Fun.id (config_with ~csp:`Hash ~head ()) in
+        Alcotest.(check (list string)) "hashes" [ "window.a=1"; "window.b=1" ]
+          (List.filter (fun t -> String.starts_with ~prefix:"window." t) (hashed (get ~config "/plain").body));
+        let r = get ~config:(with_csp ~head ()) "/plain" in
+        check_true "no nonce in the comment" (contains r.body {|<!-- <script src="old.js"> -->|}) );
     ( "a prerender with ~csp:`Hash puts each fill in its place and hashes the scripts of a fill",
       fun () ->
         let config = Server.Prerender.config ~sha256:Fun.id (config_with ~assets:modules ~csp:`Hash ()) in
         let r = streamed config "scripts" in
         let texts = hashed r.body in
         check_true "no fill script" (not (contains r.body "__yukaFill"));
+        check_true "no fill template" (not (contains r.body "data-yuka-fill"));
+        check_true "no loading view" (not (contains r.body "wait"));
         check_true "page script" (List.mem "window.a=1" texts);
         check_true "no JSON script" (not (List.mem "{}" texts)) );
     ( "a prerender with ~csp:`Nonce has no policy in the page",
