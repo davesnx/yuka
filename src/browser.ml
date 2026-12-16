@@ -77,8 +77,8 @@ let title text =
   Base.Effect.after (fun () ->
       let t = text () in
       if Option.is_none !before then before := Some (Host.title ());
-      shown := Some t;
-      Host.set_title t);
+      Host.set_title t;
+      shown := Some (Host.title ()));
   Base.own (fun () ->
       match (!before, !shown) with
       | Some b, Some s when String.equal (Host.title ()) s -> Host.set_title b
