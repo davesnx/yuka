@@ -19,6 +19,21 @@ type trigger = Types.trigger
 type start = Types.start
 include Element
 module Pending = Pending
+
+let view_transition f = Host.view_transition (fun () -> batch f)
+
+let view_transition_name name =
+  let rec ok i =
+    i = String.length name
+    || (match name.[i] with
+       | 'a' .. 'z' | 'A' .. 'Z' | '_' -> true
+       | '0' .. '9' | '-' -> i > 0
+       | _ -> false)
+       && ok (i + 1)
+  in
+  if String.length name > 0 && ok 0 then "view-transition-name:" ^ name
+  else invalid_arg ("Yuka.view_transition_name: " ^ name)
+
 module Client = struct
   include Client
 

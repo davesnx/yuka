@@ -293,6 +293,26 @@ let on_visible el f =
 external map_promise : 'a promise -> ('a -> 'b) -> 'b promise = "then" [@@mel.send]
 
 let promise_map f p = map_promise p f
+
+type view_transition
+
+external has_view_transition : Js.Json.t Js.undefined = "startViewTransition" [@@mel.scope "document"]
+external start_view_transition : (unit -> unit[@mel.uncurry]) -> view_transition = "startViewTransition"
+[@@mel.scope "document"]
+external transition_ready : view_transition -> unit promise = "ready" [@@mel.get]
+let throw : Js.Exn.t -> unit = [%mel.raw "function (e) { throw e }"]
+
+let view_transition f =
+  if has_view_transition == Js.undefined then f ()
+  else
+    let later raise_again = ignore (set_timeout 0 raise_again : unit -> unit) in
+    let t =
+      start_view_transition (fun () ->
+          try f () with
+          | Js.Exn.Error e -> later (fun () -> throw e)
+          | e -> later (fun () -> raise e))
+    in
+    catch (transition_ready t) ignore
 let promise_then ok fail p = catch (map_promise p (fun v -> ignore (ok v))) (fun e -> fail (message e))
 
 external document_ready_state : node -> string = "readyState" [@@mel.get]
