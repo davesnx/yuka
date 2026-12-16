@@ -1948,6 +1948,12 @@ let forms =
             ~headers:[ ("content-type", "multipart/form-data; boundary=b"); ("origin", "http://app.example"); ("host", "app.example") ]
             ~body:"--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nno end" "/entry"
         in
+        check_status r 400;
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "multipart/form-data; boundary=b"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body:"--b\r\n\r\nx\r\n--b--\r\n" "/entry"
+        in
         check_status r 400 );
     ( "the action endpoint answers a multipart post of a form with JSON",
       fun () ->
@@ -3288,6 +3294,26 @@ let events =
         check_status r 200;
         check_true "the page" (contains r.body "hello x from ann");
         check_true "logged" (List.exists (fun m -> contains m "on_event raised" && contains m "handler bug") !logged) );
+    ( "a publish reaches the bus when the handler and the logger raise",
+      fun () ->
+        let node = Server.Live.node () and sent = ref 0 in
+        let bus =
+          Server.Live.bus
+            ~send:(fun _ -> incr sent; Async.return ())
+            ~listen:(fun _ -> Async.return ())
+            ~on_restart:ignore
+            ~close:(fun () -> Async.return ())
+        in
+        ignore (Server.Live.use_bus ~node ~name:"A" bus);
+        let config =
+          Server.config ~log:(fun _ _ -> failwith "logger bug") ~on_event:(fun _ -> failwith "handler bug") ()
+        in
+        ignore
+          (Upgrading.handler ~node config Cycle_server.Yuka_routes.app
+             (request ~headers:(("upgrade", "websocket") :: same) "/_yuka/live"));
+        Server.Live.publish ~node App.mine "ann" "new";
+        Server.Live.changed ~node App.mine "ann";
+        Alcotest.(check int) "notes sent" 2 !sent );
     ( "dev answers carry server-timing",
       fun () ->
         Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
@@ -3303,6 +3329,23 @@ let events =
       fun () ->
         let r = get ~config:(config ()) ~headers:[ ("x-user", "ann") ] "/greet?name=x" in
         check_header r "server-timing" [] );
+  ]
+
+let unlimited =
+  [
+    ( "a max_bytes of max_int does not make each upload a 413",
+      fun () ->
+        Server.Form.implement Forms_shared.Entry.archive (fun _ a -> Async.return (Ok a.data.filename));
+        let body =
+          "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"a.bin\"\r\n\r\nabc\r\n--b--\r\n"
+        in
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "multipart/form-data; boundary=b"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body "/_yuka/action/archive"
+        in
+        check_status r 200;
+        check_true "the answer" (contains r.body "a.bin") );
   ]
 
 let cases tests = List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tests
@@ -3358,4 +3401,5 @@ let () =
       ("i18n", cases i18n);
       ("events", cases events);
       ("kept pages", cases kept);
+      ("a form with no upload limit", cases unlimited);
     ]

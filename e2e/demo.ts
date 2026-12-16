@@ -1797,6 +1797,11 @@ await step("6f2. a file field with and without JavaScript", async () => {
     progress[progress.length - 1] === "100%" && (await pg.locator(".attach-progress").count()) === 0 && (await pg.locator("form[data-yuka-action=attach] .error").count()) === 0,
     JSON.stringify(progress));
   check("6f2.6 no console error", errors.length === 0, errors.join(" | "));
+  await pg.route("**/_yuka/action/attach", (r) => r.abort());
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector("form[data-yuka-action=attach] [role=alert] .error");
+  check("6f2.9 an upload that fails shows its error, and the form can be sent again",
+    (await pg.locator(".attach-progress").count()) === 0 && (await pg.locator("form[data-yuka-action=attach] button[type=submit]").isEnabled()));
   await ctx.close();
 
   const off = await browser.newContext({ javaScriptEnabled: false });
