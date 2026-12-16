@@ -583,7 +583,7 @@ open Base
             (function
               | Static (name, v) -> add_attr b ~tag name v
               | Dynamic (name, f) -> Option.iter (add_attr b ~tag name) (f ())
-              | Handler _ -> ())
+              | Handler _ | Element_handler _ -> ())
             attrs;
           if lt = "script" && executable (Option.join type_) then Buffer.add_string b (nonce_attr s.nonce);
           Buffer.add_char b '>';
@@ -604,7 +604,7 @@ open Base
                       (function
                         | Static (name, v) -> add false name v
                         | Dynamic (name, f) -> Option.iter (add false name) (f ())
-                        | Handler _ -> ())
+                        | Handler _ | Element_handler _ -> ())
                       attrs)
                   (fun _ name v -> add_attr b ~tag name v);
                 None
@@ -733,7 +733,7 @@ open Base
           (function
             | Static (name, value) -> Some (name, value)
             | Dynamic (name, f) -> ( match f () with Some v -> Some (name, v) | None -> None)
-            | Handler _ -> None)
+            | Handler _ | Element_handler _ -> None)
           attrs
       in
       let value = List.assoc_opt "value" resolved in
@@ -790,7 +790,7 @@ open Base
                           match parts.(i) with
                           | Attribute (Static (n, v)) -> add false n v
                           | Attribute (Dynamic (n, f)) -> Option.iter (add false n) (f ())
-                          | Attribute (Handler _) | Child _ | No_attribute -> ()))
+                          | Attribute (Handler _ | Element_handler _) | Child _ | No_attribute -> ()))
                     attrs
                 in
                 field_attrs ~tag each (fun literal n v -> add_attr b ~literal ~tag n v));
@@ -810,7 +810,7 @@ open Base
           (match parts.(i) with
           | Attribute (Static (n, v)) -> add_attr b ~tag n v
           | Attribute (Dynamic (n, f)) -> ( match f () with Some v -> add_attr b ~tag n v | None -> ())
-          | Attribute (Handler _) | Child _ | No_attribute -> ());
+          | Attribute (Handler _ | Element_handler _) | Child _ | No_attribute -> ());
           plain_attrs ~tag parts rest
     and current_attrs ~tag ~path parts href current = function
       | [] -> (
@@ -825,7 +825,7 @@ open Base
               match f () with
               | Some v -> current_attr ~tag ~path parts href current rest n v
               | None -> current_attrs ~tag ~path parts href current rest)
-          | Attribute (Handler _) | Child _ | No_attribute -> current_attrs ~tag ~path parts href current rest)
+          | Attribute (Handler _ | Element_handler _) | Child _ | No_attribute -> current_attrs ~tag ~path parts href current rest)
     and current_attr ~tag ~path parts href current rest n v =
       add_attr b ~tag n v;
       if n = "href" then current_attrs ~tag ~path parts (match href with None -> Some v | Some _ -> href) current rest

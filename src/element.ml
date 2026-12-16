@@ -69,6 +69,7 @@ let hole_attr_unchecked name f =
   Host.refuse_url_name name;
   Dynamic (name, f)
 let on name handler = Handler (name, handler)
+let on_element name handler = Element_handler (name, handler)
 
 let prop name codec f =
   let lower = Host.lowercase name in

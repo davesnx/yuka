@@ -295,9 +295,9 @@ let delegate doc event =
     Web.DOM.EventTarget.addEventListener event (dispatch event) doc
   end
 
-let add_handler doc el event handler =
+let add_handler doc el here event handler =
   let owner = match !(Base.current_owner ()) with Some o -> o | None -> Base.new_owner () in
-  if non_bubbling event then begin
+  if here || non_bubbling event then begin
     let handler = acting_as !(Base.current_owner ()) handler in
     let handler ev = ignore (handle owner handler ev) in
     Web.DOM.EventTarget.addEventListener event handler el;
@@ -482,7 +482,8 @@ and instantiate pos (template : template) c parts =
 and mount_attr doc svg el adopted = function
   | Static (name, value) -> if not adopted then set_attr svg el name (Some value)
   | Dynamic (name, f) -> Base.run_effect Scheduler.queue (fun () -> set_attr svg el name (f ()))
-  | Handler (event, handler) -> add_handler doc el event handler
+  | Handler (event, handler) -> add_handler doc el false event handler
+  | Element_handler (event, handler) -> add_handler doc el true event handler
 
 and mount_hole pos owned f =
   let start = if owned then Js.null else some (hole_start pos) in
@@ -538,28 +539,29 @@ and mount_each :
  fun pos owned items key equal render exit ->
   let start = if owned then Js.null else some (comment pos "[") in
   let source = State.memo ~equal:(fun _ _ -> false) items in
-  let mount_row pos v =
-    let first = ref pos.parent and last = ref pos.parent in
+  let mount_row pos e v =
     let (), dispose =
       Base.mount (fun () ->
           Scheduler.untrack (fun () ->
               let n = render v in
               if Template.single_element n then begin
                 mount_node pos (ref false) n;
-                first := before pos;
-                last := !first
+                e.first <- before pos;
+                e.last <- e.first
               end
               else begin
-                first := comment pos "[";
+                e.first <- comment pos "[";
                 mount_node pos (ref false) n;
-                last := comment pos "]"
+                e.last <- comment pos "]"
               end))
     in
-    (!first, !last, dispose)
+    e.dispose <- dispose;
+    e.value <- v
   in
   let make_entry pos k v =
-    let first, last, dispose = mount_row pos v in
-    { key = k; value = v; first; last; dispose }
+    let e = { key = k; value = v; first = pos.parent; last = pos.parent; dispose = ignore } in
+    mount_row pos e v;
+    e
   in
   let entries = ref [||] in
   let dispose_all es =
@@ -651,13 +653,10 @@ and mount_each :
         if o != Js.undefined then begin
           let e = snd (defined o) in
             if not (equal e.value item) then begin
+              let first = e.first and last = e.last in
               e.dispose ();
-              let first, last, dispose = mount_row (fresh (some e.first)) item in
-              remove_range e.first e.last;
-              e.first <- first;
-              e.last <- last;
-              e.dispose <- dispose;
-              e.value <- item
+              mount_row (fresh (some first)) e item;
+              remove_range first last
             end;
             if not (get keep j) then move_range pos.parent e.first e.last !anchor;
             e
