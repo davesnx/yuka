@@ -119,7 +119,7 @@ A constant is an expression that the ppx can prove reads no State:
   constant, such as `let badge ~count = <b>(Yuka.int count)</b>`, applied
   to constants and to no more arguments than it has parameters that are
   not optional;
-- `Yuka.text`, `Yuka.int`, `Yuka.float`, `Yuka.fragment`, `Yuka.each`,
+- `Yuka.text`, `Yuka.int`, `Yuka.float`, `Yuka.fragment`, `Yuka.each`, `Yuka.each_array`,
   `Yuka.hole`, `Yuka.with_unique_id`, `Yuka.Form.value`,
   `Yuka.Form.field_error`, `Yuka.Form.form_errors`,
   `Yuka.Form.field_error_view`, `Yuka.Form.form_errors_view` and
@@ -197,8 +197,8 @@ The ppx checks two places:
   mark for a component. A `make` whose result has no tag, such as
   `let make s = State.get s * 2`, is not checked, and in
   `let rec make () = ... and view () = ...` only `make` is checked.
-- The row function of `Yuka.each`, `(fun item -> ...)`, in any place: a
-  row renders untracked, also inside a hole.
+- The row function of `Yuka.each` or `Yuka.each_array`: a row renders
+  untracked, also inside a hole.
 
 In these two places, a `State.get` is correct only inside:
 
@@ -213,7 +213,7 @@ In these two places, a `State.get` is correct only inside:
 | `let n = State.get count in <p>(Yuka.int n)</p>` | `<p>(Yuka.int (State.get count))</p>`, or a memo |
 | `if State.get open_ then <A /> else <B />` as the body result | `(Yuka.hole (fun () -> if State.get open_ then <A /> else <B />))`, or make the `if` a child of an HTML tag |
 | `<Label text=(State.get name) />` | `<Label text=name />`, and read `name` in `Label` |
-| `(fun item -> let on = State.get sel = item.id in <li class_=(if on then "on" else "")> ... </li>)` in `Yuka.each` | `(fun item -> <li class_=(if State.get sel = item.id then "on" else "")> ... </li>)` |
+| `(fun item -> let on = State.get sel = item.id in <li class_=(if on then "on" else "")> ... </li>)` in `Yuka.each_array` | `(fun item -> <li class_=(if State.get sel = item.id then "on" else "")> ... </li>)` |
 
 A prop of a component tag is not a hole. A `State.get` in a prop is an
 error, also in `value` of `Yuka.Context.Provide`, `async` of
@@ -259,12 +259,52 @@ The check does not see:
 
 ## Keyed lists
 
-`Yuka.each` shows a list whose rows keep their DOM nodes. Give it a key
-for each item, a function that reads the items (a hole), and the view of
-one item:
+Use `State.List.make` for a list you edit one item at a time. Give it a
+function that returns a unique, stable string for each item. `Yuka.each`
+passes the row function an ordinary writable State:
 
 ```ocaml
-(Yuka.each ~key:(fun (issue : Issue.t) -> issue.id)
+let[@client] make () =
+  let counts = Yuka.State.List.make ~key:fst [ ("apples", 2); ("pears", 3) ] in
+  let increment (name, n) = (name, n + 1) in
+  <ul>
+    (Yuka.each counts (fun count ->
+       let name, _ = Yuka.State.peek count in
+       <li>
+         (Yuka.text name)
+         <button on_click=(fun _ -> Yuka.State.update count increment)>
+           (Yuka.int (snd (Yuka.State.get count)))
+         </button>
+       </li>))
+  </ul>
+```
+
+Clicking the apples button updates its text without walking the list or
+recreating either button. The name is the key, so it is safe to read it
+once with `peek`. `State.set` and `State.update` reject a change of key.
+
+- `State.List.insert counts ("plums", 1)` appends. Give `~before:"pears"`
+  to insert before pears. `State.List.move_before counts "pears" ~before:"apples"`
+  moves a row and keeps its State and DOM nodes.
+- `State.List.remove counts "pears"` detaches the State. Inserting that
+  key again creates a new State.
+- `State.List.reset counts values` takes a whole list in one batch and
+  keeps the States for keys still present. Pass `~equal:( = )` to
+  `State.List.make` to skip writes for rebuilt values with equal contents.
+- `State.List.find counts "apples"` returns `Some count` or `None`.
+  `State.get (State.List.items counts)` gives the ordered list of States.
+  Both track membership and order. Read `State.get count` to track its value.
+
+Structural edits can scan the list. A duplicate key or missing target
+raises `Invalid_argument` before the edit takes effect.
+
+### Rendering array snapshots
+
+Use `Yuka.each_array` when you already have a function returning an array,
+for example the result of a filter. It passes the value to the row function:
+
+```ocaml
+(Yuka.each_array ~key:(fun (issue : Issue.t) -> issue.id)
    (fun () -> Array.of_list (Yuka.State.get issues))
    (fun (issue : Issue.t) -> <li>(Yuka.text issue.title)</li>))
 ```
@@ -272,7 +312,7 @@ one item:
 A row whose key stays keeps its nodes, and renders again only when
 `equal` says its item changed (default: identity, `==`). Give
 `~equal:( = )` for items that are rebuilt with the same content. Of two
-items with the same key, only the first shows. `each` keeps the items,
+items with the same key, only the first shows. `each_array` keeps the items,
 not the array: to show a change, give a new array.
 
 The view of one item runs one time for each row. Read a State in its
@@ -309,7 +349,7 @@ selected one?".
 let selected = Yuka.State.make "" in
 let is_selected = Yuka.State.select selected in
 ...
-(Yuka.each ~key:(fun (issue : Issue.t) -> issue.id)
+(Yuka.each_array ~key:(fun (issue : Issue.t) -> issue.id)
    (fun () -> Array.of_list (Yuka.State.get issues))
    (fun (issue : Issue.t) ->
      <li>

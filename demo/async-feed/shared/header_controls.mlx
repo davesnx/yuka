@@ -1,5 +1,4 @@
 let[@client] make () =
-  let saved = Zone.saved_zone () in
   let moment = Yuka.State.make "" in
   let route = Routes.current () in
   let jump before =
@@ -14,7 +13,7 @@ let[@client] make () =
     | _ -> false
   in
   let zones () =
-    let current = Zone.current saved in
+    let current = Zone.current () in
     if List.mem current Zone.zones then Zone.zones else current :: Zone.zones
   in
   <div class_="header-controls">
@@ -28,14 +27,14 @@ let[@client] make () =
         on_change=(fun event -> Zone.choose (Yuka.Event.target_value event))>
         (Yuka.fragment
            (List.map
-              (fun name -> <option value=name selected=(name = Zone.current saved)>(Yuka.text name)</option>)
+              (fun name -> <option value=name selected=(name = Zone.current ())>(Yuka.text name)</option>)
               (zones ())))
       </select>
     </label>
     <form class_="header-date"
       on_submit=(fun event ->
         Yuka.Event.prevent_default event;
-        match Env.to_time ~zone:(Zone.current saved) (Yuka.State.peek moment) with
+        match Env.to_time ~zone:(Zone.current ()) (Yuka.State.peek moment) with
         | Some time -> jump (Some (time + 60))
         | None -> ())>
       <label class_="sr-only" for_="header-date">"Jump to date"</label>

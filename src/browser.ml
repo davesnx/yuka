@@ -36,6 +36,17 @@ let replace_url url =
     loaded := Host.current_url ()
   end
 
+let cookie name =
+  Option.bind
+    (List.find_map
+       (fun pair ->
+         match String.index_opt pair '=' with
+         | Some i when String.equal (String.trim (String.sub pair 0 i)) name ->
+             Some (String.sub pair (i + 1) (String.length pair - i - 1))
+         | _ -> None)
+       (String.split_on_char ';' (Host.document_cookie ())))
+    Host.decode_uri_component
+
 let set_cookie ?max_age ?(path = "/") ?(same_site = `Lax) ?(secure = false) name value =
   Result.map Host.set_cookie
     (Cookie.header ~who:"Yuka.Browser.set_cookie" ?max_age ~path ~same_site

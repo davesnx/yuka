@@ -48,7 +48,7 @@ let items : int array Yuka.State.t = Yuka.State.make [| 1; 2 |]
 
 let each_cleanup_read () : Yuka.client Yuka.element =
   <ul>
-    (Yuka.each ~key:string_of_int
+    (Yuka.each_array ~key:string_of_int
        (fun () -> Yuka.State.get items)
        (fun i ->
          Yuka.Effect.after ~cleanup:(fun () -> ignore (Yuka.State.get count)) (fun () -> ());

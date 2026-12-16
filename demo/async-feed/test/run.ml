@@ -64,10 +64,8 @@ let theme () =
   check_has (with_cookie "async-feed-theme=blue" "/") "an unknown value follows the system" (toggle "system" "false")
 
 let zone () =
-  let script zone = Printf.sprintf {|data-name="zone">%s</script>|} zone in
-  check_has (snd (get "/")) "no zone cookie" (script "null");
-  check_has (with_cookie "async-feed-zone=America%2FNew_York" "/") "the zone cookie, decoded" (script {|"America/New_York"|});
-  check_has (with_cookie "async-feed-zone=%3Cscript%3E" "/") "a zone with other characters is dropped" (script "null")
+  Alcotest.(check bool) "the page has no zone value" false
+    (contains (with_cookie "async-feed-zone=America%2FNew_York" "/") {|data-name="zone"|})
 
 let kept_layout () =
   let key = outlet_key (snd (get "/")) in

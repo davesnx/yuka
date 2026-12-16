@@ -138,7 +138,7 @@ let[@client] make ~(issue_id : string) ~(me : Model.User.t) ~(thread : Comment.t
   let key = function Shown (comment : Comment.t) -> comment.id | Gap -> "gap" in
   <div class_="activity">
     <ul class_="comments">
-      (Yuka.each ~equal:same_row ~key rows (function Shown entry -> comment entry | Gap -> gap ()))
+      (Yuka.each_array ~equal:same_row ~key rows (function Shown entry -> comment entry | Gap -> gap ()))
     </ul>
     <div class_="comment-box">
       <textarea class_="comment-input" placeholder="Leave a comment" rows=3

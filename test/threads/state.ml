@@ -42,7 +42,7 @@ let page input () : server element =
         ();
       server
         (element "ul" []
-           [ each ~key:Fun.id (fun () -> Array.of_list (State.get items)) (fun w -> element "li" [] [ text w ]) ]);
+           [ each_array ~key:Fun.id (fun () -> Array.of_list (State.get items)) (fun w -> element "li" [] [ text w ]) ]);
     ]
 
 let render input = Server.to_string (page input)

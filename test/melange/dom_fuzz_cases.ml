@@ -429,7 +429,7 @@ let rec build env t : client element =
       | _ -> ());
       element "section" [ attr "data-c" path ] (List.map (build { env with path }) kids)
   | Each (id, src, shape, kids) ->
-      each ~equal:( = )
+      each_array ~equal:( = )
         ~key:(fun (k, _) -> string_of_int k)
         (fun () -> State.get w.lists.(src))
         (fun (k, v) ->
@@ -964,7 +964,7 @@ let row_raise_leak ~update () =
           ~fallback:(fun ~error ~reset:_ -> text ("caught " ^ error))
           ~children:(fun () ->
             element "ul" []
-              [ each ~key:string_of_int
+              [ each_array ~key:string_of_int
                   (fun () -> State.get items)
                   (fun k ->
                     if k = 2 then failwith "row 2";

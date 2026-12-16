@@ -63,7 +63,7 @@ let every_place () =
                [ hole_attr "title" (fun () -> Some (show num)) ]
                [ text v;
                  later num;
-                 each ~key:Fun.id (fun () -> [| "a" |]) (fun k -> element "i" [] [ text (k ^ show num) ]);
+                 each_array ~key:Fun.id (fun () -> [| "a" |]) (fun k -> element "i" [] [ text (k ^ show num) ]);
                  Catch.make ~fallback:(fun ~error:_ ~reset:_ -> text "f") ~children:(fun () -> read num) () ])))
 
 let catch_restores () =
