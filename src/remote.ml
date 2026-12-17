@@ -3,6 +3,7 @@ type 'o t = {
   base : 'o Status.t State.t;
   changes : ('o -> 'o) Optimistic.t State.t;
   refetch : unit -> unit;
+  loading : unit -> bool;
   committed : unit -> unit;
 }
 
@@ -89,11 +90,6 @@ let uses () =
 
 let listed name = Option.value (Host.table_get (uses ()) name) ~default:[]
 
-let outdated name key sent =
-  let t = Platform.refreshed () in
-  let after subject = match Host.table_get t subject with Some at -> sent < at | None -> false in
-  after Platform.every_key || after name || after key
-
 let refresh ?retry name wanted =
   List.iter
     (fun wait -> wait ())
@@ -118,30 +114,42 @@ let on_server ~enabled (q : (_, _, _) Action.t) args base =
     | Async.Done r ->
         State.set base (decode q None r);
         Answers.record (Answers.key (Action.name q) input) (Some r) settled
-    | _ -> Answers.record (Answers.key (Action.name q) input) None settled
+    | _ ->
+        Answers.record (Answers.key (Action.name q) input) None settled;
+        ignore (!Async.waiter.wait settled (fun r -> State.set base (decode q None r)))
 
 let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Query ]) Action.t)
     (args : unit -> 'i) : 'o t =
   let base, changes, state = Optimistic.make () in
   if !(Base.server_rendering ()) then begin
     on_server ~enabled q args base;
-    { state; base; changes; refetch = ignore; committed = ignore }
+    { state; base; changes; refetch = ignore; loading = (fun () -> false); committed = ignore }
   end
   else begin
     let send = send () in
     let name = Action.name q in
     incr next_use;
     let id = !next_use in
-    let island = !Types.hydrating_island in
-    let render = match island with Some id -> Answers.render id | None -> None in
-    let own = match render with Some r -> r.sent | None -> 0 in
+    let source = Answers.source () and joined = Source.join () in
+    let busy = ref false in
+    let run () =
+      busy := true;
+      Source.run joined (fun () -> State.set base (Status.Loading (Status.data (State.peek base))))
+    in
     let generation = ref 0 and stop = ref ignore and current = ref None and first = ref true in
     let cancel () =
       incr generation;
       !stop ();
       stop := ignore
     in
-    let finish g r = if g = !generation then State.set base (decode q (Status.data (State.peek base)) r) in
+    let finish g r =
+      if g = !generation then
+        Source.settle joined (fun () ->
+            if g = !generation then begin
+              busy := false;
+              State.set base (decode q (Status.data (State.peek base)) r)
+            end)
+    in
     let attempt ?(retry = retry) g input n =
       let key = Answers.key name input in
       stop := (fun () -> leave key id);
@@ -153,45 +161,19 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
         stop :=
           Host.set_timeout (retry.delay_ms 1) (fun () ->
               if g = !generation then begin
-                State.set base (Status.Loading (Status.data (State.peek base)));
+                run ();
                 attempt g input 2
               end)
     in
     let start input ~read =
       cancel ();
       let g = !generation in
-      State.set base (Status.Loading (Status.data (State.peek base)));
+      run ();
       if not read then attempt g input 1
       else
-        let key = Answers.key name input in
-        let find () = if outdated name key own then Answers.Absent else Answers.find ?island ?render key in
-        match find () with
-        | Answers.Found r -> embedded g input r
-        | Answers.Absent -> attempt g input 1
-        | Answers.Pending on_end ->
-            let waiting = ref true in
-            let read () =
-              if !waiting then
-                match find () with
-                | Answers.Found r ->
-                    !stop ();
-                    embedded g input r
-                | Answers.Absent ->
-                    !stop ();
-                    attempt g input 1
-                | Answers.Pending _ -> ()
-            in
-            let stop_watch =
-              Host.watch_added (fun _ ->
-                  read ();
-                  not !waiting)
-            in
-            let stop_end = on_end read in
-            stop :=
-              fun () ->
-                waiting := false;
-                stop_watch ();
-                stop_end ()
+        Answers.read source ~stop name (Answers.key name input) (function
+          | Some r -> embedded g input r
+          | None -> attempt g input 1)
     in
     let committed () = match !current with Some (key, _) -> Platform.mark key | None -> () in
     let refetch () =
@@ -217,11 +199,13 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
           current := None;
           first := false;
           cancel ();
-          State.set base Status.Idle
+          busy := false;
+          let g = !generation in
+          Source.settle joined (fun () -> if g = !generation then State.set base Status.Idle)
         end);
     let adopt sent key r =
       match !current with
-      | Some (k, input) when String.equal k key && sent >= own && not (outdated name key sent) ->
+      | Some (k, input) when String.equal k key && sent >= source.sent && not (Answers.outdated name key sent) ->
           cancel ();
           embedded !generation input r
       | _ -> ()
@@ -231,7 +215,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
       | Some (key, input) when wanted key ->
           cancel ();
           let g = !generation in
-          State.set base (Status.Loading (Status.data (State.peek base)));
+          run ();
           Some (fun () -> attempt ?retry:r g input 1)
       | _ -> None
     in
@@ -240,8 +224,9 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     Platform.refresh_uses := (fun name key -> refresh name (fun k -> match key with Some key -> String.equal key k | None -> true));
     Base.own (fun () ->
         cancel ();
+        Source.leave joined;
         Host.table_set (uses ()) name (List.filter (fun u -> u != use) (listed name)));
-    { state; base; changes; refetch; committed }
+    { state; base; changes; refetch; loading = (fun () -> !busy); committed }
   end
 
 let state r = r.state
@@ -263,13 +248,14 @@ let optimistic ?commit r ~change run =
             drop ();
             r.committed ();
             let next data = match commit with Some f -> f v data | None -> change data in
+            let commit status =
+              State.set r.base status;
+              if r.loading () then r.refetch ()
+            in
             match State.peek r.base with
-            | Status.Ready { data; stale } -> State.set r.base (Status.Ready { data = next data; stale })
-            | Status.Loading (Some data) ->
-                State.set r.base (Status.Loading (Some (next data)));
-                r.refetch ()
-            | Status.Failed { error; last = Some data } ->
-                State.set r.base (Status.Failed { error; last = Some (next data) })
+            | Status.Ready { data; stale } -> commit (Status.Ready { data = next data; stale })
+            | Status.Loading (Some data) -> commit (Status.Loading (Some (next data)))
+            | Status.Failed { error; last = Some data } -> commit (Status.Failed { error; last = Some (next data) })
             | Status.Idle | Status.Loading None | Status.Failed { last = None; _ } -> ())
     | Async.Done (Error _) | Async.Failed _ -> drop ()
     | Async.Pending -> ());

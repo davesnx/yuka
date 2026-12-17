@@ -134,7 +134,7 @@ module Json : sig
       error. *)
 end
 
-module Async = Async
+module Async = Async_api
 
 module Codec = Codec
 
@@ -262,7 +262,7 @@ val with_unique_id : (string -> 'k element) -> 'k element
 module Await : sig
   val make :
     async:'a Async.t ->
-    loading:'k element ->
+    ?loading:'k element ->
     ?failed:(string -> 'k element) ->
     ?blocking:[ `Yes | `No | `Timeout of float ] ->
     children:('a -> 'k element) ->
@@ -299,8 +299,16 @@ module Await : sig
       browser shows that view in place of [loading], on a first load
       and on a client navigation, and an async value of an island that did
       not come fails with ["broken"]. If [failed] raises, the view is
-      empty. *)
+      empty.
+
+      With no [loading], the value joins the nearest {!Pending} above it:
+      the [Pending] shows its fallback, or keeps its old view, until this
+      value is settled too. With no [loading] and no [Pending] above, the
+      [Await] shows nothing until the value is settled, and a dev build
+      writes a console error. *)
 end
+
+module Pending = Pending
 
 module Catch : sig
   val make :
@@ -848,13 +856,26 @@ module Private : sig
     | Catch of {
         children : unit -> node;
         fallback : error:string -> reset:(unit -> unit) -> node;
-        client : Obj.t option -> node;
+        client : Obj.t -> node;
       }
     | Provide of {
         add : env -> env;
         children : unit -> node;
-        client : Obj.t option -> node;
+        client : Obj.t -> node;
+        pending : pending_region option;
       }
+
+  and pending_region = { fallback : node; build : env -> boundary * env * node }
+
+  and boundary = {
+    bind : env -> env;
+    built : unit -> unit;
+    idle : unit -> bool;
+    on_idle : (unit -> unit) -> unit;
+    on_switch : (unit -> unit) -> unit;
+    reveal : unit -> unit;
+    mark : unit -> unit -> bool;
+  }
 
   and attr =
     | Static of string * string

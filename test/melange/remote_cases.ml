@@ -136,6 +136,34 @@ let in_effect call =
   let (), dispose = with_owner (fun () -> Effect.after (fun () -> result := call ())) in
   (result, dispose)
 
+let memo_entry =
+  runtime_entry ~name:"Query" (fun json ->
+      Result.map
+        (fun () () ->
+          let r = Async.memo (fun () -> Action.call query (State.get input)) in
+          element "b" [] [ hole (fun () -> text (show (State.get r))) ])
+        (Codec.decode Codec.unit json))
+
+let start_memo () = Yuka.render ~islands:(runtime_registry [ memo_entry ]) ~navigation:false ()
+
+let pending_memo_entry =
+  runtime_entry ~name:"Query" (fun json ->
+      Result.map
+        (fun () () ->
+          element "b" []
+            [
+              Pending.make
+                ~fallback:(element "i" [] [ text "F" ])
+                ~children:(fun () ->
+                  let r = Async.memo (fun () -> Action.call query (State.get input)) in
+                  hole (fun () -> text (show (State.get r))))
+                ();
+            ])
+        (Codec.decode Codec.unit json))
+
+let streamed_html = {|<!--[s0--><i>F</i><!--]-->|}
+let start_pending_memo () = Yuka.render ~islands:(runtime_registry [ pending_memo_entry ]) ~navigation:false ()
+
 let async =
   [
     ( "remote: an invalidation before the first use makes the embedded answer old",
@@ -159,6 +187,124 @@ let async =
                         check "requests" "2" (string_of_int sent);
                         check "the new answer" "ready B" (shown ());
                         Yuka.stop ())))) );
+    ( "async memo: under a streamed Pending, a pending answer, then the full one, gives no fetch",
+      fun finish ->
+        fresh ~shown:streamed_html ~answer:(pending_for "a") ();
+        set_ready "loading";
+        start_pending_memo ();
+        let before = shown () in
+        append_html (answer_for "a" {|{"ok":"late"}|});
+        after_ms 10 (fun () ->
+            clear_ready ();
+            finish (fun () ->
+                check "fallback first" "F" before;
+                check "ready" "ready late" (shown ());
+                check "no fetch" "0" (string_of_int (fetches ()));
+                Yuka.stop ())) );
+    ( "async memo: under a streamed Pending, a pending answer that never comes is fetched when the document ends",
+      fun finish ->
+        fresh ~shown:streamed_html ~answer:(pending_for "a") ();
+        set_ready "loading";
+        start_pending_memo ();
+        let before = fetches () in
+        set_ready "interactive";
+        dispatch_ready ();
+        after_ms 10 (fun () ->
+            clear_ready ();
+            let sent = fetches () in
+            if sent > 0 then respond 0 200 {|{"ok":"A"}|};
+            after_ms 10 (fun () ->
+                finish (fun () ->
+                    check "no fetch while loading" "0" (string_of_int before);
+                    check "one fetch" "1" (string_of_int sent);
+                    check "ready" "ready A" (shown ());
+                    Yuka.stop ()))) );
+    ( "async memo: a new run aborts the query of the older run, and only the latest answer is written",
+      fun finish ->
+        fresh_calls ~ignore_abort:true ();
+        State.set pick "a";
+        let rows, dispose = with_owner (fun () -> Async.memo (fun () -> Action.call query (State.get pick))) in
+        State.set pick "b";
+        after_ms 10 (fun () ->
+            respond 1 200 {|{"ok":"B"}|};
+            respond 0 200 {|{"ok":"A"}|};
+            after_ms 10 (fun () ->
+                finish (fun () ->
+                    check "two fetches" "2" (string_of_int (fetches ()));
+                    check "first aborted" "true" (string_of_bool (aborted 0));
+                    check "second not aborted" "false" (string_of_bool (aborted 1));
+                    check "latest" "ready B" (show (State.peek rows));
+                    dispose ();
+                    Yuka.stop ()))) );
+    ( "async memo: disposing the memo aborts the query in flight",
+      fun finish ->
+        fresh_calls ();
+        let rows, dispose = with_owner (fun () -> Async.memo (fun () -> Action.call query "x")) in
+        dispose ();
+        after_ms 10 (fun () ->
+            finish (fun () ->
+                check "aborted" "true" (string_of_bool (aborted 0));
+                check "loading" "loading" (show (State.peek rows));
+                Yuka.stop ())) );
+    ( "async memo: the first run reads the embedded answer at hydration, with no fetch; a later run fetches",
+      fun finish ->
+        fresh ~shown:"ready A" ~answer:(answer_for "a" {|{"ok":"A"}|}) ();
+        capture_warnings ();
+        start_memo ();
+        let logged = warnings () in
+        let at_start = shown () and sent = fetches () in
+        State.set input "b";
+        after_ms 10 (fun () ->
+            respond 0 200 {|{"ok":"B"}|};
+            after_ms 10 (fun () ->
+                finish (fun () ->
+                    check "no fetch at hydration" "0" (string_of_int sent);
+                    check "ready at hydration" "ready A" at_start;
+                    check "no mismatch" "" logged;
+                    check "a later run fetches" {|"b"|} (fetch_body 0);
+                    check "ready" "ready B" (shown ());
+                    Yuka.stop ()))) );
+    ( "async memo: with no embedded answer the first run fetches",
+      fun finish ->
+        fresh ();
+        start_memo ();
+        let sent = fetches () in
+        finish (fun () ->
+            check "one fetch" "1" (string_of_int sent);
+            check "loading" "loading" (shown ());
+            Yuka.stop ()) );
+    ( "async memo: a pending answer, then the full one, gives no fetch",
+      fun finish ->
+        fresh ~answer:(pending_for "a") ();
+        set_ready "loading";
+        start_memo ();
+        let before = shown () in
+        append_html (answer_for "a" {|{"ok":"late"}|});
+        after_ms 10 (fun () ->
+            clear_ready ();
+            finish (fun () ->
+                check "loading first" "loading" before;
+                check "ready" "ready late" (shown ());
+                check "no fetch" "0" (string_of_int (fetches ()));
+                Yuka.stop ())) );
+    ( "async memo: a pending answer that never comes is fetched when the document ends",
+      fun finish ->
+        fresh ~answer:(pending_for "a") ();
+        set_ready "loading";
+        start_memo ();
+        let before = fetches () in
+        set_ready "interactive";
+        dispatch_ready ();
+        after_ms 10 (fun () ->
+            clear_ready ();
+            let sent = fetches () in
+            if sent > 0 then respond 0 200 {|{"ok":"A"}|};
+            after_ms 10 (fun () ->
+                finish (fun () ->
+                    check "no fetch while loading" "0" (string_of_int before);
+                    check "one fetch" "1" (string_of_int sent);
+                    check "ready" "ready A" (shown ());
+                    Yuka.stop ()))) );
     ( "action: a query call in Effect.after whose input changes twice: only the latest answer is written",
       fun finish ->
         fresh_calls ();
@@ -280,6 +426,36 @@ let async =
             finish (fun () ->
                 check "aborted" "true" (string_of_bool (aborted 0));
                 Yuka.stop ())) );
+    ( "remote: under a Pending, an older answer does not replace an optimistic commit",
+      fun finish ->
+        fresh_calls ();
+        let c = Dom_cases.container "" in
+        let remote = ref None in
+        let dispose =
+          Private.render (Dom_cases.as_element c) (fun () ->
+              Pending.make ~fallback:(text "F")
+                ~children:(fun () ->
+                  let r = Remote.make query (fun () -> "x") in
+                  remote := Some r;
+                  hole (fun () -> text (show (State.get (Remote.state r)))))
+                ())
+        in
+        respond 0 200 {|{"ok":"old"}|};
+        after_ms 10 (fun () ->
+            let r = Option.get !remote in
+            Remote.refetch r;
+            ignore (Remote.optimistic r ~change:(fun _ -> "new") (fun () -> Async.return (Ok ())));
+            respond 1 200 {|{"ok":"old"}|};
+            after_ms 10 (fun () ->
+                let kept = show (State.get (Remote.state r)) and sent = fetches () in
+                if sent > 2 then respond 2 200 {|{"ok":"newer"}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "the commit stays" "ready new" kept;
+                        check "requests" "3" (string_of_int sent);
+                        check "the newer answer" "newer" (String.sub (Dom_cases.text_content c) 6 5);
+                        dispose ();
+                        Yuka.stop ())))) );
     ( "remote: stop aborts",
       fun finish ->
         fresh ();

@@ -378,7 +378,7 @@ let element_hook : (pos -> string -> attr list -> node list -> unit [@u]) ref =
 let await_hook = ref { run = (fun [@u] _ _ _ _ _ -> unset "Yuka.Await.make") }
 let slot_hook : (pos -> slot -> unit [@u]) ref = ref (fun [@u] _ _ -> unset "Yuka.runtime_slot")
 
-let catch_hook : (pos -> bool ref -> (Obj.t option -> node) -> unit [@u]) ref =
+let catch_hook : (pos -> bool ref -> (Obj.t -> node) -> unit [@u]) ref =
   ref (fun [@u] _ _ _ -> unset "Yuka.Catch.make")
 
 let rec mount_node pos last n =
@@ -580,7 +580,7 @@ and mount_each :
   let stop = if owned then (drop_to_end pos; Js.null) else some (comment pos "]") in
   let clear_all () =
     if start == Js.null then Web.DOM.Node.setTextContent pos.parent ""
-    else Host.delete_between pos.parent (node_of start) (node_of stop)
+    else Host.delete_between (node_of start) (node_of stop)
   in
   let reconcile source =
     let items = [||] and keys = [||] and wanted = Host.table () in
@@ -699,7 +699,19 @@ let mount_await pos async loading failed render =
           | Async.Failed m -> failed m))
 
 let mount_catch pos last client =
-  mount_node pos last (client (if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None))
+  last := false;
+  mount_node pos last (client (Obj.repr pos))
+
+let at pos =
+  let pos : pos = Obj.obj pos in
+  if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None
+
+let mount_at pos last n = mount_node (Obj.obj pos : pos) last n
+let hole_start_at pos = hole_start (Obj.obj pos)
+let comment_at pos data = comment (Obj.obj pos) data
+let drop_rest_at pos = drop_to_end (Obj.obj pos)
+let skip_region pos = walk_region (Obj.obj pos) (fun [@u] _ -> ())
+let off_page_at pos parent stop = Obj.repr { (Obj.obj pos : pos) with parent; cur = some stop; adopt = false }
 
 let use_url_check () = url_hook := fun [@u] tag name v -> Url.check ~tag ~log:Types.log name v
 

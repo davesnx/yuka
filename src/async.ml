@@ -56,3 +56,7 @@
     State.read_only s
 
   let guard f x = match f x with a -> a | exception e -> failed (Host.exn_to_string e)
+
+  type waiter = { wait : 'a. 'a t -> ('a -> unit) -> bool }
+
+  let waiter = ref { wait = (fun _ _ -> false) }

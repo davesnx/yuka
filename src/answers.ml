@@ -91,6 +91,45 @@ let find ?island ?render key =
   | None, _ :: _, None when Host.ready_state () = "loading" -> Pending Host.on_dom_ready
   | None, _, _ -> Absent
 
+let outdated name key sent =
+  let t = Platform.refreshed () in
+  let after subject = match Host.table_get t subject with Some at -> sent < at | None -> false in
+  after Platform.every_key || after name || after key
+
+type source = { island : string option; render : Platform.render option; sent : int }
+
+let source () =
+  let island = !Types.hydrating_island in
+  let render = Option.bind island render in
+  { island; render; sent = (match render with Some r -> r.sent | None -> 0) }
+
+let read { island; render; sent } ~stop name key answered =
+  let find () = if outdated name key sent then Absent else find ?island ?render key in
+  match find () with
+  | Found r -> answered (Some r)
+  | Absent -> answered None
+  | Pending on_end ->
+      let waiting = ref true in
+      let settle r =
+        !stop ();
+        answered r
+      in
+      let check () =
+        if !waiting then
+          match find () with Found r -> settle (Some r) | Absent -> settle None | Pending _ -> ()
+      in
+      let stop_watch =
+        Host.watch_added (fun _ ->
+            check ();
+            not !waiting)
+      in
+      let stop_end = on_end check in
+      stop :=
+        fun () ->
+          waiting := false;
+          stop_watch ();
+          stop_end ()
+
 let in_region region =
   List.filter_map
     (fun el ->

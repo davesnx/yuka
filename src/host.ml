@@ -15,7 +15,7 @@ let in_browser = false
 let browser_only () = invalid_arg "Yuka: browser only"
 
 let walk : node -> int array -> node array = fun _ _ -> browser_only ()
-let delete_between : node -> node -> node -> unit = fun _ _ _ -> browser_only ()
+let delete_between : node -> node -> unit = fun _ _ -> browser_only ()
 let set_string : node -> string -> string -> unit = fun _ _ _ -> browser_only ()
 let set_bool : node -> string -> bool -> unit = fun _ _ _ -> browser_only ()
 let set_prop : 'o -> string -> 'a -> unit = fun _ _ _ -> browser_only ()

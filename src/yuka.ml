@@ -1,5 +1,5 @@
 module Json = Json
-module Async = Async
+module Async = Async_api
 module Status = Status
 module Codec = Codec
 module Locale = Locale
@@ -18,6 +18,7 @@ type client = Types.client
 type trigger = Types.trigger
 type start = Types.start
 include Element
+module Pending = Pending
 module Client = struct
   include Client
 

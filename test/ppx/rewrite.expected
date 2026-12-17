@@ -2007,3 +2007,42 @@ let non_ascii_optional =
          (Stdlib.Option.map (Yuka.runtime_attr "data-\195\169")
             (Stdlib.Option.map (fun v -> (v : string))
                (data_é : string option))))|]
+open
+  struct
+    let __yuka_template_rewrite_93 =
+      Yuka.runtime_template "\001b\002\bx\006" ~html:"<b>x</b>" ~walk:
+        [||] ~kids:[||] ~attrs:[||] ~values:[||] ~clones:1
+  end
+let await_no_loading =
+  Yuka.Await.make ~async:comments
+    ~children:(fun v -> Yuka.runtime_instance __yuka_template_rewrite_93 [||])
+    ()
+open
+  struct
+    let __yuka_template_rewrite_94 =
+      Yuka.runtime_template "\001p\002\bwait\006" ~html:"<p>wait</p>"
+        ~walk:[||] ~kids:[||] ~attrs:[||] ~values:[||] ~clones:1
+    and __yuka_template_rewrite_95 =
+      Yuka.runtime_template "\001b\002\bx\006" ~html:"<b>x</b>" ~walk:
+        [||] ~kids:[||] ~attrs:[||] ~values:[||] ~clones:1
+  end
+let pending =
+  Yuka.Pending.make
+    ~fallback:(Yuka.runtime_instance __yuka_template_rewrite_94 [||])
+    ~children:(fun () ->
+                 Yuka.fragment
+                   [Panel.make ();
+                   Yuka.runtime_instance __yuka_template_rewrite_95 [||]]) ()
+open
+  struct
+    let __yuka_template_rewrite_96 =
+      Yuka.runtime_template "\001b\002\007\006" ~html:"<b></b>" ~walk:
+        [||] ~kids:[|0;0;(-1);19;0|] ~attrs:[||] ~values:[||] ~clones:1
+  end
+let pending_fn =
+  Yuka.Pending.make ~fallback:(Yuka.text "wait")
+    ~children:(fun () ->
+                 let s = State.make 0 in
+                 Yuka.runtime_instance __yuka_template_rewrite_96
+                   [|(Yuka.runtime_child
+                        (Yuka.runtime_hole (fun () -> State.get s)))|]) ()
