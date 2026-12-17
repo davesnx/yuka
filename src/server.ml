@@ -542,7 +542,7 @@ let send name input k =
         | Error (Broke m) ->
             context.log `Error ("action " ^ name ^ " failed: " ^ m);
             Error Status.Server);
-      if Result.is_ok r then !Platform.invalidated (invalidate_field context))
+      if Result.is_ok r then Platform.invalidated (invalidate_field context))
 
 let register action ~decode f encode =
   let name = Action.name action in

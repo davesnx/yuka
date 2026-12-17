@@ -89,29 +89,10 @@ let uses () =
 
 let listed name = Option.value (Host.table_get (uses ()) name) ~default:[]
 
-let refreshed () : int Host.table =
-  match Host.get_prop Web.DOM.document "__yukaRefreshed" with
-  | Some t -> t
-  | None ->
-      let t = Host.table () in
-      Host.set_prop Web.DOM.document "__yukaRefreshed" t;
-      t
-
-let every_key = ""
-
-let mark subject =
-  if Host.in_browser then begin
-    let t = refreshed () in
-    incr Platform.clock;
-    let full = Host.table_size t >= 200 in
-    if full then Host.table_clear t;
-    Host.table_set t (if full then every_key else subject) !Platform.clock
-  end
-
 let outdated name key sent =
-  let t = refreshed () in
+  let t = Platform.refreshed () in
   let after subject = match Host.table_get t subject with Some at -> sent < at | None -> false in
-  after every_key || after name || after key
+  after Platform.every_key || after name || after key
 
 let refresh ?retry name wanted =
   List.iter
@@ -119,19 +100,6 @@ let refresh ?retry name wanted =
     (List.fold_left
        (fun waits u -> match u.share retry wanted with Some w -> w :: waits | None -> waits)
        [] (listed name))
-
-let invalidated fields =
-  let one : Json.t -> unit = function
-    | `List [ `String name ] ->
-        mark name;
-        refresh name (fun _ -> true)
-    | `List [ `String name; input ] ->
-        let key = Answers.key name input in
-        mark key;
-        refresh name (String.equal key)
-    | _ -> ()
-  in
-  match List.assoc_opt "invalidate" fields with Some (`List all) -> List.iter one all | _ -> ()
 
 let decode (q : (_, _, _) Action.t) last = function
   | Ok j -> (
@@ -225,11 +193,11 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
                 stop_watch ();
                 stop_end ()
     in
-    let committed () = match !current with Some (key, _) -> mark key | None -> () in
+    let committed () = match !current with Some (key, _) -> Platform.mark key | None -> () in
     let refetch () =
       match !current with
       | Some (key, _) ->
-          mark key;
+          Platform.mark key;
           refresh ~retry name (String.equal key)
       | None -> ()
     in
@@ -269,7 +237,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     in
     let use = { adopt; share } in
     Host.table_set (uses ()) name (use :: listed name);
-    Platform.invalidated := invalidated;
+    Platform.refresh_uses := (fun name key -> refresh name (fun k -> match key with Some key -> String.equal key k | None -> true));
     Base.own (fun () ->
         cancel ();
         Host.table_set (uses ()) name (List.filter (fun u -> u != use) (listed name)));
@@ -281,7 +249,7 @@ let state r = r.state
 let refetch (r : _ t) = r.refetch ()
 
 let invalidate (q : (_, _, [ `Query ]) Action.t) =
-  mark (Action.name q);
+  Platform.mark (Action.name q);
   refresh (Action.name q) (fun _ -> true)
 
 let optimistic ?commit r ~change run =

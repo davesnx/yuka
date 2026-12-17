@@ -2173,6 +2173,17 @@ let property_after_other_hydrate () =
   dispose_a ();
   dispose_b ()
 
+let property_before_hydrate () =
+  let c = container "<div><x-early></x-early></div>" in
+  let count = State.make 1 in
+  let node = div [] [ element "x-early" [ prop "n" Codec.int (fun () -> State.get count) ] [] ] in
+  let dispose = Yuka.Private.hydrate (as_element c) (fun () -> node) in
+  let early = query c "x-early" in
+  check "set on hydrate" "number 1" (property_json early "n");
+  State.set count 2;
+  check "follows the State" "number 2" (property_json early "n");
+  dispose ()
+
 let property_names () =
   let invalid f = match f () with _ -> "ran" | exception Invalid_argument _ -> "invalid" in
   check "innerHTML" "invalid" (invalid (fun () -> prop "innerHTML" Codec.string (fun () -> "")));
@@ -2212,6 +2223,7 @@ let all =
     ("property: set on render, follows the State", property_render);
     ("property: set on hydrate", property_hydrate);
     ("property: set in a hole after another island hydrates", property_after_other_hydrate);
+    ("property: a node built before hydrate", property_before_hydrate);
     ("property: refused names", property_names);
     ("Browser.set_cookie", set_cookie);
     ("Browser.cookie", read_cookie);

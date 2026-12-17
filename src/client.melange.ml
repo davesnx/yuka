@@ -717,15 +717,17 @@ let bind_property el tag = function
   | _ -> true
 
 let props_hook = ref None
+let restore_props : (unit -> unit [@u]) ref = ref (fun [@u] () -> ())
 
-let use_props () =
+let rec use_props () =
   let next = !keep_hook in
   match !props_hook with
   | Some hook when hook == next -> ()
   | _ ->
       let hook = fun [@u] el tag attrs -> next el tag (List.filter (bind_property el tag) attrs) [@u] in
       props_hook := Some hook;
-      keep_hook := hook
+      keep_hook := hook;
+      restore_props := fun [@u] () -> use_props ()
 
 let use_await () =
   await_hook := { run = (fun [@u] pos async loading failed render -> mount_await pos async loading failed render) }
@@ -770,6 +772,7 @@ let hydrate container f =
       | k ->
           if k = 2 then changed := el :: !changed;
           keep el attrs);
+  !restore_props () [@u];
   drop_rest := (fun [@u] pos -> walk_region pos (fun [@u] n -> Web.DOM.Element.remove n));
   adopt_slot := (fun [@u] pos slot -> adopt_slot_now pos slot);
   Template.expander := (fun t p -> Template.expand t p);
