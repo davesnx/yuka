@@ -265,7 +265,7 @@ let inspect () =
         (make_state
            ~name:(match get_name names e.node with Some s -> s | None -> "State #" ^ string_of_int (node_id e.node))
            ~owner:(owner_path e.owner)
-           ~value:(try shown_value (e.get () [@u]) with _ -> "raised an exception"))
+           ~value:((try shown_value (e.get () [@u]) with _ -> "raised an exception") ^ if node_state e.node = 0 then "" else " (stale)"))
     done;
     push out (make_island ~name:island.name ~id:island.id ~states)
   done;
