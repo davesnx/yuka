@@ -98,10 +98,8 @@ and held p f =
             let frag, next = off_page_mount pos n in
             if changed () then begin
               let stop = pos.cur and old = !shown and live = ref true in
-              waiting :=
-                (fun () ->
-                  live := false;
-                  release ());
+              Base.own (fun () -> live := false);
+              waiting := release;
               Array.iter (fun x -> insert pos.parent x stop) old;
               p.on_switch (fun () ->
                   if !live then begin

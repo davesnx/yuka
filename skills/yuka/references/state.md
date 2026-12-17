@@ -370,6 +370,10 @@ For a local computation, use `Yuka.Async.map Result.ok`.
   streams that answer, the first run
   waits for it. It sends the request only if the page ends with no
   answer.
+- The abort and the answer in the page are for an `Action.call` that
+  `compute` starts before it returns. A call that starts later, in the
+  callback of `Async.bind`, runs in the browser again and is not aborted;
+  an old result still does not show.
 
 `Yuka.Remote.invalidate` and `Yuka.Server.Action.invalidate` do not run the
 memo again. For a query that they name, use `Yuka.Remote.make`.
