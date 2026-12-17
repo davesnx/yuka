@@ -2519,8 +2519,10 @@ let layout_values =
   let el = App.el and text = App.text in
   let ctx : string Yuka.Context.t = Yuka.Context.make ~name:"layout value" () in
   let read where = Option.value (Yuka.Context.get ctx) ~default:("none in " ^ where) in
-  let app ~shell =
+  let app ~shell ~pending =
+    let held f = if pending then Yuka.Pending.make ~fallback:(text "F") ~children:f () else f () in
     let wrap key children =
+      held @@ fun () ->
       Yuka.Context.provide ctx ("from " ^ key) (fun () ->
           let inner = el "div" ~attrs:[ ("class", key) ] [ children ] in
           if shell then Yuka.runtime_island ~name:"Shell" ~props:`Null (fun () -> Yuka.Private.slot (Yuka.Private.Slot.make inner))
@@ -2544,8 +2546,8 @@ let layout_values =
           { rules; guards = []; fallback; load = (fun () -> Async.return (Ok { Server.Generated.layers; page = page (); overlay = None })) })
       ~missing:fallback
   in
-  let body ?(config = config) ?(shell = false) ?(headers = []) () =
-    match Async.status (Cycle.handler config (app ~shell) (request ~headers "/plain")) with
+  let body ?(config = config) ?(shell = false) ?(pending = false) ?(headers = []) () =
+    match Async.status (Cycle.handler config (app ~shell ~pending) (request ~headers "/plain")) with
     | Async.Done r -> r.body
     | _ -> Alcotest.fail "no page"
   in
@@ -2560,6 +2562,11 @@ let layout_values =
         let b = body ~headers:[ ("Yuka-Navigate", "L0 L1") ] () in
         Alcotest.(check string) "only the page" "<main>component from L0 hole from L0</main>"
           b );
+    ( "a layout value reaches the page when the layout is in a Pending",
+      fun () ->
+        check_true "full load" (contains (body ~pending:true ()) "component from L0");
+        Alcotest.(check string) "partial" "<main>component from L0 hole from L0</main>"
+          (body ~pending:true ~headers:[ ("Yuka-Navigate", "L0 L1") ] ()) );
     ( "an outlet inside an island's children: the page renders as before, with a warning",
       fun () ->
         let b = body ~shell:true () in
