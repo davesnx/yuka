@@ -7,7 +7,7 @@ let keep codec (s : _ State.t) =
       (fun [@u] json ->
         match Codec.decode codec (Obj.obj json) with
         | Ok v ->
-            Signal.quiet_set (State.signal s) v;
+            Signal.set (State.signal s) v;
             None
         | Error m -> Some m);
   s
