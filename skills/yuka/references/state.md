@@ -535,6 +535,72 @@ Yuka.Effect.after (fun () ->
 A `State.deferred` changes later than the rest: after the next paint, in
 its own batch. See [Deferred State](#deferred-state).
 
+`Yuka.view_transition body` runs `body` in a batch inside
+`document.startViewTransition`, so the browser animates from the old page
+to the new page. Give each element that must move on its own a name with
+`Yuka.view_transition_name`, a declaration for its `style`. This list
+animates its rows to their new places when it is sorted:
+
+```ocaml
+<button
+  on_click=(fun _ ->
+    Yuka.view_transition (fun () ->
+        Yuka.State.update items (List.sort compare)))>
+  "Sort"
+</button>
+<ul>
+  (Yuka.each_array ~key:Fun.id
+     (fun () -> Array.of_list (Yuka.State.get items))
+     (fun id -> <li style=(Yuka.view_transition_name ("row-" ^ id))>(Yuka.text id)</li>))
+</ul>
+```
+
+`body` runs later, when the browser calls it, and an exception in it is an
+uncaught error. Where the browser has no view transitions, and on the
+server, `Yuka.view_transition body` is `Yuka.batch body`. The name must
+start with a letter or `_`, and contain only letters, digits, `_` and
+`-`. Two elements with the same name make the browser skip the
+animation; the update still applies.
+
+`~exit` of `Yuka.each`, `Yuka.each_array` and `<Yuka.Show>` keeps content
+on the page while it animates out. When a row goes away, or the content
+of `Show` changes, the browser calls `exit` with the element and removes
+it when the `Async` that `exit` gives settles. This list fades out a
+removed row with the Web Animations API, in a Melange module:
+
+```ocaml
+type animation
+
+external animate : Web.DOM.element -> < opacity : float array > Js.t -> float -> animation
+  = "animate" [@@mel.send]
+
+external on_finish : animation -> (Yuka.Event.t -> unit) -> unit = "onfinish" [@@mel.set]
+
+let fade_out el =
+  let async, resolve, _ = Yuka.Async.make () in
+  on_finish (animate el [%mel.obj { opacity = [| 1.; 0. |] }] 200.) (fun _ -> resolve ());
+  async
+
+let make ~items () =
+  <ul>
+    (Yuka.each ~exit:fade_out items (fun item -> <li>(Yuka.text (Yuka.State.get item))</li>))
+  </ul>
+```
+
+With CSS, add a class in `exit` and settle the `Async` on `animationend`.
+
+- Until the `Async` settles, the row is live: its holes update and its
+  handlers run. Then Yuka removes it and stops its effects.
+- `Done` and `Failed` both remove the row. An exception in `exit` removes
+  it at once, and a dev build writes the exception to the console.
+- Only a row of one element waits. A row of more than one node goes at
+  once, and `exit` does not run.
+- An item that comes back with the same key during its exit gets a new
+  row. The old row goes when its `Async` settles.
+- When the list itself goes away, its exiting rows go at once.
+- In `Show`, the new content shows at once, next to the old content.
+- The server does not call `exit`.
+
 ## Lifetime
 
 Effects and memos belong to the component, hole or list row that created
@@ -544,6 +610,102 @@ effect is stopped before the outer effect runs again.
 
 `Yuka.with_owner body` runs `body` and returns a function that stops everything `body`
 created. Use it for effects that must live outside a component.
+
+## Debug names
+
+Give a name to a State, an effect or an owner to find it in dev messages:
+
+```ocaml
+let room = Yuka.State.make "lobby" |> Yuka.State.debug_name "room"
+
+let (), stop =
+  Yuka.with_owner (fun () ->
+      Yuka.owner_debug_name "Chat";
+      Yuka.Effect.after
+        (Yuka.Effect.debug_name "sync_room" (fun () -> connect (Yuka.State.get room))))
+```
+
+In a dev build, the console shows these messages for a named State or
+effect:
+
+- ``[yuka] effect `sync_room` in `Chat` raised an exception``, with the
+  exception, when the body raises. A named memo gives the same message
+  with `State` in place of `effect`, one time for each compute that raises.
+- ``[yuka] effect `sync_room` keeps changing a State it reads``, when Yuka
+  stops after 100 rounds.
+- ``[yuka] State `room`: State.get with nothing tracking it, ...``, for a
+  read in a component body that runs one time.
+
+The owners are the named owners around the effect, from the outside in,
+as ``in `Page` > `Chat` ``. `Yuka.owner_debug_name` names the current
+owner: that of a `with_owner` body, an effect, a hole, a list row, an
+island or a `render` tree. A component has no owner of its own, so a call
+in a component body names the owner around the component. A State
+or effect with no name gives the messages it gave before. The exception
+goes on as before.
+
+A production bundle (`__YUKA_DEV__` defined as `false`) keeps no name.
+The names cost no bytes there when you do not call these functions.
+
+## Trace
+
+To see why an effect runs, start the trace:
+
+```ocaml
+let () = Yuka.Dev.trace true
+```
+
+In a dev build, while the trace is on, `console.log` gets a line before
+each run of an effect, and a line when an island starts and stops:
+
+```
+[yuka] island Chat #i1 starts
+[yuka] effect `sync_room` in `Chat` runs for the first time
+[yuka] effect `sync_room` in `Chat` runs: State `room` changed
+[yuka] effect #42 runs: State #7 changed
+[yuka] island Chat #i1 stops
+```
+
+The line gives the State whose write made the effect run. When an effect
+reads a memo, it gives the State that made the memo change. When one
+batch writes more than one State that the effect reads, it gives the
+first write. The names come from [Debug names](#debug-names). A State or
+effect with no name shows as `State #n` or `effect #n`, where `n` is a
+number that Yuka gives each one. The holes, attributes and lists of the
+markup also update in effects, so they also show as `effect #n`.
+
+`Yuka.Dev.trace false` stops the trace. Call `Yuka.Dev.trace true`
+before `Yuka.render` to see the islands start. In a production bundle,
+`Yuka.Dev.trace` does nothing.
+
+## Dev panel
+
+In dev mode (`~dev:true` in the server config, as `yuka dev` sets it),
+each page has a **Yuka** button at the bottom right. Click it to open
+the panel. The panel shows each island that runs on the page, with its
+States and their current values, under the named owners that hold them:
+
+```
+Chat #i1
+  `Chat`
+    State `room` = "lobby"
+    State #12 = {name: "ada", tags: ["a", "b"]}
+  `Chat` > `Composer`
+    State `draft` = ""
+```
+
+The values update while the page runs. The panel shows a memo with its
+current value, and drops a State when its owner is disposed. The names
+come from [Debug names](#debug-names). A State with no name shows as
+`State #n`. Yuka also makes States for its own use, for example for the
+status of an `Async` or a form, so some `State #n` lines can come from
+Yuka. The panel shows the value as the browser keeps it: a record as
+`{field: value}`, a list or an array as `[a, b]`, `None` as `None`, and
+`Some x` as `x`. A constructor shows as a number, or as an object with
+`TAG`.
+
+A production bundle (`__YUKA_DEV__` defined as `false`) keeps no list
+of islands or States, and the server does not add the button.
 
 ## Context
 

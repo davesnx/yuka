@@ -7,6 +7,38 @@ val with_owner : (unit -> 'a) -> 'a * (unit -> unit)
     so call the returned function yourself. An exception in an effect of the
     new owner goes to the same {!Catch} or island as the current owner. *)
 
+val owner_debug_name : string -> unit
+(** [owner_debug_name name] gives a name to the current owner: that of the
+    {!with_owner} body, effect, hole, list row, island or {!render} tree
+    that calls it. A component has no owner of its own, so a call in a
+    component body names the owner around the component. A dev message
+    about a named effect or State gives the names of its owners, from the
+    outside in, as [effect `save` in `Page` > `Editor` raised an
+    exception]. Outside an owner it does nothing. In a production bundle
+    (see {!render}) it does nothing and the name is not kept. *)
+
+module Dev : sig
+  val trace : bool -> unit
+  (** [trace true] starts the trace and [trace false] stops it. The trace is
+      off at the start. In a dev build, while the trace is on, [console.log]
+      gets a line before each run of an effect, with the State whose write
+      made it run, and a line when an island starts and stops:
+      {v
+[yuka] island Counter #y1 starts
+[yuka] effect `save` in `Page` runs for the first time
+[yuka] effect `save` in `Page` runs: State `count` changed
+[yuka] effect #42 runs: State #7 changed
+[yuka] island Counter #y1 stops
+      v}
+      The names come from {!State.debug_name}, {!Effect.debug_name} and
+      {!owner_debug_name}. A State or effect with no name shows as
+      [State #n] or [effect #n], where [n] is a number that Yuka gives each
+      one; the holes, attributes and lists of the markup also show as
+      [effect #n]. When one batch writes more than one State, the line gives
+      the first write. A change of a memo gives the State that made the memo
+      change. In a production bundle (see {!render}) it does nothing. *)
+end
+
 module State = State
 
 val batch : (unit -> 'a) -> 'a
@@ -21,62 +53,7 @@ val batch : (unit -> 'a) -> 'a
     raises, its writes still update the DOM, then its exception and any
     exception of the update go to the {!Catch} or island around it. *)
 
-module Effect : sig
-  val after : ?cleanup:('r -> unit) -> (unit -> 'r) -> unit
-  (** Runs the body after the DOM is up to date, and again after each change
-      of a State it read with [State.get]. Use it for code that reads or
-      changes the DOM, and for most other effects. The first run waits for the
-      end of the current {!batch} or update; {!render}, hydration and the
-      creation of a list row run in one, so the first run of an effect created
-      in a component finds the elements of the component in the document.
-      Outside a batch or an update, as at the top level of {!with_owner}, the first
-      run is at once. A later run comes after the holes, the attributes, the
-      lists and the {!before} effects that the same change runs. An effect
-      whose owner is disposed before its first run never runs.
-
-      During a server render it does nothing: the body and [cleanup] do not
-      run. Before each re-run and when its owner is disposed, [cleanup]
-      receives the result of the previous run, and effects created inside the
-      previous run are disposed. Inside a {!Catch} or an island, an exception
-      in the body, or in a cleanup that runs during a State change or an
-      event handler, goes to that boundary. A cleanup that raises when its
-      owner is disposed by a direct call (the function returned by {!with_owner},
-      or {!stop}) raises to that caller. Elsewhere, an exception in one
-      effect does not stop other effects; the first one is raised again after
-      all pending effects ran. If effects and memos keep changing States they
-      read for more than 100 update rounds, the pending work is dropped and
-      [Failure] is raised.
-
-      An effect whose run raised is not stopped: it runs again at the next
-      change of a State or a memo that it read, also one that it read in an
-      earlier run and did not reach in the run that raised. *)
-
-  val before : ?cleanup:('r -> unit) -> (unit -> 'r) -> unit
-  (** As {!after}, with other timing. The first run is at once, in the
-      component body, before the elements of the component exist. A later run
-      comes in the same round as the holes, attributes and lists of the same
-      change, before the {!after} effects. Use it to compute a value that
-      the markup of the component needs.
-
-      The order in that round: an effect or a hole created inside another
-      effect or hole runs after it. Among the others, one that reads a memo
-      runs after one that reads only States, and then the one created last
-      runs first. The holes of a component are created after the effects of
-      its body, and the effects of a child component after those of its
-      parent. So a later run can come after a hole of the same component,
-      and after a [before] effect of a child component: do not use it to
-      read the DOM before a change.
-
-      An exception in the first run, outside a {!Catch} or an island, stops
-      the effect and is raised to the caller. *)
-
-  val on_change :
-    ?equal:('a -> 'a -> bool) -> ('a, _) State.signal -> (prev:'a -> next:'a -> unit) -> unit
-  (** Calls the function when the value changes, with the previous and the
-      next value, with the timing of {!after}: the DOM is up to date. Not
-      called for the value at creation, and never during a server render.
-      Default [equal]: as in {!State.make}. *)
-end
+module Effect = Effect_api
 
 type trigger = [ `Idle | `Visible | `Interaction ]
 (** An event that starts an island: the browser is idle, the island is
@@ -207,6 +184,29 @@ val attr : string -> string -> 'kind attribute
     use {!on}), or has a space, a control character, a quote, [<], [>], [/]
     or [=] raises [Invalid_argument] (in the browser here, on the server
     when printed). *)
+
+val view_transition : (unit -> unit) -> unit
+(** [view_transition body] runs [body] in a {!batch} inside
+    [document.startViewTransition], so the browser animates from the old
+    page to the page that the writes of [body] make. [body] runs later, when
+    the browser calls it, not before [view_transition] returns. An exception
+    of [body] is thrown again in a task, as an uncaught error, and does not
+    go to a {!Catch} or island. Where [document.startViewTransition] does not
+    exist, and on the server, [view_transition body] is [batch body]: [body]
+    runs at once and its exception goes to the caller.
+
+    Give each element that must move on its own a name with
+    {!view_transition_name}, for example each row of a list that a sort
+    changes. *)
+
+val view_transition_name : string -> string
+(** [view_transition_name name] is ["view-transition-name:" ^ name], a
+    declaration for a [style] attribute:
+    [<li style=(Yuka.view_transition_name ("row-" ^ id))>]. Join it with
+    other declarations with [";"]. When two elements on the page have the
+    same name, the browser skips the transition and only applies the
+    update. [name] starts with a letter or [_], and the other characters
+    are letters, digits, [_] or [-], else [Invalid_argument]. *)
 
 val hole : (unit -> client element) -> client element
 (** A part that changes after the first render. The function runs once; it
@@ -419,6 +419,7 @@ module Show : sig
     status:(unit -> 'a Status.t) ->
     loading:'k element ->
     ?failed:(Status.error -> 'k element) ->
+    ?exit:(Web.DOM.element -> unit Async.t) ->
     children:('a -> 'k element) ->
     unit ->
     'k element
@@ -427,20 +428,48 @@ module Show : sig
       [children data], so data stays on screen while it loads again; [Idle]
       and [Loading None] show [loading]; [Failed] shows [failed error]
       (default: nothing). The children render again only when the data
-      changes, by the default equality of {!State.make}. *)
+      changes, by the default equality of {!State.make}.
+
+      With [exit] (see {!each}), the old content stays until its [Async]
+      settles, and the new content shows at once, after it. *)
 end
 
 val on : string -> (Event.t -> unit) -> client attribute
-(** [on "click" handler]. *)
+(** [on "click" handler]. One listener on the document for each event name
+    runs the handlers from the target to the outer elements. Only [focus],
+    [blur], [mouseenter], [mouseleave], [load], [error] and [scroll] listen
+    on the element. An event that does not bubble, such as a [CustomEvent]
+    with no [bubbles: true], does not get to the document: use
+    {!on_element} for it. *)
 
-val each : 'a State.List.t -> ('a State.t -> client element) -> client element
+val on_element : string -> (Event.t -> unit) -> client attribute
+(** [on_element "card-select" handler] listens on the element, for an
+    event that does not bubble. When the event bubbles, the handler runs
+    before the {!on} handlers of the outer elements, and
+    {!Event.stop_propagation} stops them. It also runs before the {!on}
+    handlers of the elements inside it, since those run when the event
+    gets to the document, and its {!Event.stop_propagation} stops them
+    too. *)
+
+val each :
+  ?exit:(Web.DOM.element -> unit Async.t) -> 'a State.List.t -> ('a State.t -> client element) -> client element
 (** [each todos (fun todo -> ...)] gives each row its writable State.
     Read it in markup with [State.get] and edit it with [State.set] or
     [State.update]. An edit runs only the item's readers. A move keeps
-    the row's DOM nodes and effects. *)
+    the row's DOM nodes and effects.
+
+    With [exit], a removed row stays on the page for an exit animation: the
+    browser calls [exit] with the element of the row and removes the row when
+    the [Async] settles, as [Done] or [Failed]. Until then the row is live:
+    its holes and handlers work. Only a row of one element waits; a row of
+    more than one node goes at once. An exception in [exit] removes the row at
+    once. An item that comes back with the same key during its exit gets a new
+    row. When the list itself goes away, its rows go at once. The server does
+    not call [exit]. *)
 
 val each_array :
   ?equal:('a -> 'a -> bool) ->
+  ?exit:(Web.DOM.element -> unit Async.t) ->
   key:('a -> string) ->
   (unit -> 'a array) ->
   ('a -> client element) ->
@@ -454,7 +483,7 @@ val each_array :
     while it renders: it keeps the items, not the array, so a later write
     into that array changes nothing on the page. To show a change, give a
     new array ({!State.set} with the same array is no change). For a list,
-    [fun () -> Array.of_list (State.get items)]. *)
+    [fun () -> Array.of_list (State.get items)]. [exit] is as in {!each}. *)
 
 type stylesheet
 (** A CSS file of a module, made by [module Css = [%yuka.css "file.css"]].
@@ -851,6 +880,7 @@ module Private : sig
         key : 'a -> string;
         equal : 'a -> 'a -> bool;
         render : 'a -> node;
+        exit : (Web.DOM.element -> unit Async.t) option;
       }
         -> node
     | Catch of {
@@ -881,6 +911,7 @@ module Private : sig
     | Static of string * string
     | Dynamic of string * (unit -> string option)
     | Handler of string * (Event.t -> unit)
+    | Element_handler of string * (Event.t -> unit)
 
   and template = runtime_template
   and part = Child of node | Attribute of attr | No_attribute

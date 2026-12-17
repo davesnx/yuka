@@ -295,9 +295,9 @@ let delegate doc event =
     Web.DOM.EventTarget.addEventListener event (dispatch event) doc
   end
 
-let add_handler doc el event handler =
+let add_handler doc el here event handler =
   let owner = match !(Base.current_owner ()) with Some o -> o | None -> Base.new_owner () in
-  if non_bubbling event then begin
+  if here || non_bubbling event then begin
     let handler = acting_as !(Base.current_owner ()) handler in
     let handler ev = ignore (handle owner handler ev) in
     Web.DOM.EventTarget.addEventListener event handler el;
@@ -412,9 +412,9 @@ let rec mount_node pos last n =
       | None -> mount_node pos last ((uncurry2 !Template.expander) template parts [@u]))
   | Island _ -> failwith "Yuka.Client: islands are not supported yet"
   | Catch { client; _ } | Provide { client; _ } -> (!catch_hook) pos last client [@u]
-  | Each { items; key; equal; render } ->
+  | Each { items; key; equal; render; exit } ->
       last := false;
-      mount_each pos false items key equal render
+      mount_each pos false items key equal render exit
 
 and mount_list pos last = function
   | [] -> ()
@@ -430,7 +430,7 @@ and mount_attrs doc svg el adopted = function
 
 and mount_children pos = function
   | [ Hole f ] -> mount_hole pos true f
-  | [ Each { items; key; equal; render } ] -> mount_each pos true items key equal render
+  | [ Each { items; key; equal; render; exit } ] -> mount_each pos true items key equal render exit
   | children -> mount_list pos (ref false) children
 
 and instantiate pos (template : template) c parts =
@@ -482,7 +482,8 @@ and instantiate pos (template : template) c parts =
 and mount_attr doc svg el adopted = function
   | Static (name, value) -> if not adopted then set_attr svg el name (Some value)
   | Dynamic (name, f) -> Base.run_effect Scheduler.queue (fun () -> set_attr svg el name (f ()))
-  | Handler (event, handler) -> add_handler doc el event handler
+  | Handler (event, handler) -> add_handler doc el false event handler
+  | Element_handler (event, handler) -> add_handler doc el true event handler
 
 and mount_hole pos owned f =
   let start = if owned then Js.null else some (hole_start pos) in
@@ -533,32 +534,34 @@ and mount_each :
     (a -> string) ->
     (a -> a -> bool) ->
     (a -> node) ->
+    (Host.node -> unit Async.t) option ->
     unit =
- fun pos owned items key equal render ->
+ fun pos owned items key equal render exit ->
   let start = if owned then Js.null else some (comment pos "[") in
   let source = State.memo ~equal:(fun _ _ -> false) items in
-  let mount_row pos v =
-    let first = ref pos.parent and last = ref pos.parent in
+  let mount_row pos e v =
     let (), dispose =
       Base.mount (fun () ->
           Scheduler.untrack (fun () ->
               let n = render v in
               if Template.single_element n then begin
                 mount_node pos (ref false) n;
-                first := before pos;
-                last := !first
+                e.first <- before pos;
+                e.last <- e.first
               end
               else begin
-                first := comment pos "[";
+                e.first <- comment pos "[";
                 mount_node pos (ref false) n;
-                last := comment pos "]"
+                e.last <- comment pos "]"
               end))
     in
-    (!first, !last, dispose)
+    e.dispose <- dispose;
+    e.value <- v
   in
   let make_entry pos k v =
-    let first, last, dispose = mount_row pos v in
-    { key = k; value = v; first; last; dispose }
+    let e = { key = k; value = v; first = pos.parent; last = pos.parent; dispose = ignore } in
+    mount_row pos e v;
+    e
   in
   let entries = ref [||] in
   let dispose_all es =
@@ -567,6 +570,27 @@ and mount_each :
     done
   in
   on_dispose (fun () -> dispose_all !entries);
+  let owner = !(Base.current_owner ()) in
+  let drop e =
+    e.dispose ();
+    remove_range e.first e.last
+  in
+  let leave e =
+    match (exit, owner) with
+    | Some exit, Some owner when e.first == e.last -> (
+        match Base.with_owner owner (fun () -> exit e.first) with
+        | async ->
+            let cell = Base.add_disposer owner (fun () -> drop e) in
+            Async.on_settled async (fun _ ->
+                if cell.live then begin
+                  Base.remove_disposer owner cell;
+                  drop e
+                end)
+        | exception error ->
+            if Dev.on then Host.console_error ("yuka: exit raised an exception: " ^ Host.exn_to_string error);
+            drop e)
+    | _ -> drop e
+  in
   let first = State.peek source in
   let seen = Host.table () in
   for i = 0 to Array.length first - 1 do
@@ -605,15 +629,13 @@ and mount_each :
       let e = get es i in
       if Host.table_has wanted e.key then Host.table_set old e.key (i, e) else push removed e
     done;
-    if Host.table_size old = 0 && Array.length es > 0 then begin
+    if Host.table_size old = 0 && Array.length es > 0 && Option.is_none exit then begin
       dispose_all es;
       clear_all ()
     end
     else
       for i = 0 to Array.length removed - 1 do
-        let e = get removed i in
-        e.dispose ();
-        remove_range e.first e.last
+        leave (get removed i)
       done;
     let order = alloc n in
     for j = 0 to n - 1 do
@@ -631,13 +653,10 @@ and mount_each :
         if o != Js.undefined then begin
           let e = snd (defined o) in
             if not (equal e.value item) then begin
+              let first = e.first and last = e.last in
               e.dispose ();
-              let first, last, dispose = mount_row (fresh (some e.first)) item in
-              remove_range e.first e.last;
-              e.first <- first;
-              e.last <- last;
-              e.dispose <- dispose;
-              e.value <- item
+              mount_row (fresh (some first)) e item;
+              remove_range first last
             end;
             if not (get keep j) then move_range pos.parent e.first e.last !anchor;
             e
@@ -911,6 +930,8 @@ let boot entries props island =
               let o = Base.new_owner () in
               o.catch <- Some catch;
               o.env <- Scheduler.Root (Option.value (Web.DOM.Element.getAttribute "data-ctx" island) ~default:"");
+              if Dev.on then Dev.island name id o;
+              if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " starts");
               match Base.with_owner o (fun () -> Types.with_browser_ids (id ^ "-") (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build)))) with
               | d when !failed ->
                   stop d;
@@ -918,6 +939,7 @@ let boot entries props island =
                   None
               | d ->
                   let d () =
+                    if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " stops");
                     d ();
                     Base.dispose_owner o
                   in

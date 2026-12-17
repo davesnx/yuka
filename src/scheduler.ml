@@ -201,6 +201,30 @@ let set_level n =
   in
   n.level <- 1 + go 0 n.head
 
+let where (n : node) =
+  let rec owners acc = function
+    | Some o -> owners (match Dev.name_of o with Some s -> s :: acc | None -> acc) o.parent
+    | None -> acc
+  in
+  let rec join = function [] -> "" | [ s ] -> s | s :: r -> s ^ " > " ^ join r in
+  match owners [] n.owner with [] -> "" | l -> " in " ^ join l
+
+let report (n : node) message e =
+  match Dev.name_of n with Some name -> Dev.error (name ^ where n ^ message) e | None -> ()
+
+let label (n : node) =
+  match Dev.name_of n with
+  | Some name -> name
+  | None -> (match n.eff with Some _ -> "effect #" | None -> "State #") ^ string_of_int n.id
+
+let trace_run n =
+  Dev.trace
+    (label n ^ where n
+    ^
+    match Dev.take_cause n with
+    | Some cause -> " runs: " ^ cause ^ " changed"
+    | None -> if n.runs = 1 then " runs for the first time" else " runs")
+
 let mark n state =
   let stack = ref [] and next = ref n.first in
   while !next != None || !stack != [] do
@@ -215,7 +239,9 @@ let mark n state =
           o.state <- (if was < 0 then 2 else state);
           if was <= 0 then
             match o.eff with
-            | Some q -> q := o :: !q
+            | Some q ->
+                if Dev.on && Dev.tracing () then Dev.cause o (label n);
+                q := o :: !q
             | None ->
                 stack := !next :: !stack;
                 next := o.first
@@ -228,10 +254,24 @@ let mark n state =
             next := l)
   done
 
+let guarded n =
+  match Dev.name_of n with
+  | None -> with_listener (Some n) n.fn
+  | Some _ ->
+      Obj.obj
+        (Dev.guard
+           (fun [@u] () -> Obj.repr (with_listener (Some n) n.fn))
+           (fun [@u] e -> report n " raised an exception" e))
+
 let loop =
   Failure
     "Yuka: an effect or a memo keeps changing a State it reads (more than 100 \
      update rounds in one flush)"
+
+let report_loop error q =
+  match error with
+  | Some e when e == loop -> ()
+  | _ -> List.iter (fun n -> report n " keeps changing a State it reads" (Obj.repr loop)) q
 
 let rec restore = function
   | (c, f) :: rest ->
@@ -248,11 +288,12 @@ let rec run n =
   n.tail <- None;
   n.runs <- n.runs + 1;
   n.state <- 0;
+  if Dev.on && n.eff != None && Dev.tracing () then trace_run n;
   let stack = stack () in
   let outer = !stack in
   stack := n.depth + 1;
   let changed =
-    try with_listener (Some n) n.fn
+    try if Dev.on then guarded n else with_listener (Some n) n.fn
     with e ->
       stack := outer;
       let rec refresh = function
@@ -302,7 +343,10 @@ and settle left n =
                      run n;
                      n.eff = None && n.state > 0
                    end
-           then if left = 0 then raise loop else settle (left - 1) n
+           then if left = 0 then begin
+             if Dev.on then report n " keeps changing a State it reads" (Obj.repr loop);
+             raise loop
+           end else settle (left - 1) n
          with
         | () -> ()
         | exception e -> (
@@ -412,6 +456,7 @@ let flush () =
                 if n.state <> 3 then (try stale n with e -> fail e);
                 drop rest
           in
+          if Dev.on then report_loop !error q;
           fail loop;
           drop q
         end

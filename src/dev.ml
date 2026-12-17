@@ -1,3 +1,15 @@
 let on = false
 let mismatch _ _ _ = ()
-let untracked_get () = ()
+let untracked_get _ = ()
+let name _ _ = ()
+let name_of _ = None
+let error _ _ = ()
+let guard f _ = f () [@u]
+let set_trace _ = ()
+let tracing () = false
+let cause _ _ = ()
+let take_cause _ = None
+let trace _ = ()
+let island _ _ _ = ()
+let state _ _ = ()
+let owners _ = ()

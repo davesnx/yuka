@@ -51,6 +51,7 @@ val now : unit -> float
 val title : unit -> string
 val set_title : string -> unit
 val clock : unit -> float
+val view_transition : (unit -> unit) -> unit
 val set_timeout : int -> (unit -> unit) -> unit -> unit
 val microtask : (unit -> unit) -> unit
 val form_values : event -> (string * string) array

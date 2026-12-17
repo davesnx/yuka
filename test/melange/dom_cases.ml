@@ -1860,6 +1860,86 @@ let client_hand_written_template () =
   check "srcdoc" {|<iframe srcdoc=""></iframe>|} (render_html (fun () -> runtime_instance t [||]));
   refused "a bad name" (fun () -> Private.template Private.Template.(element "a" [ fixed "x onclick=alert(1)" "" ] []))
 
+let define_user_card : unit -> unit =
+  [%mel.raw
+    {|function () {
+  if (window.customElements.get("user-card")) return;
+  window.customElements.define("user-card", class extends window.HTMLElement {
+    set user(v) { this._user = v; this.setAttribute("data-user", v.name); }
+    get user() { return this._user; }
+    pick(bubbles) {
+      this.dispatchEvent(new window.CustomEvent("card-select", { bubbles: bubbles, detail: { id: 7 } }));
+    }
+  });
+}|}]
+
+external get_by_id : node -> string -> node = "getElementById" [@@mel.send]
+external set_user : node -> < name : string > Js.t -> unit = "user" [@@mel.set]
+external pick : node -> bool -> unit = "pick" [@@mel.send]
+external detail : Event.t -> < id : int > Js.t = "detail" [@@mel.get]
+
+let custom_element () =
+  define_user_card ();
+  let label = State.make "Ada" and picked = State.make 0 in
+  let tree () =
+    Effect.after (fun () ->
+        set_user (get_by_id (document ()) "card") [%mel.obj { name = State.get label }]);
+    element "user-card"
+      [ attr "id" "card";
+        hole_attr "label" (fun () -> Some (State.get label));
+        on "card-select" (fun e -> State.set picked (detail e)##id) ]
+      [ hole (fun () -> text (ints (State.get picked))) ]
+  in
+  let c = container (Private.render_html (fun () -> Private.node (tree ()))) in
+  let card = query c "user-card" in
+  check "server attribute" "Ada" (Option.value ~default:"" (get_attribute card "label"));
+  check "no property before hydration" "" (Option.value ~default:"" (get_attribute card "data-user"));
+  let dispose = Yuka.Private.hydrate (as_element c) tree in
+  same "element kept" card (query c "user-card");
+  check "property set" "Ada" (Option.value ~default:"" (get_attribute card "data-user"));
+  pick card true;
+  check "custom event detail" "7" (ints (State.peek picked));
+  check "text after the event" "7" (text_content card);
+  State.set label "Grace";
+  check "attribute follows the state" "Grace" (Option.value ~default:"" (get_attribute card "label"));
+  check "property follows the state" "Grace" (Option.value ~default:"" (get_attribute card "data-user"));
+  State.set picked 0;
+  pick card false;
+  check "a custom event that does not bubble does not reach the handler" "0" (ints (State.peek picked));
+  dispose ()
+
+let custom_element_on_element () =
+  define_user_card ();
+  let log = ref [] in
+  let add s = log := s :: !log in
+  let logged () = String.concat "," (List.rev !log) in
+  let stop = ref false in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        div
+          [ on "card-select" (fun _ -> add "outer") ]
+          [ element "user-card"
+              [ on_element "card-select" (fun e ->
+                    add (ints (detail e)##id);
+                    if !stop then Event.stop_propagation e) ]
+              [] ])
+  in
+  let card = query c "user-card" in
+  pick card false;
+  check "a custom event that does not bubble reaches on_element" "7" (logged ());
+  log := [];
+  pick card true;
+  check "a bubbling event runs the element handler, then the outer one" "7,outer" (logged ());
+  log := [];
+  stop := true;
+  pick card true;
+  check "stop_propagation in the element handler stops the outer one" "7" (logged ());
+  log := [];
+  dispose ();
+  pick card false;
+  check "no handler after dispose" "" (logged ())
+
 let client_tag_names () =
   List.iter
     (fun tag ->
@@ -2204,6 +2284,68 @@ let property_names () =
   check "data of a custom element" "ran" (mount "x-chart" "data");
   check "title of a" "ran" (mount "a" "title")
 
+let stub_view_transition : unit -> unit =
+  [%mel.raw
+    {|function () {
+  const t = globalThis.__viewTransitions = [];
+  document.startViewTransition = function (cb) {
+    t.push(cb);
+    return { ready: Promise.reject(new Error("skipped")), finished: Promise.resolve() };
+  };
+}|}]
+
+let remove_view_transition : unit -> unit =
+  [%mel.raw "function () { delete document.startViewTransition; delete globalThis.__viewTransitions }"]
+
+let view_transitions : unit -> int = [%mel.raw "function () { return globalThis.__viewTransitions.length }"]
+let run_view_transition : int -> unit = [%mel.raw "function (i) { globalThis.__viewTransitions[i]() }"]
+
+let sortable () =
+  let items = State.make [ "c"; "a"; "b" ] in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        element "ul" []
+          [
+            each_array ~key:Fun.id
+              (fun () -> Array.of_list (State.get items))
+              (fun id -> element "li" [ attr "style" (view_transition_name ("row-" ^ id)) ] [ text id ]);
+          ])
+  in
+  (items, c, dispose)
+
+let view_transition_sort () =
+  stub_view_transition ();
+  let items, c, dispose = sortable () in
+  let a = query c "li:nth-child(2)" in
+  view_transition (fun () -> State.update items (List.sort String.compare));
+  check "one transition starts" "1" (ints (view_transitions ()));
+  check "the page waits for the transition" "c,a,b" (order c);
+  run_view_transition 0;
+  check "the transition sorts the list" "a,b,c" (order c);
+  check "row a keeps its name" "view-transition-name:row-a"
+    (Option.value ~default:"" (get_attribute (query c "li") "style"));
+  same "row a keeps its node" a (query c "li");
+  remove_view_transition ();
+  dispose ()
+
+let view_transition_fallback () =
+  let items, c, dispose = sortable () in
+  let runs = ref 0 in
+  let _, stop =
+    Yuka.with_owner (fun () ->
+        Effect.after (fun () ->
+            ignore (State.get items);
+            incr runs))
+  in
+  view_transition (fun () ->
+      State.set items [ "b"; "a"; "c" ];
+      State.update items (List.sort String.compare));
+  check "the update applies at once" "a,b,c" (order c);
+  check "the writes run the effect one time" "2" (ints !runs);
+  stop ();
+  dispose ()
+
 let read_cookie () =
   let fake : string -> unit = [%mel.raw {|function (text) { Object.defineProperty(document, "cookie", { configurable: true, get: function () { return text } }) }|}] in
   let restore : unit -> unit = [%mel.raw {|function () { delete document.cookie }|}] in
@@ -2226,6 +2368,8 @@ let all =
     ("property: a node built before hydrate", property_before_hydrate);
     ("property: refused names", property_names);
     ("Browser.set_cookie", set_cookie);
+    ("view_transition: a sort runs in the transition", view_transition_sort);
+    ("view_transition: without the API, a batch at once", view_transition_fallback);
     ("Browser.cookie", read_cookie);
     ("handlers run in a batch", handler_batched);
     ("after: reads the DOM of the same change", after_sees_dom);
@@ -2245,6 +2389,8 @@ let all =
     ("client: hand-written templates are checked", client_hand_written_template);
     ("client: script and style take one text in every namespace", client_raw_text_namespaces);
     ("client: tag names are refused", client_tag_names);
+    ("custom element: attribute, property and custom event", custom_element);
+    ("custom element: on_element receives an event that does not bubble", custom_element_on_element);
     ("client: event handler names are refused", client_event_names);
     ("client: base href is empty", client_base_href);
     ("client: URL checks with the element known at the sink", client_sink_urls);

@@ -77,7 +77,7 @@ let rec hold (p : boundary) n =
   | Element { tag; attrs; children } -> Element { tag; attrs; children = List.map (hold p) children }
   | Template { template; parts } ->
       Template { template; parts = Array.map (function Child n -> Child (hold p n) | part -> part) parts }
-  | Each { items; key; equal; render } -> Each { items; key; equal; render = (fun x -> hold p (render x)) }
+  | Each ({ render; _ } as each) -> Each { each with render = (fun x -> hold p (render x)) }
   | Await { async; loading; failed; render; blocking } ->
       Await
         { async; loading = hold p loading; failed = (fun m -> hold p (failed m)); render = (fun v -> hold p (render v)); blocking }

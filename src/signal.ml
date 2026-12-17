@@ -34,6 +34,7 @@ let make ?equal ?key value =
       let c = differs equal s.old s.value in
       s.old <- s.value;
       c);
+  if Dev.on then Dev.state s.node (fun [@u] () -> Obj.repr s.value);
   s
 
 let quiet_set s value =
@@ -46,7 +47,7 @@ let peek s =
   s.value
 
 let get s =
-  if Dev.on && Scheduler.untracked () then Dev.untracked_get ();
+  if Dev.on && Scheduler.untracked () then Dev.untracked_get (Dev.name_of s.node);
   Scheduler.pull s.node;
   (if s.node.state <> 0 then
      try Scheduler.fresh s.node
@@ -87,6 +88,7 @@ let computed ?equal compute =
            s.value <- next;
            true
          end);
+  if Dev.on then Dev.state s.node (fun [@u] () -> Obj.repr s.value);
   s
 
 let dispose_computed s = Scheduler.dispose s.node
