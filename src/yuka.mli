@@ -1697,6 +1697,9 @@ module Server : sig
         - An answer with a [set-cookie] from here and a shared
           [cache-control] ([public] or [s-maxage]) gets
           [cache-control: private, no-store] instead.
+        - A [cache-control] from here does not replace one with [no-store]
+          or [private] that Yuka gave, for example to a page that uses
+          live data or to an error page.
         - A {!keep} rule does not keep a page whose loader or render calls
           this. A guard runs for each request, so it can call it.
         - After the head of the answer was sent (in the content of a
