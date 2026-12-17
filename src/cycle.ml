@@ -1334,7 +1334,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       header = r.header;
       body = r.body;
       session = r.session;
-      log = log config;
+      log = log_quietly config;
       live =
         (fun name key ->
           live_used := true;

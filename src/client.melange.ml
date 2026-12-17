@@ -792,9 +792,10 @@ let abort_calls () =
 let in_flight send =
   incr next_call;
   let id = string_of_int !next_call in
-  Host.table_set calls id ignore;
+  let stopped = ref false in
+  Host.table_set calls id (fun () -> stopped := true);
   let abort = send (fun () -> Host.table_delete calls id) in
-  if Host.table_has calls id then Host.table_set calls id abort;
+  if !stopped then abort () else if Host.table_has calls id then Host.table_set calls id abort;
   abort
 
 let transport name input k =
