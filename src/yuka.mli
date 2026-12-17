@@ -426,7 +426,10 @@ val on_element : string -> (Event.t -> unit) -> client attribute
 (** [on_element "card-select" handler] listens on the element, for an
     event that does not bubble. When the event bubbles, the handler runs
     before the {!on} handlers of the outer elements, and
-    {!Event.stop_propagation} stops them. *)
+    {!Event.stop_propagation} stops them. It also runs before the {!on}
+    handlers of the elements inside it, since those run when the event
+    gets to the document, and its {!Event.stop_propagation} stops them
+    too. *)
 
 val each :
   ?exit:(Web.DOM.element -> unit Async.t) -> 'a State.List.t -> ('a State.t -> client element) -> client element
