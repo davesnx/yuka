@@ -1161,12 +1161,16 @@ let kept_render env ~path ~key ~max_age fresh =
             log_quietly env.config `Warn
               ("page " ^ path
              ^ " reads the request (a header, a cookie, the session or live data) under a keep rule; it is not kept")
-          end
+          end;
+          Kept.remove key
         end
         else if not watch.failed then
-          Kept.add ~limit:env.config.keep_bytes ~since ?max_age key ~path
-            ~queries:(List.map (fun (name, input) -> (name, Json.to_key input)) !(env.context.queries))
-            { headers = resp.headers; body; nonce }
+          if
+            not
+              (Kept.add ~limit:env.config.keep_bytes ~since ?max_age key ~path
+                 ~queries:(List.map (fun (name, input) -> (name, Json.to_key input)) !(env.context.queries))
+                 { headers = resp.headers; body; nonce })
+          then Kept.remove key
       in
       match resp with
       | { status = 200; body = String body; _ } ->
@@ -1211,10 +1215,11 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
             match Option.bind (Kept.find key) (fun (page, stale) -> Option.map (fun page -> (page, stale)) (with_nonce page)) with
             | Some ({ headers; body; _ }, stale) ->
                 if stale then
-                  Async.on_result (Async.guard render ()) (function
-                    | Ok { body = Fixed { write; _ }; _ } -> discard write
-                    | Ok _ -> ()
-                    | Error message -> log_quietly env.config `Error message);
+                  Async.on_settled (env.sleep 0.) (fun _ ->
+                      Async.on_result (Async.guard render ()) (function
+                        | Ok { body = Fixed { write; _ }; _ } -> discard write
+                        | Ok _ -> ()
+                        | Error message -> log_quietly env.config `Error message));
                 reply { status; headers; body = String body }
             | None -> page_or_error (render ()))))
 

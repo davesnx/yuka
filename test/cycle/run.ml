@@ -58,10 +58,18 @@ module Test_adapter = struct
       | Some body -> { status = 200; headers; body }
       | None -> { status = 404; headers = [ ("cache-control", "no-store") ]; body = "" })
 
-  let sleep _ =
-    let a, _, _ = Async.make () in
+  let later = ref []
+
+  let sleep s =
+    let a, resolve, _ = Async.make () in
+    if s = 0. then later := resolve :: !later;
     a
 end
+
+let run_later () =
+  let waiting = List.rev !Test_adapter.later in
+  Test_adapter.later := [];
+  List.iter (fun resolve -> resolve ()) waiting
 
 module Cycle = Server.Adapter.Make (Test_adapter)
 
@@ -3329,10 +3337,14 @@ let kept =
     ( "an old kept page is sent at once and rendered again for the next request",
       fun () ->
         App.kept_loads := 0;
-        let shows n = 
+        let shows n =
+          let loads = !App.kept_loads in
           let r = get "/kept-old/1" in
           check_status r 200;
-          check_true ("load " ^ string_of_int n) (contains r.body ("load " ^ string_of_int n))
+          check_true ("load " ^ string_of_int n) (contains r.body ("load " ^ string_of_int n));
+          if n > 1 || loads > 0 then
+            Alcotest.(check int) "the old answer goes out before the render" loads !App.kept_loads;
+          run_later ()
         in
         shows 1;
         shows 1;
@@ -3347,6 +3359,20 @@ let kept =
         ignore (get "/kept-hour/1");
         let _, n = visit "/kept-hour/1" in
         Alcotest.(check int) "not old yet" 0 n );
+    ( "an old kept page whose new render is too large to keep is dropped",
+      fun () ->
+        let probe = get "/kept-old/2" in
+        run_later ();
+        let config = config_with ~keep_bytes:(String.length probe.body + 2_000) () in
+        Server.revalidate "/kept-old/2";
+        ignore (get ~config "/kept-old/2");
+        Fun.protect
+          ~finally:(fun () -> App.kept_padding := "")
+          (fun () ->
+            App.kept_padding := String.make 5_000 'x';
+            ignore (get ~config "/kept-old/2");
+            run_later ();
+            check_true "the next request gets the new page" (contains (get ~config "/kept-old/2").body !App.kept_padding)) );
     ( "keep_bytes drops the oldest page first",
       fun () ->
         fresh ();

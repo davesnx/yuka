@@ -55,14 +55,17 @@ let add ~limit ~since ?max_age key ~path ~queries page =
     let size = List.fold_left (fun n (a, b) -> n + String.length a + String.length b) in
     size (size (String.length key + String.length page.body) page.headers) queries
   in
-  if since = s.generation && bytes <= limit then begin
+  if bytes > limit then false
+  else if since <> s.generation then true
+  else begin
     remove key;
     s.stamp <- s.stamp + 1;
     Hashtbl.replace s.table key { page; path = segments path; queries; bytes; stamp = s.stamp; max_age; due = due_after (Host.clock ()) max_age };
     s.bytes <- s.bytes + bytes;
     Queue.add (key, s.stamp) s.order;
     evict limit;
-    compact ()
+    compact ();
+    true
   end
 
 let drop hit =
