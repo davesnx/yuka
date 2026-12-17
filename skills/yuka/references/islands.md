@@ -112,7 +112,8 @@ let[@client] make ~(tags : Model.Tag.t list) ?(limit : int = 3) () =
   made at the top level of a module, so on the server `State.set` or
   `State.update` on it raises `Invalid_argument`.
 
-[`state.md`](state.md) explains State, memos and effects.
+[`state.md`](state.md) explains State and memos, and
+[`effects.md`](effects.md) explains effects.
 
 ## Custom events
 

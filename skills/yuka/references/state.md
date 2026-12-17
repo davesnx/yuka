@@ -411,45 +411,21 @@ the new value and the chart updates.
 ## Effects
 
 An effect connects a component to something outside Yuka: the DOM, a
-timer, a socket, a browser API, a log. There are two kinds. They differ
-only in when they run.
-
-`Effect.after body` runs `body` after the DOM is up to date, and again each time
-a State it read changes. Use it for most effects.
-
-- The first run comes after Yuka puts the elements of the component in
-  the page, so `body` can find them.
-- A later run comes after the holes, the lists and the `Effect.before`
-  effects of the same change, so `body` sees the new DOM.
-
-`Effect.before body` runs `body` at once, in the component body, before the
-elements of the component exist. Use it for a value that the markup of the
-component needs. A later run comes in the same round as the holes and the
-lists of the same change, before the `Effect.after` effects. A hole or a
-list of the same component can run before it, so do not use it to read the
-DOM before a change.
-
-`~cleanup` receives the result of the previous run. Yuka calls it before
-the next run and when the component is removed. Here `connect` and
-`close` are your own functions:
+timer, a socket, a browser API, a log. `Effect.after body` runs `body`
+after the DOM is up to date, and again each time a State it read changes:
 
 ```ocaml
 Yuka.Effect.after ~cleanup:close (fun () -> connect (Yuka.State.get room))
 ```
 
-When `room` changes, Yuka closes the old connection and opens a new one.
-When the component is removed, Yuka closes the last connection. When Yuka
-removes the component before the first run, the effect never runs.
+`connect` and `close` are your own functions. When `room` changes, Yuka
+closes the old connection and opens a new one. When the component is
+removed, Yuka closes the last connection.
 
-`Effect.on_change state handler` calls `handler ~prev ~next` when `state` changes, with the
-timing of `Effect.after`. It does not call `handler` for the first value.
+Do not use an effect to copy one State into another. Use a memo.
 
-To read a State in an effect without a re-run when it changes, use
-`State.peek`, or wrap the code in `State.untrack`.
-
-Do not use an effect to copy one State into another. Use a memo. An effect
-that writes a State it reads runs again and again. After 100 rounds Yuka
-stops and raises `Failure`.
+[Effects](effects.md) explains the cleanup, the timing, `Effect.before`,
+`Effect.on_change` and when not to write an effect.
 
 ## When updates run
 
@@ -474,19 +450,6 @@ so a write in a component body updates the page when the render ends.
 The first run of an `Effect.after` effect also waits for the end of the
 batch or the update that creates it. Outside both, for example at the top
 level of `Yuka.with_owner`, it runs at once.
-
-`Yuka.Browser.on_frame handler` calls `handler` before each repaint, in a
-batch, until its owner is disposed. Call it in an effect: when the effect
-runs again or its component goes away, the calls stop. This effect animates
-while `playing` is true:
-
-```ocaml
-Yuka.Effect.after (fun () ->
-    if Yuka.State.get playing then
-      Yuka.Browser.on_frame (fun time -> Yuka.State.set angle (time /. 10.)))
-```
-
-`Yuka.Browser.now ()` gives the time on the same clock, in milliseconds.
 
 A `State.deferred` changes later than the rest: after the next paint, in
 its own batch. See [Deferred State](#deferred-state).
