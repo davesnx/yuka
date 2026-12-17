@@ -2114,9 +2114,9 @@ module Server : sig
       kept with [config ~dev] or in a prerender.
 
       A process keeps at most [config ~keep_bytes], and drops the oldest
-      answers first. Each process has its own: on many servers, each one
-      renders the page once, and a drop reaches only the process that
-      runs it. *)
+      answers first. Each config has its own answers. On many servers, each
+      process renders the page once, and a drop reaches only the process
+      that runs it. *)
 
   val revalidate : string -> unit
   (** [revalidate url] drops the {!keep} answers of the path of [url], for

@@ -96,19 +96,6 @@ let refresh ?retry name wanted =
        (fun waits u -> match u.share retry wanted with Some w -> w :: waits | None -> waits)
        [] (listed name))
 
-let invalidated fields =
-  let one : Json.t -> unit = function
-    | `List [ `String name ] ->
-        Answers.mark name;
-        refresh name (fun _ -> true)
-    | `List [ `String name; input ] ->
-        let key = Answers.key name input in
-        Answers.mark key;
-        refresh name (String.equal key)
-    | _ -> ()
-  in
-  match List.assoc_opt "invalidate" fields with Some (`List all) -> List.iter one all | _ -> ()
-
 let decode (q : (_, _, _) Action.t) last = function
   | Ok j -> (
       match Codec.decode (Action.output q) j with
@@ -180,11 +167,11 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
           | Some r -> embedded g input r
           | None -> attempt g input 1)
     in
-    let committed () = match !current with Some (key, _) -> Answers.mark key | None -> () in
+    let committed () = match !current with Some (key, _) -> Platform.mark key | None -> () in
     let refetch () =
       match !current with
       | Some (key, _) ->
-          Answers.mark key;
+          Platform.mark key;
           refresh ~retry name (String.equal key)
       | None -> ()
     in
@@ -225,7 +212,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     in
     let use = { adopt; share } in
     Host.table_set (uses ()) name (use :: listed name);
-    Platform.invalidated := invalidated;
+    Platform.refresh_uses := (fun name key -> refresh name (fun k -> match key with Some key -> String.equal key k | None -> true));
     Base.own (fun () ->
         cancel ();
         Source.leave joined;
@@ -238,7 +225,7 @@ let state r = r.state
 let refetch (r : _ t) = r.refetch ()
 
 let invalidate (q : (_, _, [ `Query ]) Action.t) =
-  Answers.mark (Action.name q);
+  Platform.mark (Action.name q);
   refresh (Action.name q) (fun _ -> true)
 
 let optimistic ?commit r ~change run =
