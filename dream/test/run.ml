@@ -230,6 +230,16 @@ let sitemap_directory () =
   skipped "a page below it" "sitemap.xml/child/index.html" (sitemap_run [ "/sitemap.xml/child" ]);
   skipped "a served directory" "sitemap.xml/s.css" (sitemap_run ~public:[ ("/sitemap.xml", static) ] [])
 
+let file_below_file () =
+  let written, warnings = sitemap_run [ "/feed.xml/child"; "/404.html/child" ] in
+  let skipped path file =
+    check_true path (contains warnings (path ^ " and another page need the same name for a file and a directory, not written"));
+    check_true file (List.mem_assoc file written)
+  in
+  skipped "/feed.xml/child" "feed.xml";
+  skipped "/404.html/child" "404.html";
+  check_true "the other pages" (List.mem_assoc "guide/index.html" written)
+
 let sitemap_error_page () =
   let written, _ = sitemap_run [ "/404.html" ] in
   check_true "the error page replaces the page" (contains (List.assoc "404.html" written) "missing /404.html");
@@ -444,6 +454,7 @@ let () =
           Alcotest.test_case "~site writes sitemap.xml of the HTML pages" `Quick sitemap;
           Alcotest.test_case "no sitemap over a sitemap.xml directory" `Quick sitemap_directory;
           Alcotest.test_case "a /404.html page is not in the sitemap" `Quick sitemap_error_page;
+          Alcotest.test_case "a route below the file name of another page" `Quick file_below_file;
           Alcotest.test_case "a site that is not an origin is refused" `Quick bad_site;
           Alcotest.test_case "a prerender with ~csp:`Hash writes the policy with the hashes in each page" `Quick prerender_csp_hash;
         ] );
