@@ -62,7 +62,10 @@ let () =
         and+ secret = default "YUKA_DEMO_SECRET" string "yuka-demo-secret-for-development-only" in
         (ref port, ref reset_days, ref secret))
     in
-    match Yuka_server.Env.read fields with Ok env -> env | Error message -> stop message
+    match Yuka_server.Env.read fields with
+    | Ok _ when Sys.getenv_opt "YUKA_DEMO_SECRET" = Some "" -> stop "YUKA_DEMO_SECRET is set but empty"
+    | Ok env -> env
+    | Error message -> stop message
   in
   let interface = ref "127.0.0.1" in
   let js_dir = ref (Filename.concat here "../client/out") in
