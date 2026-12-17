@@ -268,6 +268,11 @@ and `Publish`. The events of one request have the same `request` value,
 so you can group them, or read a trace header with
 `Yuka.Server.Request.header`. `Publish` has no `request`.
 
+`Publish` belongs to a live node, not to a config: it starts after the
+first request that a handler with `~on_event` gets on that node. Handlers
+on one node share the function, and the last config with `~on_event`
+wins. To keep them apart, give each handler its own `~node`.
+
 ```ocaml
 let on_event : Yuka.Server.event -> unit = function
   | Render_end { request; status; seconds; _ } ->

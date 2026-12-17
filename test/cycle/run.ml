@@ -3322,7 +3322,7 @@ let events =
         check_header r "server-timing" [] );
   ]
 
-let unlimited =
+let added_last =
   [
     ( "a max_bytes of max_int does not make each upload a 413",
       fun () ->
@@ -3337,6 +3337,24 @@ let unlimited =
         in
         check_status r 200;
         check_true "the answer" (contains r.body "a.bin") );
+    ( "an action that fails late answers 500 when the logger raises",
+      fun () ->
+        let answer, _, fail = Async.make () in
+        let late = Yuka.Action.mutation ~name:"late" ~input:Yuka.Codec.unit ~output:Yuka.Codec.unit in
+        Server.Action.implement late (fun _ () -> answer);
+        let a =
+          call
+            (request ~meth:`POST
+               ~headers:[ ("content-type", "application/json"); ("origin", "http://app.example"); ("host", "app.example") ]
+               ~body:"null" "/_yuka/action/late")
+        in
+        log_hook := (fun _ _ -> failwith "log down");
+        fail "broken";
+        match Async.status a with
+        | Async.Done r ->
+            check_status r 500;
+            check_true "the error" (contains r.body "action failed")
+        | _ -> Alcotest.fail "the request hangs" );
   ]
 
 let cases tests = List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tests
@@ -3392,5 +3410,5 @@ let () =
       ("i18n", cases i18n);
       ("events", cases events);
       ("kept pages", cases kept);
-      ("a form with no upload limit", cases unlimited);
+      ("actions added last", cases added_last);
     ]

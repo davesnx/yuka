@@ -1442,7 +1442,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       log =
         (fun level message ->
           (match level with `Error when watch.on -> watch.failed <- true | _ -> ());
-          log config level message);
+          log_quietly config level message);
       live =
         (fun name key ->
           live_used := true;
