@@ -15,6 +15,7 @@ let embedded : Bridge.send -> Bridge.send =
     Async.on_result settled (Result.iter k);
     stop
   end
+  else if not Host.in_browser then send name input k
   else begin
     let stop = ref ignore in
     Answers.read (Answers.source ()) ~stop name key (function
