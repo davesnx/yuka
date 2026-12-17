@@ -1420,23 +1420,23 @@ let server_timing timing outcome =
           | File f -> File { f with headers = f.headers @ [ header ] }
           | Upgrade _ -> outcome))
 
-let with_added added outcome =
+let with_added ~live added outcome =
   let cookies, others = List.partition (fun (n, _) -> same_name n "set-cookie") added in
   let vary, others = List.partition (fun (n, _) -> same_name n "vary") others in
+  let controls headers = List.filter_map (fun (n, v) -> if same_name n "cache-control" then Some v else None) headers in
+  let restricted v =
+    let v = String.lowercase_ascii v in
+    mentions v "no-store" || mentions v "private"
+  in
   let join headers =
-    let strict =
-      match List.find_opt (fun (n, _) -> same_name n "cache-control") headers with
-      | Some (_, v) ->
-          let v = String.lowercase_ascii v in
-          mentions v "no-store" || mentions v "private"
-      | None -> false
-    in
+    let strict = List.exists restricted (controls headers) in
     let others = if strict then List.filter (fun (n, _) -> not (same_name n "cache-control")) others else others in
     let headers = merge_headers [ headers; others ] @ cookies in
     let headers = List.fold_left (fun headers (_, value) -> add_vary value headers) headers vary in
-    match List.find_opt (fun (n, _) -> same_name n "cache-control") headers with
-    | Some (_, v) when cookies <> [] && shared_cache v -> set_header ("cache-control", "private, no-store") headers
-    | _ -> headers
+    let controls = controls headers in
+    if (cookies <> [] && not (List.exists restricted controls)) || (live && List.exists shared_cache controls) then
+      set_header ("cache-control", "private, no-store") headers
+    else headers
   in
   match outcome with
   | _ when added = [] -> outcome
@@ -1689,7 +1689,11 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
   Async.map
     (fun o ->
       answered := true;
-      checked_headers config (server_timing timing (with_added (List.rev !added) (bodyless o))))
+      (match o with
+      | Upgrade _ when !added <> [] ->
+          log_quietly config `Warn "headers added to the request are not sent with the live socket upgrade"
+      | _ -> ());
+      checked_headers config (server_timing timing (with_added ~live:!(env.live_used) (List.rev !added) (bodyless o))))
     answer
 
 module type ADAPTER = sig

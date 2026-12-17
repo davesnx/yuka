@@ -1694,12 +1694,14 @@ module Server : sig
         - The header replaces one of the same name that the rules or the
           handler gave. A [set-cookie] is always added, and a [vary] is
           joined with the [vary] of the answer.
-        - An answer with a [set-cookie] from here and a shared
-          [cache-control] ([public] or [s-maxage]) gets
-          [cache-control: private, no-store] instead.
+        - An answer with a [set-cookie] from here gets
+          [cache-control: private, no-store], unless its [cache-control]
+          already has [private] or [no-store].
         - A [cache-control] from here does not replace one with [no-store]
           or [private] that Yuka gave, for example to a page that uses
-          live data or to an error page.
+          live data or to an error page. A shared one ([public] or
+          [s-maxage]) on a page that renders a [Live.make] becomes
+          [private, no-store].
         - A {!keep} rule does not keep a page whose loader or render calls
           this. A guard runs for each request, so it can call it.
         - After the head of the answer was sent (in the content of a
@@ -2384,7 +2386,9 @@ module Server : sig
       actions, files and the live socket. [Some response] is the answer,
       and nothing else runs: a maintenance page, a rate limit, a sign-in
       redirect for the whole app. [None] lets the cycle answer, with the
-      headers that [before] gave to {!Request.add_header}. When it fails,
+      headers that [before] gave to {!Request.add_header}; the answer that
+      opens the live socket does not carry them, and a warning says so.
+      When it fails,
       the answer is a plain 500. A prerender does not run it. For a check
       of some routes, use [~guard].
 

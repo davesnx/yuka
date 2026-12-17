@@ -2680,7 +2680,31 @@ let before =
         check_status r 404;
         check_true "the 404 page stays no-store"
           (List.for_all (fun v -> contains v "no-store") (header r "cache-control") && header r "cache-control" <> []);
-        check_header (get ~config "/plain-public") "cache-control" [ "public, max-age=600" ] );
+        check_header (get ~config "/plain-public") "cache-control" [ "public, max-age=600" ];
+        let config =
+          config_with
+            ~before:(fun request ->
+              Server.Request.add_header request ("cache-control", "public, max-age=600");
+              Async.map Option.some
+                (Server.text ~headers:[ ("cache-control", "max-age=60"); ("cache-control", "private") ] "mine"))
+            ()
+        in
+        check_header (get ~config "/plain") "cache-control" [ "max-age=60"; "private" ];
+        let config = adding ~headers:[ ("cache-control", "public, max-age=600") ] () in
+        check_header (get ~config ~headers:[ ("x-user", "ann") ] "/live-uncached") "cache-control" [ "private, no-store" ] );
+    ( "headers added for the live socket upgrade are not sent, with a warning",
+      fun () ->
+        let r =
+          get ~config:(adding ()) ~headers:[ ("upgrade", "websocket"); ("origin", "https://app.example"); ("host", "app.example") ]
+            "/_yuka/live"
+        in
+        check_status r 101;
+        Alcotest.(check (list string)) "warned"
+          [ "headers added to the request are not sent with the live socket upgrade" ] !logged );
+    ( "an added cookie makes any answer that a shared cache could store private",
+      fun () ->
+        let config = adding ~headers:[ cookie; ("cache-control", "max-age=600") ] () in
+        check_header (get ~config "/plain-public") "cache-control" [ "private, no-store" ] );
     ( "an added header with a line break answers 500",
       fun () -> check_status (get ~config:(adding ~headers:[ ("x-a", "1\r\nset-cookie: b=1") ] ()) "/plain") 500 );
     ( "a kept page never stores a header that its loader added",
