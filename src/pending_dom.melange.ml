@@ -7,6 +7,8 @@ external next_sibling : Host.node -> cur = "nextSibling" [@@mel.get]
 external first_child : Host.node -> cur = "firstChild" [@@mel.get]
 external previous_sibling : Host.node -> cur = "previousSibling" [@@mel.get]
 external last_child : Host.node -> cur = "lastChild" [@@mel.get]
+external active_element : Web.DOM.document -> cur = "activeElement" [@@mel.get]
+external contains : Host.node -> cur -> bool = "contains" [@@mel.send]
 external parent : Host.node -> cur = "parentNode" [@@mel.get]
 external insert : Host.node -> Host.node -> cur -> unit = "insertBefore" [@@mel.send]
 external node_of : cur -> Host.node = "%identity"
@@ -85,9 +87,14 @@ let rec hold (p : boundary) n =
   | Provide { pending = Some _; _ } | Text _ | Island _ | Slot _ -> n
 
 and held p f =
-  let anchor = ref None and parent_node = ref None and old = ref [||] and mounted = ref false and current = ref ignore and waiting = ref ignore in
+  let anchor = ref None and parent_node = ref None and old = ref [||] and focused = ref Js.null and mounted = ref false and current = ref ignore and waiting = ref ignore in
   fun () ->
-    (match !parent_node with Some parent -> old := region !anchor parent | None -> ());
+    (match !parent_node with
+    | Some parent ->
+        old := region !anchor parent;
+        let active = active_element (Web.DOM.Node.ownerDocument parent |> Option.value ~default:Web.DOM.document) in
+        focused := if Array.exists (fun x -> contains x active) !old then active else Js.null
+    | None -> ());
     let changed = p.mark () in
     let host = Option.bind !(Base.current_owner ()) (fun (c : Base.owner) -> c.parent) in
     let o = Base.new_owner () in
@@ -121,6 +128,7 @@ and held p f =
               Base.own (fun () -> live := false);
               waiting := release;
               Array.iter (fun x -> insert pos.parent x stop) !old;
+              if !focused != Js.null then Host.focus_node (node_of !focused);
               p.on_switch (fun () ->
                   if !live then begin
                     waiting := ignore;

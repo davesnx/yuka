@@ -382,7 +382,18 @@ let () =
     [
       "Counter #i1";
       "  `Counter` | State `count` = 5";
-      "  `Counter` | State `double` = 10";
+      "  `Counter` | State `double` = 2 (stale)";
+      "  `Counter` | State #N = {name: \"ada\", tags: [\"a\", \"b\"]}";
+      "  `Counter` > `Row` | State `open` = true";
+      "  `Counter` | State `seen` = 5";
+      "Hello #i2";
+      "  State `greeting` = \"hi\"";
+    ];
+  expect_panel "a read of the panel data does not compute a memo"
+    [
+      "Counter #i1";
+      "  `Counter` | State `count` = 5";
+      "  `Counter` | State `double` = 2 (stale)";
       "  `Counter` | State #N = {name: \"ada\", tags: [\"a\", \"b\"]}";
       "  `Counter` > `Row` | State `open` = true";
       "  `Counter` | State `seen` = 5";
