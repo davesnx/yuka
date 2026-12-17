@@ -1276,13 +1276,13 @@ let live_silent () =
   Lwt_main.run (wait_for "the server socket is closed" (fun () -> open_fds () <= baseline))
 
 let lifetime () =
-  let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:2. ~secret ()) ~log_requests:false config Yuka_routes.app in
+  let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:6. ~secret ()) ~log_requests:false config Yuka_routes.app in
   Unix.sleepf (1.05 -. Float.rem (Unix.gettimeofday ()) 1.);
   let cookie, token = session_and_token handler in
   let id, _ = session_id handler (with_cookie cookie) in
   let got, cookies = session_id handler (with_cookie cookie) in
   Alcotest.(check (pair string int)) "fresh: kept, no new cookie" (id, 0) (got, List.length cookies);
-  Unix.sleepf 1.3;
+  Unix.sleepf 4.;
   let r = call ~headers:(with_cookie cookie) handler "/session" in
   let renewed = cookie_of r in
   Alcotest.(check string) "under half its life: the same id" id r.body;
@@ -1290,7 +1290,7 @@ let lifetime () =
   (match live_hello handler ~cookie:(cookie_text renewed) token with
   | Ws.Text t -> check_true "the token is valid with the renewed cookie" (contains t {|"t":"hello"|})
   | f -> Alcotest.failf "the token with the renewed cookie: %s" (Ws.show f));
-  Unix.sleepf 1.3;
+  Unix.sleepf 3.;
   Alcotest.(check string) "an expired token" "close 4403" (Ws.show (live_hello handler ~cookie:(cookie_text renewed) token));
   Alcotest.(check string) "the renewed cookie keeps the session" id (fst (session_id handler (with_cookie renewed)));
   let got, cookies = session_id handler (with_cookie cookie) in
@@ -1298,7 +1298,7 @@ let lifetime () =
 
 let absolute_limit () =
   let handler =
-    Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:2. ~max_lifetime:3. ~secret ()) ~log_requests:false config
+    Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:4. ~max_lifetime:6. ~secret ()) ~log_requests:false config
       Yuka_routes.app
   in
   Unix.sleepf (1.05 -. Float.rem (Unix.gettimeofday ()) 1.);
@@ -1306,19 +1306,19 @@ let absolute_limit () =
   let r = call handler "/session" in
   let id = r.body in
   let rec use cookie =
-    Unix.sleepf 0.6;
+    Unix.sleepf 1.2;
     let at = Unix.gettimeofday () -. started in
     let r = call ~headers:(with_cookie cookie) handler "/session" in
     if r.body <> id then (at, r)
-    else if at > 4.5 then Alcotest.failf "the session %s is still valid after %.1f seconds" id at
+    else if at > 9. then Alcotest.failf "the session %s is still valid after %.1f seconds" id at
     else use (match set_cookies r with [] -> cookie | _ -> cookie_of r)
   in
   let at, r = use (cookie_of r) in
-  let limit = 3. -. Float.rem started 1. in
+  let limit = 6. -. Float.rem started 1. in
   check_true
     (Printf.sprintf "a new session after the absolute limit, not before (%.2f s, limit %.2f s)" at limit)
     (at >= limit -. 0.1);
-  check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 4.);
+  check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 8.);
   Alcotest.(check string) "the new session is kept" r.body (fst (session_id handler (with_cookie (cookie_of r))))
 
 let error_handler () =

@@ -97,13 +97,16 @@ let stub_upload : unit -> unit =
   globalThis.FormData = window.FormData = Data;
   globalThis.XMLHttpRequest = function () { this.upload = {}; this.aborted = 0; globalThis.__uploads.push(this); };
   globalThis.XMLHttpRequest.prototype.open = function () {};
-  globalThis.XMLHttpRequest.prototype.send = function () {};
+  globalThis.__onsend = null;
+  globalThis.XMLHttpRequest.prototype.send = function () { if (globalThis.__onsend) globalThis.__onsend(); };
   globalThis.XMLHttpRequest.prototype.abort = function () { this.aborted++; this.onabort(); };
 }|}]
 
 let restore_upload : unit -> unit =
   [%mel.raw
     "function () { const s = globalThis.__saved; globalThis.FormData = s[0]; window.FormData = s[1]; globalThis.XMLHttpRequest = s[2] }"]
+
+let on_upload_send : (unit -> unit) -> unit = [%mel.raw "function (f) { globalThis.__onsend = function () { f() } }"]
 
 let upload_aborts : unit -> string =
   [%mel.raw "function () { return globalThis.__uploads.map(function (r) { return r.aborted }).join(',') }"]
@@ -701,4 +704,13 @@ let async =
             finish (fun () ->
                 check "in flight" "pending" busy;
                 check "aborts" "0,1" aborts)) );
+    ( "form: an upload is aborted when Yuka.stop runs while it starts",
+      fun finish ->
+        stub_upload ();
+        start (Server.to_string (fun () -> island_of "Upload" upload_view));
+        on_upload_send Yuka.stop;
+        ignore (submit ());
+        let aborts = upload_aborts () in
+        restore_upload ();
+        finish (fun () -> check "aborts" "1" aborts) );
   ]
