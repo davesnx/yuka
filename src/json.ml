@@ -27,22 +27,24 @@
       s;
     Buffer.add_char b '"'
 
-  let float_repr f =
+  let float_text ~whole f =
     if f <> f || f = infinity || f = neg_infinity then "null"
     else
       let s = Host.shortest_float f in
       if String.contains s '.' || String.contains s 'e' || String.contains s 'E'
       then s
-      else s ^ ".0"
+      else s ^ whole
 
-  let to_string (v : t) =
+  let float_repr f = float_text ~whole:".0" f
+
+  let print ~whole (v : t) =
     let b = Buffer.create 64 in
     let rec go : t -> unit = function
       | `Null -> Buffer.add_string b "null"
       | `Bool true -> Buffer.add_string b "true"
       | `Bool false -> Buffer.add_string b "false"
       | `Int i -> Buffer.add_string b (string_of_int i)
-      | `Float f -> Buffer.add_string b (float_repr f)
+      | `Float f -> Buffer.add_string b (float_text ~whole f)
       | `String s -> add_string b s
       | `List l ->
           Buffer.add_char b '[';
@@ -65,6 +67,9 @@
     in
     go v;
     Buffer.contents b
+
+  let to_string v = print ~whole:".0" v
+  let to_key v = print ~whole:"" v
 
   let of_string : string -> (t, string) result = Host.parse_json
 

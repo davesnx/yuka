@@ -319,6 +319,7 @@ let dev_script ?nonce ?(islands = []) ~base state =
   ^ {|;var q=null,iv=0;function panel(){if(q){q.remove();q=null;clearInterval(iv);return}q=document.createElement("pre");q.id="yuka-dev-panel";q.style.cssText="position:fixed;right:8px;bottom:40px;z-index:2147483646;margin:0;padding:8px 12px;max-width:min(560px,90vw);max-height:60vh;overflow:auto;background:rgba(20,20,30,.94);color:#e8e8f0;font:12px/1.4 monospace;white-space:pre-wrap;border-radius:6px";document.body.appendChild(q);var f=function(){var d=window.__yuka_dev,r=[];(d?d.islands():[]).forEach(function(i){var g=Object.create(null),w=[];r.push(i.name+" #"+i.id);i.states.forEach(function(x){if(!(x.owner in g)){g[x.owner]=[];w.push(x.owner)}g[x.owner].push(x)});w.forEach(function(o){if(o)r.push("  "+o);g[o].forEach(function(x){r.push((o?"    ":"  ")+x.name+" = "+x.value)})});if(!w.length)r.push("  no State")});var t=r.length?r.join("\n"):"No island on this page";if(q.textContent!==t)q.textContent=t};f();iv=setInterval(f,500)}function toggle(){var b=document.createElement("button");b.id="yuka-dev-toggle";b.type="button";b.textContent="Yuka";b.style.cssText="position:fixed;right:8px;bottom:8px;z-index:2147483646;padding:2px 8px;font:12px monospace;background:#223;color:#e8e8f0;border:1px solid #556;border-radius:4px;cursor:pointer";b.onclick=panel;document.body.appendChild(b)}if(document.body)toggle();else addEventListener("DOMContentLoaded",toggle)})()</script>|}
 
 type config = {
+  id : int;
   base : string;
   dev : dev option;
   assets : assets option;
@@ -367,6 +368,8 @@ let valid_base base =
      && base.[0] = '/'
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
+let configs = ref 0
+
 let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(head = "") ?(timeout = 10.)
     ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?before ?on_event ?(keep_bytes = 67_108_864) () =
   if not (valid_base base) then
@@ -375,7 +378,9 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
          "Yuka.Server.config: base %S is not a path prefix: it must start with /, have no trailing /, no empty, . or .. segment, and only the characters A-Z a-z 0-9 - . _ ~ %% ! $ & ' , ; = @"
          base);
   Types.config_base := base;
+  incr configs;
   {
+    id = !configs;
     base;
     csp;
     before;
@@ -1075,6 +1080,7 @@ let keeps env (rules : rules) (r : request) ~status =
 let kept_key env (r : request) =
   String.concat "\n"
     [
+      string_of_int env.config.id;
       env.build;
       r.target;
       (match env.navigate with None -> "" | Some keys -> "navigate " ^ String.concat " " keys);
@@ -1103,7 +1109,9 @@ let with_nonce (page : Kept.page) =
 
 let kept_render env ~path ~key fresh =
   let since = Kept.generation () and watch = env.watch in
-  let nonce = if Option.is_some env.config.csp && env.navigate = None then Host.random_hex 16 else None in
+  let needs_nonce = Option.is_some env.config.csp && env.navigate = None in
+  let nonce = if needs_nonce then Host.random_hex 16 else None in
+  if needs_nonce && Option.is_none nonce then watch.failed <- true;
   watch.on <- true;
   let sleep seconds =
     Async.map (fun () -> if watch.on then watch.failed <- true) (env.sleep seconds)
@@ -1121,7 +1129,8 @@ let kept_render env ~path ~key fresh =
           end
         end
         else if not watch.failed then
-          Kept.add ~limit:env.config.keep_bytes ~since key ~path ~queries:!(env.context.queries)
+          Kept.add ~limit:env.config.keep_bytes ~since key ~path
+            ~queries:(List.map (fun (name, input) -> (name, Json.to_key input)) !(env.context.queries))
             { headers = resp.headers; body; nonce }
       in
       match resp with
@@ -1823,13 +1832,30 @@ let sitemap_text site paths =
 
 let sitemap ~site =
   let site = if String.ends_with ~suffix:"/" site then String.sub site 0 (String.length site - 1) else site in
-  let host prefix =
-    String.starts_with ~prefix site
-    && String.length site > String.length prefix
-    && String.for_all (fun c -> c <> '?' && c <> '#' && c <> '/' && c > ' ' && c < '\127')
-         (String.sub site (String.length prefix) (String.length site - String.length prefix))
+  let after n s = String.sub s n (String.length s - n) in
+  let port = function
+    | "" -> true
+    | rest ->
+        let digits = after 1 rest in
+        rest.[0] = ':'
+        && String.for_all (function '0' .. '9' -> true | _ -> false) digits
+        && (match int_of_string_opt digits with Some n -> n > 0 && n < 65536 | None -> false)
   in
-  if host "https://" || host "http://" then Ok (sitemap_text site)
+  let authority text =
+    let name, rest, allowed =
+      match String.index_opt text ']' with
+      | Some i when text.[0] = '[' ->
+          (String.sub text 1 (i - 1), after (i + 1) text, function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' | ':' | '.' -> true | _ -> false)
+      | _ ->
+          let i = Option.value (String.index_opt text ':') ~default:(String.length text) in
+          ( String.sub text 0 i,
+            after i text,
+            function '?' | '#' | '/' | '\\' | '@' | '[' | ']' -> false | c -> c > ' ' && c < '\127' )
+    in
+    name <> "" && String.for_all allowed name && port rest
+  in
+  let origin prefix = String.starts_with ~prefix site && authority (after (String.length prefix) site) in
+  if origin "https://" || origin "http://" then Ok (sitemap_text site)
   else Error (Printf.sprintf "Yuka.Server.Prerender.sitemap: site %S is not an http or https origin" site)
 
 let missing_page config (App a) ~sleep =
