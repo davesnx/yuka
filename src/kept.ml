@@ -1,5 +1,5 @@
 type page = { headers : (string * string) list; body : string; nonce : string option }
-type entry = { page : page; path : string list; queries : (string * Json.t) list; bytes : int; stamp : int; max_age : float option; mutable due : float }
+type entry = { page : page; path : string list; queries : (string * string) list; bytes : int; stamp : int; max_age : float option; mutable due : float }
 
 type store = {
   table : (string, entry) Hashtbl.t;
@@ -52,8 +52,8 @@ let rec evict limit =
 
 let add ~limit ~since ?max_age key ~path ~queries page =
   let bytes =
-    String.length key + String.length page.body
-    + List.fold_left (fun n (a, b) -> n + String.length a + String.length b) 0 page.headers
+    let size = List.fold_left (fun n (a, b) -> n + String.length a + String.length b) in
+    size (size (String.length key + String.length page.body) page.headers) queries
   in
   if since = s.generation && bytes <= limit then begin
     remove key;
@@ -71,9 +71,10 @@ let drop hit =
   compact ()
 
 let invalidate (name, input) =
+  let key = Option.map Json.to_key input in
   drop (fun e ->
       List.exists
-        (fun (n, i) -> String.equal n name && match input with Some input -> i = input | None -> true)
+        (fun (n, k) -> String.equal n name && match key with Some key -> String.equal k key | None -> true)
         e.queries)
 
 let revalidate path =

@@ -1,6 +1,6 @@
 type found = Found of (Json.t, Status.error) result | Pending of ((unit -> unit) -> unit -> unit) | Absent
 
-let key name input = "r:" ^ name ^ " " ^ Json.to_string input
+let key = Platform.answer_key
 
 let error_codec : Status.error Codec.t =
   let open Status in
@@ -91,29 +91,10 @@ let find ?island ?render key =
   | None, _ :: _, None when Host.ready_state () = "loading" -> Pending Host.on_dom_ready
   | None, _, _ -> Absent
 
-let refreshed () : int Host.table =
-  match Host.get_prop Web.DOM.document "__yukaRefreshed" with
-  | Some t -> t
-  | None ->
-      let t = Host.table () in
-      Host.set_prop Web.DOM.document "__yukaRefreshed" t;
-      t
-
-let every_key = ""
-
-let mark subject =
-  if Host.in_browser then begin
-    let t = refreshed () in
-    incr Platform.clock;
-    let full = Host.table_size t >= 200 in
-    if full then Host.table_clear t;
-    Host.table_set t (if full then every_key else subject) !Platform.clock
-  end
-
 let outdated name key sent =
-  let t = refreshed () in
+  let t = Platform.refreshed () in
   let after subject = match Host.table_get t subject with Some at -> sent < at | None -> false in
-  after every_key || after name || after key
+  after Platform.every_key || after name || after key
 
 type source = { island : string option; render : Platform.render option; sent : int }
 
