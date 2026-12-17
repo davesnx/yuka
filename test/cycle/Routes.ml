@@ -80,6 +80,8 @@ let routes =
         ~prerender:true;
       Router.get Later ~path:"/later" ~handler:App.Api.later;
       Router.route Kept ~path:"/kept/:n<int>" ~page:App.Pages.kept ~loader:App.Loaders.kept ~cache:(keep no_cache);
+      Router.route Kept_old ~path:"/kept-old/:n<int>" ~page:App.Pages.kept_old ~loader:App.Loaders.kept_old ~cache:(keep ~max_age:0 no_cache);
+      Router.route Kept_hour ~path:"/kept-hour/:n<int>" ~page:App.Pages.kept_old ~loader:App.Loaders.kept_old ~cache:(keep ~max_age:3600 no_cache);
       Router.route Kept_private ~path:"/kept-private" ~page:App.Pages.kept_private
         ~loader:App.Loaders.kept_private ~cache:(keep no_cache);
       Router.delete Clear_feed ~path:"/feed.xml"

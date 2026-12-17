@@ -33,6 +33,19 @@ module with one Yuka.Image.t per file. Other files are skipped.
   wide-778176ac.webp
   $ cmp images/Hero.png img/hero-*.png
 
+A WOFF2 font gives its URL:
+
+  $ mkdir fonts
+  $ printf 'wOF2\000\001' > fonts/Inter-Var.woff2
+  $ yuka assets --dir fonts --out font_out
+  let inter_var = "/_yuka/img/inter_var-cbe80873.woff2"
+  $ ls font_out
+  inter_var-cbe80873.woff2
+  $ printf 'wOFF' > fonts/Old.woff2
+  $ yuka assets --dir fonts --out font_out
+  yuka assets: fonts/Old.woff2: not a WOFF2 file
+  [1]
+
 A second run gives the same files and the same module:
 
   $ yuka assets --dir images --out img > first.ml

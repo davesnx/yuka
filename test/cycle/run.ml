@@ -58,10 +58,18 @@ module Test_adapter = struct
       | Some body -> { status = 200; headers; body }
       | None -> { status = 404; headers = [ ("cache-control", "no-store") ]; body = "" })
 
-  let sleep _ =
-    let a, _, _ = Async.make () in
+  let later = ref []
+
+  let sleep s =
+    let a, resolve, _ = Async.make () in
+    if s = 0. then later := resolve :: !later;
     a
 end
+
+let run_later () =
+  let waiting = List.rev !Test_adapter.later in
+  Test_adapter.later := [];
+  List.iter (fun resolve -> resolve ()) waiting
 
 module Cycle = Server.Adapter.Make (Test_adapter)
 
@@ -292,6 +300,25 @@ let assets =
         check_status r 404;
         Alcotest.(check (list (pair string string)))
           "served_dirs" [ ("/_yuka/app", "js"); ("/_yuka/img", "img") ] (Server.Prerender.served_dirs config) );
+    ( "fonts are preloaded under the base and do not move the text",
+      fun () ->
+        let src = "/_yuka/img/inter-1234.woff2" in
+        let fonts =
+          [ Server.font ~family:"Inter" ~weight:"100 900" src; Server.font ~family:"Mono" ~style:`Italic ~display:`Swap ~preload:false src ]
+        in
+        let r = get ~config:(config_with ~base:"/app" ~fonts ()) "/app/kept/1" in
+        check_status r 200;
+        check_true "preload"
+          (contains r.body {|<link rel="preload" as="font" type="font/woff2" href="/app/_yuka/img/inter-1234.woff2" crossorigin><style>|});
+        check_true "variable weight"
+          (contains r.body
+             {|@font-face{font-family:"Inter";font-weight:100 900;font-style:normal;font-display:optional;src:url("/app/_yuka/img/inter-1234.woff2") format("woff2")}|});
+        check_true "swap" (contains r.body {|font-family:"Mono";font-weight:400;font-style:italic;font-display:swap|});
+        Alcotest.(check int) "one preload" 1 (count r.body {|as="font"|});
+        let refused f = match f () with _ -> false | exception Invalid_argument _ -> true in
+        check_true "family" (refused (fun () -> Server.font ~family:{|a"}</style>|} src));
+        check_true "weight" (refused (fun () -> Server.font ~family:"a" ~weight:"1;" src));
+        check_true "URL" (refused (fun () -> Server.font ~family:"a" {|/x")|})) );
     ( "css names are decoded, other methods are 405, bad names are refused",
       fun () ->
         let config = config_with ~css:[ ("a b.css", "x") ] () in
@@ -3361,6 +3388,45 @@ let kept =
         let third, m = renders nonce in
         Alcotest.(check int) "kept" 0 (n + m);
         check_true "different" (first <> second && second <> third && first <> third) );
+    ( "an old kept page is sent at once and rendered again for the next request",
+      fun () ->
+        App.kept_loads := 0;
+        let shows n =
+          let loads = !App.kept_loads in
+          let r = get "/kept-old/1" in
+          check_status r 200;
+          check_true ("load " ^ string_of_int n) (contains r.body ("load " ^ string_of_int n));
+          if n > 1 || loads > 0 then
+            Alcotest.(check int) "the old answer goes out before the render" loads !App.kept_loads;
+          run_later ()
+        in
+        shows 1;
+        shows 1;
+        shows 2;
+        Fun.protect
+          ~finally:(fun () -> App.stock_level := Ok 5)
+          (fun () ->
+            App.stock_level := Error "database down";
+            shows 3;
+            shows 3;
+            check_true "the failure is logged" (List.exists (fun m -> contains m "database down") !logged));
+        ignore (get "/kept-hour/1");
+        let _, n = visit "/kept-hour/1" in
+        Alcotest.(check int) "not old yet" 0 n );
+    ( "an old kept page whose new render is too large to keep is dropped",
+      fun () ->
+        let probe = get "/kept-old/2" in
+        run_later ();
+        let config = config_with ~keep_bytes:(String.length probe.body + 2_000) () in
+        Server.revalidate "/kept-old/2";
+        ignore (get ~config "/kept-old/2");
+        Fun.protect
+          ~finally:(fun () -> App.kept_padding := "")
+          (fun () ->
+            App.kept_padding := String.make 5_000 'x';
+            ignore (get ~config "/kept-old/2");
+            run_later ();
+            check_true "the next request gets the new page" (contains (get ~config "/kept-old/2").body !App.kept_padding)) );
     ( "keep_bytes drops the oldest page first",
       fun () ->
         fresh ();

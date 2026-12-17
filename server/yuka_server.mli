@@ -92,6 +92,56 @@ module Flash : sig
       opens. *)
 end
 
+(** The variables of the process environment that the app reads, as one
+    typed value that is checked when the server starts:
+
+    {[
+      type t = { secret : string; port : int; sentry : string option }
+
+      let env =
+        Yuka_server.Env.(
+          read
+            (let+ secret = required "YUKA_SECRET" string
+             and+ port = default "PORT" int 8080
+             and+ sentry = optional "SENTRY_DSN" string in
+             { secret; port; sentry }))
+    ]}
+
+    A variable with an empty value counts as not set. *)
+module Env : sig
+  type 'a t
+  (** How to read a value from one or more variables. *)
+
+  val required : string -> 'a Yuka.Router.Param.t -> 'a t
+  (** An error when the variable is not set or does not decode. *)
+
+  val optional : string -> 'a Yuka.Router.Param.t -> 'a option t
+  (** [None] when the variable is not set; an error when it does not
+      decode. *)
+
+  val default : string -> 'a Yuka.Router.Param.t -> 'a -> 'a t
+  (** The given value when the variable is not set; an error when it does
+      not decode. *)
+
+  val string : string Yuka.Router.Param.t
+  val int : int Yuka.Router.Param.t
+
+  val bool : bool Yuka.Router.Param.t
+  (** ["true"] and ["false"]. For another type, write a
+      {!Yuka.Router.Param.make}. *)
+
+  val ( let+ ) : 'a t -> ('a -> 'b) -> 'b t
+  val ( and+ ) : 'a t -> 'b t -> ('a * 'b) t
+
+  val read : 'a t -> ('a, string) result
+  (** Reads the variables. [Error] has one line for each variable that is
+      wrong, not only the first. It names the variable and does not show
+      its value, which can be a secret. *)
+
+  val read_exn : 'a t -> 'a
+  (** As {!read}, but raises [Invalid_argument] with the message. *)
+end
+
 type connection
 (** One accepted socket. *)
 

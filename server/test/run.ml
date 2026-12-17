@@ -1014,6 +1014,26 @@ let secure () =
   let plain = call ~headers:(with_cookie ("yuka-session", snd (cookie_of (call (make config) "/session")))) handler "/session" in
   Alcotest.(check int) "the plain cookie name is not read" 1 (List.length (set_cookies plain))
 
+let env () =
+  let module Env = Yuka_server.Env in
+  let fields =
+    Env.(
+      let+ secret = required "YUKA_TEST_SECRET" string
+      and+ port = default "YUKA_TEST_PORT" int 8080
+      and+ dsn = optional "YUKA_TEST_DSN" string in
+      (secret, port, dsn))
+  in
+  let check name expected = Alcotest.(check (result (triple string int (option string)) string)) name expected (Env.read fields) in
+  check "a required variable that is not set" (Error "YUKA_TEST_SECRET is not set");
+  Unix.putenv "YUKA_TEST_PORT" "hunter2";
+  check "every error, without the value" (Error "YUKA_TEST_SECRET is not set\nYUKA_TEST_PORT is not valid");
+  Unix.putenv "YUKA_TEST_SECRET" "s";
+  Unix.putenv "YUKA_TEST_PORT" "";
+  check "an empty value is not set" (Ok ("s", 8080, None));
+  Unix.putenv "YUKA_TEST_PORT" "90";
+  Unix.putenv "YUKA_TEST_DSN" "dsn";
+  check "all set" (Ok ("s", 90, Some "dsn"))
+
 let flash () =
   let module Request = Yuka.Server.Request in
   let request ?(headers = []) () = Yuka.Server.Testing.request ~header:(fun name -> List.assoc_opt name headers) () in
@@ -2012,6 +2032,7 @@ let () =
           case "no sessions" no_sessions;
           case "secure cookies" secure;
           case "signed cookies" signed_cookies;
+          case "environment" env;
           case "flash messages" flash;
           case "a short secret is refused" short_secret;
           case "renewal and expiry" lifetime;

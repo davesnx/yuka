@@ -2099,13 +2099,22 @@ module Server : sig
   val public : ?s_max_age:int -> max_age:int -> unit -> cache
   (** [public, max-age=N], and [, s-maxage=M] when given. *)
 
-  val keep : cache -> cache
+  val keep : ?max_age:int -> cache -> cache
   (** [keep c] sends the [cache-control] of [c] and also keeps the rendered
       page in the server process: [~cache:(keep no_cache)]. The first [GET]
       or [HEAD] of a path and query renders the page, settled, and keeps the
       answer; the next ones get it: their guards run, the loaders and the
       page do not. The [Yuka-Navigate] and [Yuka-Overlay] headers and the
       build are part of the key. On a [Router.get] handler, it is [c].
+
+      With [~max_age], an answer older than that many seconds is still sent,
+      and the cycle renders the page again in the background for the next
+      requests: [~cache:(keep ~max_age:60 no_cache)]. It does so at most
+      once each [max_age] seconds for an answer, after the old answer is
+      sent. When that render fails or is not a 200, the old answer stays.
+      When it is a 200 that cannot be kept (it reads the request or is
+      larger than [config ~keep_bytes]), the old answer is dropped. Without
+      it, an answer has no age limit.
 
       An answer is dropped by {!revalidate} of its path, and by
       {!Action.invalidate} of a query that its render ran. It is kept only
@@ -2253,6 +2262,31 @@ module Server : sig
   (** The default [bots] of {!config}:
       [["bot"; "crawl"; "spider"; "slurp"; "facebookexternalhit"; "whatsapp"]]. *)
 
+  type font
+
+  val font :
+    ?weight:string ->
+    ?style:[ `Normal | `Italic ] ->
+    ?display:[ `Optional | `Swap ] ->
+    ?preload:bool ->
+    family:string ->
+    string ->
+    font
+  (** [font ~family:"Inter" ~weight:"100 900" Images.inter] is a WOFF2 file
+      for [config ~fonts], which puts its [@font-face] rule and its preload
+      in the head of each page. The last argument is its URL, as
+      [yuka assets] writes it.
+
+      [weight] (default ["400"]) is one weight, or the range of a variable
+      font. With [display] [`Optional] (the default), the browser shows the
+      fallback font when the file does not arrive in about 0.1 seconds, and
+      uses the file from the next page, so the text does not move. [`Swap]
+      changes the font when the file arrives, and the text can move. Give
+      [~preload:false] for a file that few pages use.
+
+      Raises [Invalid_argument] when [family], [weight] or the URL has a
+      character that is not expected there. *)
+
   val config :
     ?base:string ->
     ?assets:assets ->
@@ -2261,6 +2295,7 @@ module Server : sig
     ?styles:string list ->
     ?css:(string * string) list ->
     ?images:string ->
+    ?fonts:font list ->
     ?head:string ->
     ?timeout:float ->
     ?bots:string list ->
@@ -2309,8 +2344,8 @@ module Server : sig
       [HEAD] of a page whose rules say [prerender], without a query and
       without [Yuka-Navigate], is answered with its file there when the file
       exists ({!Prerender.file}), after the guards and instead of the
-      loaders. [styles] are stylesheet URLs and [head] raw HTML for the head
-      of every page. [css] lists the sheets of [[%yuka.css]], as file name
+      loaders. [styles] are stylesheet URLs, [fonts] are fonts (see {!font})
+      and [head] raw HTML for the head of every page. [css] lists the sheets of [[%yuka.css]], as file name
       and text; the generator [yuka css] writes it ([Yuka_css.sheets]). The
       cycle serves each at [/_yuka/css/FILE] with [public, max-age=31536000, immutable] (the name
       has a hash of the text); another path under [/_yuka/css/] is a 404

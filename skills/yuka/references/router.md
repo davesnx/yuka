@@ -1038,6 +1038,12 @@ Yuka.Server.revalidate (Routes.href (Product { id }))
   `Yuka.Action.call` (see [Data](data.md)). What a loader reads is not
   seen, also when it calls the query with `Yuka.Action.call`: for data of
   a loader, use `revalidate`.
+- `keep ~max_age:60 no_cache` also renders the page again when the kept
+  answer is older than 60 seconds. The request that finds it old gets the
+  old answer at once, and the render runs in the background after that
+  answer is sent, at most once in 60 seconds. When the render fails, the
+  old answer stays. When the new page cannot be kept (it reads the request
+  or is larger than `keep_bytes`), the old answer is dropped.
 - The guards run for each request. The loaders and the page run only when
   there is no kept answer. The answer is settled, not streamed.
 - A kept page must be the same for every user. When its loaders or the

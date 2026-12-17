@@ -186,11 +186,11 @@ let () =
       ~dev:(Sys.getenv_opt "YUKA_DEV" = Some "1")
       ()
   in
-  match Sys.getenv_opt "YUKA_SECRET" with
-  | None ->
-      prerr_endline "set YUKA_SECRET (at least 32 bytes)";
+  match Yuka_server.Env.(read (required "YUKA_SECRET" string)) with
+  | Error message ->
+      prerr_endline message;
       exit 1
-  | Some secret ->
+  | Ok secret ->
       let sessions = Yuka_server.sessions ~secret () in
       Yuka_server.run ~port:8080 ~sessions config Yuka_routes.app
 ```
@@ -200,6 +200,34 @@ address) until SIGINT or SIGTERM. The config has no `~log`, so the
 messages of Yuka, and of `Yuka.Console` during a request, go to stderr,
 with one line for each request (`~log_requests:false` turns these lines
 off).
+
+The secret must have at least 32 bytes.
+
+### Environment variables
+
+`Yuka_server.Env` reads the variables of the app as one typed value, so
+the server can check all of them when it starts:
+
+```ocaml
+type env = { secret : string; port : int; sentry : string option }
+
+let env =
+  Yuka_server.Env.(
+    read
+      (let+ secret = required "YUKA_SECRET" string
+       and+ port = default "PORT" int 8080
+       and+ sentry = optional "SENTRY_DSN" string in
+       { secret; port; sentry }))
+```
+
+- `Error message` has one line for each variable that is not set or not
+  valid. It does not show the values.
+- For another type, write a `Yuka.Router.Param.make`, as for a
+  [path param](router.md#your-own-param-types).
+- Browser code cannot read these values: it cannot link `yuka-server`.
+  Give a public value to an island as a prop.
+- Yuka does not read `.env` files. In a shell, `set -a; . ./.env; set +a`
+  puts one in the environment.
 
 ### Sessions
 
@@ -627,6 +655,40 @@ the file, `yuka assets` runs `vips thumbnail` and adds the copy to
 `srcset`. When `vips` is not on `PATH`, it writes a warning and only the
 files, and the module stays correct. The copies are written at build
 time, so put `vips` on the build machine, not on the server.
+
+### Fonts
+
+`yuka assets` also copies the `.woff2` files of the directory, and prints
+the URL of each one with the name of its file. Give them to the config:
+
+```ocaml
+Yuka.Server.config ~assets ~images:"_build/default/shared/img"
+  ~fonts:
+    [
+      Yuka.Server.font ~family:"Inter" ~weight:"100 900" Images.inter;
+      Yuka.Server.font ~family:"Inter" ~weight:"100 900" ~style:`Italic
+        ~preload:false Images.inter_italic;
+    ]
+  ()
+```
+
+```css
+body {
+  font-family: Inter, system-ui, sans-serif;
+}
+```
+
+- Each page gets the `@font-face` rule and a preload, so the browser asks
+  for the file before it reads the styles. The file comes from your
+  server, with no request to a font host.
+- The text does not move: when the file does not arrive in about 0.1
+  seconds, the page keeps the fallback font, and the next page uses the
+  file from the cache. To show the font as soon as it arrives instead,
+  give ``~display:`Swap``.
+- `~weight` is one weight (default `"400"`) or the range of a variable
+  font.
+- Yuka does not download fonts. Put the `.woff2` files in your repository,
+  with only the characters that you need.
 
 ### Accessibility warnings
 
