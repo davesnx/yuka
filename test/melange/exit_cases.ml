@@ -41,6 +41,21 @@ let list ?exit items row =
   in
   (c, dispose)
 
+let exit_owns_its_effects () =
+  let items = State.make [ "a"; "b"; "c" ] and tick = State.make 0 and runs = ref 0 in
+  let exit _ =
+    let a, resolve, _ = Async.make () in
+    Effect.after (fun () -> if State.get tick > 0 then begin incr runs; resolve () end);
+    a
+  in
+  let c, dispose = list ~exit items (fun k -> li k [ text k ]) in
+  State.set items [ "a"; "c" ];
+  State.set items [ "c" ];
+  State.set tick 1;
+  check "an effect that exit makes lives past the next change of the list" "c" (order c);
+  check "both effects ran" "2" (string_of_int !runs);
+  dispose ()
+
 let removed_item_stays_until_exit_settles () =
   let p = pending () and items = State.make [ "a"; "b"; "c" ] and label = State.make "" in
   let c, dispose = list ~exit:(waits p) items (fun k -> li k [ text k; hole (fun () -> text (State.get label)) ]) in
@@ -219,6 +234,7 @@ let show_exit_hydrates () =
 let all =
   [
     ("exit: a removed item stays until its exit settles", removed_item_stays_until_exit_settles);
+    ("exit: an effect that exit makes is not disposed by the next change", exit_owns_its_effects);
     ("exit: a failed exit removes the row", failed_exit_removes);
     ("exit: an exception in exit removes the row at once", raising_exit_removes_at_once);
     ("exit: a row of more than one element goes at once", fragment_row_goes_at_once);

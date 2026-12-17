@@ -115,7 +115,9 @@ let[@client] make ~(tags : Model.Tag.t list) ?(limit : int = 3) () =
   `Yuka.on_element "card-select" handler`: it listens on the element. When
   the event bubbles, this handler runs before the event gets to the
   document, thus before the `Yuka.on` handlers of the outer elements, and
-  its `stop_propagation` stops them.
+  its `stop_propagation` stops them. It also runs before the `Yuka.on`
+  handlers of the elements inside it, and its `stop_propagation` stops
+  those too.
 - A hole is a part of the markup that updates when a State it reads
   changes. The ppx makes a hole of each child or attribute of an HTML tag
   that is not a constant: `hidden=(Yuka.State.get all)` and the list that
