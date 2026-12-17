@@ -125,7 +125,7 @@ open Base
 
   let fill_script_with nonce =
     inline_script ?nonce
-      {|(function(d){var g=function(id){var w=d.createTreeWalker(d,128),c;while(c=w.nextNode())if(c.data==='['+id)return c},p=function(c,f){var k=1,n=c.nextSibling,x;while(n){if(n.nodeType===8){if(n.data.charAt(0)==='[')k++;else if(n.data===']'&&--k===0)break}x=n.nextSibling;n.parentNode.removeChild(n);n=x}c.parentNode.insertBefore(f,n)};window.__yukaFill=function(id){var t=d.querySelector('template[data-yuka-fill="'+id+'"]'),c=g(id),b=d.querySelector('template[data-yuka-failed="'+id+'"]');if(b)b.remove();if(!t||!c)return;p(c,t.content);t.remove();if(d.currentScript)d.currentScript.remove()};d.addEventListener('DOMContentLoaded',function(){var f=d.querySelectorAll('template[data-yuka-failed]'),i,c,s,m,e,r=/"\$async":"([^"\\]*)"\}/g;if(!f.length)return;for(i=0;i<f.length;i++){c=g(f[i].getAttribute('data-yuka-failed'));if(c){p(c,f[i].content);c.data='['}f[i].remove()}s=d.querySelectorAll('script[type="application/json"]');for(i=0;i<s.length;i++)while(m=r.exec(s[i].textContent))if(!d.querySelector('script[data-yuka-async="'+m[1]+'"]')){e=d.createElement('script');e.type='application/json';e.setAttribute('data-yuka-async',m[1]);e.textContent='{"error":"broken"}';d.body.appendChild(e)}})})(document)|}
+      {|(function(d){var g=function(id){var w=d.createTreeWalker(d,128),c;while(c=w.nextNode())if(c.data==='['+id)return c},p=function(c,f){var k=1,n=c.nextSibling,x;while(n){if(n.nodeType===8){if(n.data.charAt(0)==='[')k++;else if(n.data===']'&&--k===0)break}x=n.nextSibling;n.parentNode.removeChild(n);n=x}c.parentNode.insertBefore(f,n)};window.__yukaFill=function(id){var t=d.querySelector('template[data-yuka-fill="'+id+'"]'),c=g(id),b=d.querySelector('template[data-yuka-failed="'+id+'"]');if(b)b.remove();if(!t||!c)return;p(c,t.content);c.data='[';t.remove();if(d.currentScript)d.currentScript.remove()};d.addEventListener('DOMContentLoaded',function(){var f=d.querySelectorAll('template[data-yuka-failed]'),i,c,s,m,e,r=/"\$async":"([^"\\]*)"\}/g;if(!f.length)return;for(i=0;i<f.length;i++){c=g(f[i].getAttribute('data-yuka-failed'));if(c){p(c,f[i].content);c.data='['}f[i].remove()}s=d.querySelectorAll('script[type="application/json"]');for(i=0;i<s.length;i++)while(m=r.exec(s[i].textContent))if(!d.querySelector('script[data-yuka-async="'+m[1]+'"]')){e=d.createElement('script');e.type='application/json';e.setAttribute('data-yuka-async',m[1]);e.textContent='{"error":"broken"}';d.body.appendChild(e)}})})(document)|}
 
   let fill_script = fill_script_with None
 
@@ -908,9 +908,15 @@ open Base
       | Await { async; render; _ } -> ( match Async.status async with Async.Done v -> find (render v) | _ -> None)
       | Template { parts; _ } ->
           first (Array.fold_right (fun p acc -> match p with Child n -> n :: acc | _ -> acc) parts [])
-      | Provide { pending = Some { build; _ }; _ } ->
-          let _, _, tree = build o.env in
-          find tree
+      | Provide { pending = Some { build; _ }; _ } -> (
+          let e = o.env in
+          let _, env, tree = build e in
+          o.env <- env;
+          match find tree with
+          | None ->
+              o.env <- e;
+              None
+          | r -> r)
       | Provide { add; children; _ } -> (
           let e = o.env in
           o.env <- add e;

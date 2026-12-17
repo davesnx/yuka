@@ -753,6 +753,10 @@ the nearest `Pending` above it.
 - A hole whose new content makes new sources keeps its old content until
   they are ready. During that time the old content stays live: it
   updates and its event handlers run.
+- A row that `Yuka.each` adds after the children show is mounted at
+  once, with the loading state of its own sources. Its sources hold the
+  other new values of the `Pending` until they are ready. To change the
+  rows in one step, load their data in the list's source.
 - A State that is not a source changes at once. The filter input above
   shows the new text at once. To keep a part in step with the data, read
   the input from the data: for example, make the memo give the filter

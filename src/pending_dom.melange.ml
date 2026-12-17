@@ -5,6 +5,8 @@ type pos = { doc : Web.DOM.document; parent : Host.node; cur : cur; adopt : bool
 
 external next_sibling : Host.node -> cur = "nextSibling" [@@mel.get]
 external first_child : Host.node -> cur = "firstChild" [@@mel.get]
+external previous_sibling : Host.node -> cur = "previousSibling" [@@mel.get]
+external last_child : Host.node -> cur = "lastChild" [@@mel.get]
 external parent : Host.node -> cur = "parentNode" [@@mel.get]
 external insert : Host.node -> Host.node -> cur -> unit = "insertBefore" [@@mel.send]
 external node_of : cur -> Host.node = "%identity"
@@ -37,6 +39,25 @@ let nodes_from first stop =
   go first;
   nodes
 
+let region anchor parent =
+  match anchor with
+  | None -> nodes_from (first_child parent) Js.null
+  | Some start ->
+      let nodes = [||] in
+      let rec go depth (n : cur) =
+        if n != Js.null then begin
+          let x = node_of n in
+          let d = if Web.DOM.Node.nodeType x = 8 then comment_data x else "" in
+          if d = "]" && depth = 0 then ()
+          else begin
+            push nodes x;
+            go (if d = "]" then depth - 1 else if String.length d > 0 && d.[0] = '[' then depth + 1 else depth) (next_sibling x)
+          end
+        end
+      in
+      go 0 (next_sibling start);
+      nodes
+
 let beside = as_node (holder ~insertBefore:(fun [@u] n sibling -> insert (node_of (parent sibling)) n (some sibling)))
 
 let off_page_mount pos n =
@@ -64,8 +85,9 @@ let rec hold (p : boundary) n =
   | Provide { pending = Some _; _ } | Text _ | Island _ | Slot _ -> n
 
 and held p f =
-  let shown = ref [||] and mounted = ref false and current = ref ignore and waiting = ref ignore in
+  let anchor = ref None and parent_node = ref None and old = ref [||] and mounted = ref false and current = ref ignore and waiting = ref ignore in
   fun () ->
+    (match !parent_node with Some parent -> old := region !anchor parent | None -> ());
     let changed = p.mark () in
     let host = Option.bind !(Base.current_owner ()) (fun (c : Base.owner) -> c.parent) in
     let o = Base.new_owner () in
@@ -81,41 +103,37 @@ and held p f =
           if not !mounted then begin
             mounted := true;
             current := release;
-            if pos.adopt then begin
-              let first = pos.cur in
-              mount_node pos n;
-              shown := nodes_from first pos.cur
-            end
+            parent_node := Some pos.parent;
+            let before = if pos.cur != Js.null then previous_sibling (node_of pos.cur) else last_child pos.parent in
+            anchor := if before != Js.null then Some (node_of before) else None;
+            if pos.adopt then mount_node pos n
             else begin
-              let frag, next = off_page_mount pos n in
-              shown := next;
+              let frag, _ = off_page_mount pos n in
               insert pos.parent frag pos.cur
             end
           end
           else begin
             !waiting ();
             waiting := ignore;
-            let frag, next = off_page_mount pos n in
+            let frag, _ = off_page_mount pos n in
             if changed () then begin
-              let stop = pos.cur and old = !shown and live = ref true in
+              let stop = pos.cur and live = ref true in
               Base.own (fun () -> live := false);
               waiting := release;
-              Array.iter (fun x -> insert pos.parent x stop) old;
+              Array.iter (fun x -> insert pos.parent x stop) !old;
               p.on_switch (fun () ->
                   if !live then begin
                     waiting := ignore;
-                    Array.iter remove old;
+                    Array.iter remove (region !anchor pos.parent);
                     !current ();
                     current := release;
-                    insert pos.parent frag stop;
-                    shown := next
+                    insert pos.parent frag stop
                   end)
             end
             else begin
               !current ();
               current := release;
-              insert pos.parent frag pos.cur;
-              shown := next
+              insert pos.parent frag pos.cur
             end
           end);
       Fragment []

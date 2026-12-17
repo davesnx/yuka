@@ -192,6 +192,29 @@ let held_hole () =
     (history ());
   dispose ()
 
+let held_hole_live_content () =
+  let count = State.make 1 and tab = State.make "a" in
+  let c, _, _, dispose =
+    render (fun () ->
+        fallback "F"
+          ~children:(fun () ->
+            hole (fun () ->
+                match State.get tab with
+                | "a" -> fragment [ text "n="; hole (fun () -> element "b" [] [ text (string_of_int (State.get count)) ]) ]
+                | t -> view (Async.memo (fun () -> call t))))
+          ())
+  in
+  let now () = Dom_cases.text_content c in
+  State.set count 2;
+  State.set tab "b";
+  let held = now () in
+  State.set count 3;
+  let live = now () in
+  resolve "b" 7;
+  check "a held hole shows its current content, and the switch removes all of it" "n=2 n=3 7"
+    (String.concat " " [ held; live; now () ]);
+  dispose ()
+
 let removed_held_hole () =
   let outer = State.make true and inner = State.make "0" and filter = State.make "0" in
   let c, _, _, dispose =
@@ -326,6 +349,26 @@ let hydrate_fallback () =
   check "the children replace the fallback" "<div><!--[--><!--[--><b>3</b><!--]--><!--]--></div>" (Dom_cases.html c);
   dispose ()
 
+let set_ready : string -> unit =
+  [%mel.raw
+    "function (v) { Object.defineProperty(document, 'readyState', { configurable: true, get: function () { return v } }) }"]
+
+let clear_ready : unit -> unit = [%mel.raw "function () { delete document.readyState }"]
+
+let hydrate_after_fill_while_loading () =
+  let html = "<div><!--[--><!--[--><b>5</b><!--]--><!--]--></div>" in
+  let c = island html in
+  let b = Dom_cases.query c "b" in
+  let a, set, _ = Async.make () in
+  set_ready "loading";
+  Dom_cases.capture_warnings ();
+  let dispose = Fun.protect ~finally:clear_ready (fun () -> Private.hydrate (Dom_cases.as_element c) (fun () -> hydrated_view a)) in
+  Dom_cases.same "a filled region keeps the children nodes while the page loads" b (Dom_cases.query c "b");
+  set 6;
+  check "no mismatch" "" (Dom_cases.warnings ());
+  check "the children change one time" "<div><!--[--><!--[--><b>6</b><!--]--><!--]--></div>" (Dom_cases.html c);
+  dispose ()
+
 let inside_a_hole () =
   let filter = State.make "a" and builds = ref 0 in
   let c, step, history, dispose =
@@ -412,6 +455,7 @@ let all =
     ("pending: T6 busy () of the nearest boundary", busy_nearest);
     ("pending: T5b a held hole", held_hole);
     ("pending: a held hole that its parent removes", removed_held_hole);
+    ("pending: a held hole keeps its current content", held_hole_live_content);
     ("pending: the old view of a held hole stays live", held_view_stays_live);
     ("pending: a source made at mount holds the fallback", source_in_a_hole);
     ("pending: Await with no loading joins", await_without_loading);
@@ -422,4 +466,5 @@ let all =
     ("pending: inside a hole", inside_a_hole);
     ("pending: hydration, then a change", hydrate_then_change);
     ("pending: hydration of a server fallback", hydrate_fallback);
+    ("pending: hydration after a fill, while the page loads", hydrate_after_fill_while_loading);
   ]
