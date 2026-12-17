@@ -908,7 +908,9 @@ open Base
       | Await { async; render; _ } -> ( match Async.status async with Async.Done v -> find (render v) | _ -> None)
       | Template { parts; _ } ->
           first (Array.fold_right (fun p acc -> match p with Child n -> n :: acc | _ -> acc) parts [])
-      | Provide { pending = Some _; _ } -> None
+      | Provide { pending = Some { build; _ }; _ } ->
+          let _, _, tree = build o.env in
+          find tree
       | Provide { add; children; _ } -> (
           let e = o.env in
           o.env <- add e;
