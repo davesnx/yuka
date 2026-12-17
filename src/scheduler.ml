@@ -532,11 +532,12 @@ let pull n =
     let selects = mine selects and queue = mine queue in
     let rec go left =
       match !selects with
-      | w :: rest when left > 0 ->
+      | [] -> ()
+      | _ :: _ when left = 0 -> raise loop
+      | w :: rest ->
           selects := rest;
           (try fresh w with _ -> queue := w :: !queue);
           go (left - 1)
-      | _ -> ()
     in
-    go 100_000
+    go (100 * (List.length !selects + 1))
   end

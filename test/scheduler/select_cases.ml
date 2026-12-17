@@ -165,6 +165,25 @@ let memo_read_in_a_batch () =
   check "after the batch" "7:false" (State.get pair);
   dispose ()
 
+let memo_read_with_many_selectors () =
+  let source = State.make 0 in
+  let memo, dispose =
+    with_owner (fun () ->
+        let is_selected = State.select source in
+        let memo = State.memo (fun () -> is_selected 1) in
+        for _ = 1 to 100_000 do
+          let (_ : int -> bool) = State.select source in ()
+        done;
+        memo)
+  in
+  let inside =
+    batch (fun () ->
+        State.set source 1;
+        State.get memo)
+  in
+  check "a memo read in a batch with 100,001 selectors sees the new answer" "true" (bools inside);
+  dispose ()
+
 type item = { id : int }
 
 let records_are_keys_by_identity () =
@@ -341,6 +360,7 @@ let all =
     ("select: a reader of the source sees the new answer", reader_sees_the_new_source);
     ("select: a reader of a memo runs once", reader_of_a_memo_runs_once);
     ("select: a memo read in a batch sees the new answer", memo_read_in_a_batch);
+    ("select: a memo read in a batch with many selectors sees the new answer", memo_read_with_many_selectors);
     ("select: records are keys by identity", records_are_keys_by_identity);
     ("select: a memo over one answer is up to date in a batch", memo_of_answers_only_in_a_batch);
     ("select: a memo over one answer is up to date in an effect", memo_of_answers_only_in_an_effect);
