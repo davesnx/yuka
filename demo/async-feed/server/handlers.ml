@@ -15,4 +15,4 @@ let rec stream remaining =
 
 let register () =
   Yuka.Server.Live.implement Feed.recent (fun () -> Yuka.Async.return (Store.recent ()));
-  Yuka.Server.Action.implement Feed.simulate (fun _ () -> Yuka_dream.to_async (stream batch))
+  Yuka.Server.Action.implement Feed.simulate (fun _ () -> Yuka_server.to_async (stream batch))

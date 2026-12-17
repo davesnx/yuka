@@ -1,19 +1,19 @@
 (test
  (name run)
  (modules run)
- (package yuka-dream)
- (libraries alcotest demo_app demo_shared yuka yuka-dream dream lwt lwt.unix))
+ (package yuka-server)
+ (libraries alcotest demo_app demo_shared yuka yuka-server demo_test_client lwt lwt.unix))
 
 (test
  (name store_pg)
  (modules store_pg)
- (package yuka-dream)
+ (package yuka-server)
  (libraries alcotest demo_app demo_shared yuka postgresql lwt lwt.unix unix))
 
 (executable
  (name pages)
  (modules pages)
- (libraries demo_app yuka yuka-dream dream lwt lwt.unix))
+ (libraries demo_app yuka yuka-server demo_test_client lwt lwt.unix))
 
 (rule
  (enabled_if
@@ -25,7 +25,7 @@
 
 (rule
  (alias runtest)
- (package yuka-dream)
+ (package yuka-server)
  (enabled_if
   (<> %{profile} release))
  (action

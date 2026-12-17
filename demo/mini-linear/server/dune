@@ -1,7 +1,7 @@
 (library
  (name demo_app)
  (modules report pages loaders handlers yuka_routes yuka_css)
- (libraries demo_shared yuka dream)
+ (libraries demo_shared yuka)
  (preprocess
   (pps yuka.ppx)))
 
@@ -22,7 +22,7 @@
 (executable
  (name demo_server)
  (modules demo_server)
- (libraries demo_app demo_index async_feed_app infinite_scroll_app posters_app crate_app yuka yuka-dream yuka-live-pg dream lwt unix))
+ (libraries demo_app demo_index async_feed_app infinite_scroll_app posters_app crate_app yuka yuka-server ache yuka-live-pg lwt lwt.unix unix))
 
 (rule
  (targets yuka_css.ml)
