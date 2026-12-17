@@ -204,7 +204,7 @@ let write_pages ~sitemap ~out config app =
             write_file (Filename.concat out file) body;
             written := file :: !written;
             if is_html response then begin
-              pages := path :: !pages;
+              if file <> "404.html" then pages := path :: !pages;
               List.iter
                 (fun link ->
                   match Yuka.Server.Prerender.path config link with
@@ -226,17 +226,18 @@ let write_pages ~sitemap ~out config app =
   let* page = to_lwt (Yuka.Server.Prerender.missing_page config app ~sleep:Adapter.sleep) in
   let* text = to_lwt (drain page) in
   write_file (Filename.concat out "404.html") text;
-  Option.iter
-    (fun sitemap ->
-      if List.mem "sitemap.xml" !written then warn "/sitemap.xml" "is a page of the app, no sitemap written"
-      else
-        write_file (Filename.concat out "sitemap.xml")
-          (sitemap (List.rev_map (Yuka.Server.Prerender.target config) !pages)))
-    sitemap;
   List.iter (fun (path, css) -> write_file (Filename.concat out path) css) (Yuka.Server.Prerender.css_files config);
   List.iter
     (fun (prefix, dir) -> copy dir (Filename.concat out (String.sub prefix 1 (String.length prefix - 1))))
     (Yuka.Server.Prerender.served_dirs config);
+  Option.iter
+    (fun sitemap ->
+      let file = Filename.concat out "sitemap.xml" in
+      if List.mem "sitemap.xml" !written then warn "/sitemap.xml" "is a page of the app, no sitemap written"
+      else if Sys.file_exists file && Sys.is_directory file then
+        warn "/sitemap.xml" "is a directory, no sitemap written"
+      else write_file file (sitemap (List.rev_map (Yuka.Server.Prerender.target config) !pages)))
+    sitemap;
   Lwt.return_unit
 
 let prerender ?site ~out config app =
