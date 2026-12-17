@@ -1054,7 +1054,7 @@ let check_out out config =
 
 let write_pages ~sitemap ~out config app =
   let ( let* ) = Lwt.bind in
-  let seen = Hashtbl.create 64 and queue = Queue.create () and pages = ref [] and written = ref [] in
+  let seen = Hashtbl.create 64 and queue = Queue.create () and pages = ref [] and written = ref [ "404.html" ] in
   let add path =
     if not (Hashtbl.mem seen path) then begin
       Hashtbl.add seen path ();
@@ -1062,6 +1062,7 @@ let write_pages ~sitemap ~out config app =
     end
   in
   let warn path fmt = Printf.eprintf ("yuka-server prerender: %s " ^^ fmt ^^ "\n%!") path in
+  let clash a b = String.starts_with ~prefix:(a ^ "/") b || String.starts_with ~prefix:(b ^ "/") a in
   let rec visit () =
     match Queue.take_opt queue with
     | None -> Lwt.return_unit
@@ -1071,6 +1072,9 @@ let write_pages ~sitemap ~out config app =
         let status = response.status in
         let ok = status >= 200 && status < 300 in
         match Yuka.Server.Prerender.file path with
+        | Some file when ok && List.exists (clash file) !written ->
+            warn path "and another page need the same name for a file and a directory, not written";
+            visit ()
         | Some file when ok ->
             write_file (Filename.concat out file) body;
             written := file :: !written;

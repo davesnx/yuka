@@ -340,6 +340,16 @@ let sitemap_directory () =
   skipped "a page below it" "sitemap.xml/child/index.html" (sitemap_run [ "/sitemap.xml/child" ]);
   skipped "a served directory" "sitemap.xml/s.css" (sitemap_run ~public:[ ("/sitemap.xml", site_static) ] [])
 
+let file_below_file () =
+  let written, warnings = sitemap_run [ "/feed.xml/child"; "/404.html/child" ] in
+  let skipped path file =
+    check_true path (contains warnings (path ^ " and another page need the same name for a file and a directory, not written"));
+    check_true file (List.mem_assoc file written)
+  in
+  skipped "/feed.xml/child" "feed.xml";
+  skipped "/404.html/child" "404.html";
+  check_true "the other pages" (List.mem_assoc "guide/index.html" written)
+
 let sitemap_error_page () =
   let written, _ = sitemap_run [ "/404.html" ] in
   check_true "the error page replaces the page" (contains (List.assoc "404.html" written) "missing /404.html");
@@ -1945,6 +1955,7 @@ let () =
           case "~site writes sitemap.xml of the HTML pages" sitemap;
           case "no sitemap over a sitemap.xml directory" sitemap_directory;
           case "a /404.html page is not in the sitemap" sitemap_error_page;
+          case "a route below the file name of another page" file_below_file;
           case "seeds, crawled links, 404.html, assets" pages;
           case "twice gives the same files" twice;
           case "under a base: requests and links have it, file names do not" based;
