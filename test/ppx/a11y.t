@@ -36,17 +36,21 @@ A click handler on an element that is not interactive:
   > let role_only = <span on_click=f role=`button>"x"</span>
   > let button = <button on_click=f>"x"</button>
   > let link = <a href="/x" on_click=f>"x"</a>
-  > let reachable = <div on_click=f role=`button tabindex=0>"x"</div>
+  > let reachable = <div on_click=f role=`button tabindex=0 on_keydown=f>"x"</div>
+  > let no_keys = <div on_click=f role=`button tabindex=0>"x"</div>
   > let row = <li on_click=f role=`option>"x"</li>
   > let hidden = <div aria_hidden=true on_click=f />
   > let bar = <svg><g on_click=f><rect /></g></svg>
   > X
   $ run click
   File "click.mlx", line 2, characters 10-35:
-  Warning 22 [preprocessor]: [yuka] <div> has on_click but a keyboard cannot use it. Use <button>, or add role and tabindex.
+  Warning 22 [preprocessor]: [yuka] <div> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space.
   
   File "click.mlx", line 3, characters 16-56:
-  Warning 22 [preprocessor]: [yuka] <span> has on_click but a keyboard cannot use it. Use <button>, or add role and tabindex.
+  Warning 22 [preprocessor]: [yuka] <span> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space.
+  
+  File "click.mlx", line 7, characters 14-63:
+  Warning 22 [preprocessor]: [yuka] <div> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space.
 
 A label with no control:
 
@@ -57,9 +61,16 @@ A label with no control:
   > let wrapped = <label>"Name" <span><input /></span></label>
   > let component = <label>"Name" <Field>"x"</Field></label>
   > let hole b = <label>"Name" (if b then <select /> else <textarea />)</label>
+  > let field = <input />
+  > let variable = <label>"Name" field</label>
+  > let call f = <label>"Name" (f ())</label>
+  > let text_hole b = <label>(if b then "a" else "b")</label>
   > X
   $ run label
   File "label.mlx", line 2, characters 10-31:
+  Warning 22 [preprocessor]: [yuka] <label> has no control. Add for_="id", or put the control in the label.
+  
+  File "label.mlx", line 10, characters 18-57:
   Warning 22 [preprocessor]: [yuka] <label> has no control. Add for_="id", or put the control in the label.
 
 Each warning points at its own element, also in a nested element and in a hole:
@@ -76,7 +87,7 @@ Each warning points at its own element, also in a nested element and in a hole:
   Warning 22 [preprocessor]: [yuka] <img> has no alt. Add alt="..." that tells what the image shows, or alt="" when the image is decoration.
   
   File "nested.mlx", line 4, characters 15-52:
-  Warning 22 [preprocessor]: [yuka] <div> has on_click but a keyboard cannot use it. Use <button>, or add role and tabindex.
+  Warning 22 [preprocessor]: [yuka] <div> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space.
   
   File "nested.mlx", line 4, characters 58-76:
   Warning 22 [preprocessor]: [yuka] <label> has no control. Add for_="id", or put the control in the label.

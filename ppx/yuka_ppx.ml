@@ -904,7 +904,13 @@ let has_control children =
         | _ -> super#expression e
     end
   in
-  List.iter finder#expression children;
+  List.iter
+    (fun c ->
+      match c.pexp_desc with
+      | Pexp_ident _ -> found := true
+      | Pexp_apply _ when not (is_jsx c) -> found := true
+      | _ -> finder#expression c)
+    children;
   !found
 
 let rec a11y_warnings ~loc tag args =
@@ -917,11 +923,12 @@ let rec a11y_warnings ~loc tag args =
          else None);
         (if
            has "on_click" && Html.is_html_element tag && (not (interactive tag)) && (not (has "aria_hidden"))
-           && (not (has "role" && has "tabindex")) && not (focused_by_container props)
+           && (not (has "role" && has "tabindex" && (has "on_keydown" || has "on_keyup")))
+           && not (focused_by_container props)
          then
            Some
              (Printf.sprintf
-                "<%s> has on_click but a keyboard cannot use it. Use <button>, or add role and tabindex." tag)
+                "<%s> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space." tag)
          else None);
         (if tag = "label" && (not (has "for_")) && not (has_control children) then
            Some "<label> has no control. Add for_=\"id\", or put the control in the label."
