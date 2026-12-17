@@ -14,4 +14,4 @@ val island : string -> string -> 'a -> unit
 val state : 'a -> (unit -> Obj.t[@u]) -> unit
 val owners : (unit -> 'a option[@u]) -> unit
 val keep : (unit -> Obj.t[@u]) -> (Obj.t -> string option[@u]) -> unit
-val on_swap : ('entry -> 'entry Host.promise -> unit[@u]) -> unit
+val on_swap : ('entry -> 'entry Host.promise -> bool[@u]) -> unit

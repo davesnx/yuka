@@ -126,6 +126,7 @@ let trace message = if on then log ("[yuka] " ^ message)
 type owner
 type node
 type entry = { node : node; get : (unit -> Obj.t[@u]); owner : owner; gen : int }
+type kept = { value : (unit -> Obj.t[@u]); keeper : owner; keeper_gen : int }
 
 type running = {
   name : string;
@@ -134,7 +135,7 @@ type running = {
   root_gen : int;
   mutable entries : entry array;
   mutable limit : int;
-  kept : (unit -> Obj.t[@u]) array;
+  mutable kept : kept array;
   saved : Obj.t array;
 }
 
@@ -180,7 +181,7 @@ external map : 'a array -> ('a -> 'b[@u]) -> 'b array = "map" [@@mel.send]
 external all : 'a Host.promise array -> 'a array Host.promise = "all" [@@mel.scope "Promise"]
 external resolve : 'a -> 'a Host.promise = "resolve" [@@mel.scope "Promise"]
 external next : 'a Host.promise -> ('a -> 'b[@u]) -> 'b Host.promise = "then" [@@mel.send]
-external as_swap : ('entry -> 'entry Host.promise -> unit[@u]) -> (Obj.t -> Obj.t Host.promise -> unit[@u]) = "%identity"
+external as_swap : ('entry -> 'entry Host.promise -> bool[@u]) -> (Obj.t -> Obj.t Host.promise -> bool[@u]) = "%identity"
 type global
 
 external global : global = "globalThis"
@@ -254,6 +255,15 @@ let live_entries island =
   island.entries <- live;
   live
 
+let live_kept island =
+  let live = [||] in
+  for i = 0 to Array.length island.kept - 1 do
+    let k = Array.unsafe_get island.kept i in
+    if owner_gen k.keeper = k.keeper_gen then push live k
+  done;
+  island.kept <- live;
+  live
+
 let inspect () =
   let islands = live_islands () and out = [||] in
   for i = 0 to Array.length islands - 1 do
@@ -272,7 +282,7 @@ let inspect () =
   out
 
 let saves = make_saves ()
-let swap : (Obj.t -> Obj.t Host.promise -> unit[@u]) ref = ref (fun [@u] _ _ -> ())
+let swap : (Obj.t -> Obj.t Host.promise -> bool[@u]) ref = ref (fun [@u] _ _ -> true)
 let on_swap f = if on then swap := as_swap f
 
 let save name =
@@ -280,7 +290,7 @@ let save name =
   for i = 0 to Array.length islands - 1 do
     let island = Array.unsafe_get islands i in
     if island.name = name then
-      set_save saves island.id (map island.kept (fun [@u] value -> try value () [@u] with _ -> undefined))
+      set_save saves island.id (map (live_kept island) (fun [@u] k -> try k.value () [@u] with _ -> undefined))
   done
 
 let is_entry e =
@@ -304,7 +314,7 @@ let hot urls =
         for i = 0 to Array.length entries - 1 do
           let e = Array.unsafe_get entries i in
           save (as_string (field e "name"));
-          !swap e (resolve e) [@u]
+          if not (!swap e (resolve e) [@u]) then ok := false
         done;
         clear_saves saves;
         quiet := false
@@ -344,11 +354,12 @@ let state node get =
 
 let keep value restore =
   if on then begin
-    let island = island_of (!current () [@u]) in
+    let owner = !current () [@u] in
+    let island = island_of owner in
     if island != Js.undefined then begin
-      let island = defined island in
-      let i = Array.length island.kept in
-      push island.kept value;
+      let island = defined island and keeper = defined owner in
+      let i = Array.length (live_kept island) in
+      push island.kept { value; keeper; keeper_gen = owner_gen keeper };
       if i < Array.length island.saved then
         let before = Array.unsafe_get island.saved i in
         if as_undefined before != Js.undefined then
