@@ -2651,6 +2651,14 @@ let before =
         match header r "vary" with
         | [ vary ] -> check_true vary (contains vary "Cookie" && contains vary "Yuka-Navigate")
         | all -> Alcotest.failf "%d vary headers" (List.length all) );
+    ( "an added cache-control does not make a no-store or private answer shared",
+      fun () ->
+        let config = adding ~headers:[ ("cache-control", "public, max-age=600") ] () in
+        let r = get ~config "/nowhere" in
+        check_status r 404;
+        check_true "the 404 page stays no-store"
+          (List.for_all (fun v -> contains v "no-store") (header r "cache-control") && header r "cache-control" <> []);
+        check_header (get ~config "/plain-public") "cache-control" [ "public, max-age=600" ] );
     ( "an added header with a line break answers 500",
       fun () -> check_status (get ~config:(adding ~headers:[ ("x-a", "1\r\nset-cookie: b=1") ] ()) "/plain") 500 );
     ( "a kept page never stores a header that its loader added",
