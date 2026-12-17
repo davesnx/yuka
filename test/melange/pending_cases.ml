@@ -192,6 +192,31 @@ let held_hole () =
     (history ());
   dispose ()
 
+let removed_held_hole () =
+  let outer = State.make true and inner = State.make "0" and filter = State.make "0" in
+  let c, _, _, dispose =
+    render (fun () ->
+        fallback "F"
+          ~children:(fun () ->
+            let a = memo "a" filter in
+            fragment
+              [ view a;
+                hole (fun () ->
+                    if State.get outer then
+                      fragment
+                        [ text "["; hole (fun () -> match State.get inner with "0" -> text "old" | t -> view (Async.memo (fun () -> call t))); text "]" ]
+                    else text "gone") ])
+          ())
+  in
+  resolve "a0" 1;
+  State.set filter "1";
+  State.set inner "new";
+  State.set outer false;
+  resolve "new" 5;
+  resolve "a1" 2;
+  check "a hole that is gone does not switch" "2gone" (Dom_cases.text_content c);
+  dispose ()
+
 let source_in_a_hole () =
   let _, step, history, dispose =
     render (fun () ->
@@ -386,6 +411,7 @@ let all =
     ("pending: T3b nested, outer settles first", nested_outer_first);
     ("pending: T6 busy () of the nearest boundary", busy_nearest);
     ("pending: T5b a held hole", held_hole);
+    ("pending: a held hole that its parent removes", removed_held_hole);
     ("pending: the old view of a held hole stays live", held_view_stays_live);
     ("pending: a source made at mount holds the fallback", source_in_a_hole);
     ("pending: Await with no loading joins", await_without_loading);
