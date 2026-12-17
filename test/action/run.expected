@@ -3,3 +3,4 @@ action_shared.Calc.Inner.shout
 server-only-answer-42-pid-true-body-of-double
 HI
 calc kept on both targets
+memo server-only-answer-8-pid-true-body-of-double
