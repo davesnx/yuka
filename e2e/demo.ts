@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { request } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { connect } from "node:net";
+import { createRequire } from "node:module";
 import { readFileSync, writeFileSync, openSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 
@@ -11,6 +12,7 @@ const playwrightPath =
   process.env.PLAYWRIGHT_CORE ??
   "/home/me/workplace/davesnx/sancho.dev/node_modules/playwright-core/index.mjs";
 const { chromium } = await import(playwrightPath);
+const axeSource = readFileSync(createRequire(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json")).resolve("axe-core/axe.min.js"), "utf8");
 
 const base = (process.argv[2] ?? "http://127.0.0.1:8123").replace(/\/$/, "");
 const shots = join(dirname(fileURLToPath(import.meta.url)), "screenshots");
@@ -3273,6 +3275,44 @@ await step("9. screenshots", async () => {
   expectedFailures = 0;
   await page.screenshot({ path: join(shots, "not-found.png") });
   check("9 screenshots written to e2e/screenshots", true);
+});
+
+const axePages = ["/", "/my", "/insights", "/report", "/canvas", "/new", "/issue/YUK-1", "/issue/NOPE", "/about", "/before-hydration"];
+const axeWorkspacePages = ["/w/stress", "/w/stress/my", "/w/stress/insights", "/w/stress/report", "/w/stress/canvas", "/w/stress/new", "/w/stress/issue/STR-1", "/w/stress/issue/NOPE"];
+const axeListPages = ["/", "/my", "/w/stress", "/w/stress/my"];
+const axeKnown: Record<string, string[]> = {
+  "html-has-lang": [...axePages, ...axeWorkspacePages],
+  "label-content-name-mismatch": axeListPages,
+  "page-has-heading-one": [...axeListPages, "/insights", "/report", "/canvas", "/w/stress/insights", "/w/stress/report", "/w/stress/canvas"],
+  "heading-order": ["/issue/YUK-1"],
+};
+const axeViolations = async (p: Page) => {
+  await p.addScriptTag({ content: axeSource });
+  return p.evaluate(async () => {
+    const result = await (window as any).axe.run(document);
+    return (result.violations as { id: string; nodes: { target: string[] }[] }[]).map((v) => ({ id: v.id, targets: v.nodes.map((n) => n.target.join(" ")) }));
+  });
+};
+
+await step("13. axe", async () => {
+  for (const path of [...axePages, ...axeWorkspacePages]) {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await p.goto(base + path, { waitUntil: "networkidle" });
+    await p.waitForFunction(() => [...document.querySelectorAll("yuka-island")].every((i) => (i as any).__yuka_started));
+    const violations = await axeViolations(p);
+    const known = Object.keys(axeKnown).filter((id) => axeKnown[id].includes(path));
+    const found = violations.filter((v) => !known.includes(v.id));
+    check(`13.1 axe finds no violation on ${path}`, found.length === 0, found.map((v) => `${v.id}: ${v.targets.slice(0, 3).join(", ")}`).join(" | "));
+    const fixed = known.filter((id) => !violations.some((v) => v.id === id));
+    check(`13.2 each known violation on ${path} still occurs`, fixed.length === 0, fixed.join(","));
+    await p.close();
+  }
+  const p = await browser.newPage();
+  await p.goto(base + "/about", { waitUntil: "networkidle" });
+  await p.evaluate(() => document.body.append(document.createElement("img")));
+  const planted = (await axeViolations(p)).map((v) => v.id);
+  check("13.3 axe reports a violation added on purpose", planted.includes("image-alt"), planted.join(","));
+  await p.close();
 });
 
 check("10 no page errors in whole run", pageErrors.length === 0, pageErrors.join(" | "));
