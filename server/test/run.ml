@@ -340,6 +340,16 @@ let sitemap_directory () =
   skipped "a page below it" "sitemap.xml/child/index.html" (sitemap_run [ "/sitemap.xml/child" ]);
   skipped "a served directory" "sitemap.xml/s.css" (sitemap_run ~public:[ ("/sitemap.xml", site_static) ] [])
 
+let file_below_file () =
+  let written, warnings = sitemap_run [ "/feed.xml/child"; "/404.html/child" ] in
+  let skipped path file =
+    check_true path (contains warnings (path ^ " and another page need the same name for a file and a directory, not written"));
+    check_true file (List.mem_assoc file written)
+  in
+  skipped "/feed.xml/child" "feed.xml";
+  skipped "/404.html/child" "404.html";
+  check_true "the other pages" (List.mem_assoc "guide/index.html" written)
+
 let sitemap_error_page () =
   let written, _ = sitemap_run [ "/404.html" ] in
   check_true "the error page replaces the page" (contains (List.assoc "404.html" written) "missing /404.html");
@@ -831,7 +841,7 @@ let request_log () =
   List.iter
     (fun prefix ->
       match line_for prefix with
-      | Some l -> check_true (l ^ ": a time") (String.ends_with ~suffix:"ms" l)
+      | Some l -> check_true (l ^ ": a time") (contains l "ms ")
       | None -> Alcotest.failf "no line %S in %s" prefix (String.concat " | " lines))
     [ "GET /docs 200 "; "GET /slow 200 "; "GET /static/s.css 200 "; "GET /post/nope 404 " ];
   Alcotest.(check int) "one line per request" 4 (List.length lines);
@@ -839,6 +849,23 @@ let request_log () =
   got := [];
   ignore (call (quiet config) "/docs");
   Alcotest.(check int) "log_requests:false" 0 (List.length (List.filter (fun (level, _) -> level = `Info) !got))
+
+let request_ids () =
+  let got = ref [] in
+  let config = Yuka.Server.config ~log:(fun _ m -> got := m :: !got) () in
+  let id ?trust_proxy sent =
+    let r = call ~headers:[ ("X-Request-Id", sent) ] (Yuka_server.handler ?trust_proxy config Yuka_routes.app) "/request-id" in
+    match headers "x-request-id" r with
+    | [ id ] ->
+        Alcotest.(check string) "Yuka_server.request_id" id r.body;
+        check_true "the log line" (List.exists (String.ends_with ~suffix:(" " ^ id)) !got);
+        id
+    | ids -> Alcotest.failf "%d ids" (List.length ids)
+  in
+  let made id = String.length id = 32 && id <> "proxy-1" in
+  check_true "the client's id is not used" (made (id "proxy-1"));
+  Alcotest.(check string) "the proxy's id" "proxy-1" (id ~trust_proxy:true "proxy-1");
+  List.iter (fun bad -> check_true "not a valid id" (made (id ~trust_proxy:true bad))) [ "a b"; "<b>"; String.make 129 'a' ]
 
 let with_temp_dir prefix f =
   let dir = Filename.temp_dir prefix "" in
@@ -986,6 +1013,38 @@ let secure () =
   check_true "Secure" (List.mem "Secure" (List.map String.trim (String.split_on_char ';' (List.hd (set_cookies r)))));
   let plain = call ~headers:(with_cookie ("yuka-session", snd (cookie_of (call (make config) "/session")))) handler "/session" in
   Alcotest.(check int) "the plain cookie name is not read" 1 (List.length (set_cookies plain))
+
+let flash () =
+  let module Request = Yuka.Server.Request in
+  let request ?(headers = []) () = Yuka.Server.Testing.request ~header:(fun name -> List.assoc_opt name headers) () in
+  (match Yuka_server.Flash.set sessions (request ()) (String.make 5000 'a') with
+  | Error _ -> ()
+  | Ok () -> Alcotest.fail "a message longer than a cookie");
+  let handler =
+    Yuka_server.handler ~sessions ~log_requests:false
+      (Yuka.Server.config
+         ~before:(fun request ->
+           if Request.path request = "/save" then begin
+             (match Yuka_server.Flash.set sessions request {js|Saved; é|js} with Ok () -> () | Error m -> Alcotest.fail m);
+             Yuka.Async.map Option.some (Yuka.Server.see_other "/docs")
+           end
+           else
+             Yuka.Async.map Option.some
+               (Yuka.Server.text (Option.value (Yuka_server.Flash.take sessions request) ~default:"none")))
+         ())
+      Yuka_routes.app
+  in
+  let saved = call handler "/save" in
+  let name, value = cookie_of saved in
+  Alcotest.(check string) "the cookie name" "yuka-flash" name;
+  let prefetched = call ~headers:(("Yuka-Prefetch", "hover") :: with_cookie (name, value)) handler "/docs" in
+  Alcotest.(check (pair string (list string))) "a prefetch leaves it" ("none", []) (prefetched.body, set_cookies prefetched);
+  let shown = call ~headers:(with_cookie (name, value)) handler "/docs" in
+  Alcotest.(check string) "the next page" {js|Saved; é|js} shown.body;
+  check_true "and removes it" (List.exists (fun c -> contains c "yuka-flash=;" && contains c "Max-Age=0") (set_cookies shown));
+  Alcotest.(check string) "a forged message" "none" (call ~headers:(with_cookie (name, "Forged." ^ String.make 64 'a')) handler "/docs").body;
+  let without = call handler "/docs" in
+  Alcotest.(check (pair string (list string))) "no message" ("none", []) (without.body, set_cookies without)
 
 let signed_cookies () =
   let request cookie = Yuka.Server.Testing.request ~header:(function "cookie" -> Some cookie | _ -> None) () in
@@ -1896,6 +1955,7 @@ let () =
           case "~site writes sitemap.xml of the HTML pages" sitemap;
           case "no sitemap over a sitemap.xml directory" sitemap_directory;
           case "a /404.html page is not in the sitemap" sitemap_error_page;
+          case "a route below the file name of another page" file_below_file;
           case "seeds, crawled links, 404.html, assets" pages;
           case "twice gives the same files" twice;
           case "under a base: requests and links have it, file names do not" based;
@@ -1940,6 +2000,7 @@ let () =
         [
           case "Console reaches the log" log;
           case "one line per request" request_log;
+          case "request ids" request_ids;
           case "failures after the head reach the config log" failure_logs;
           case "error lines have no query" no_query_in_error_logs;
           case "a log that raises" raising_log;
@@ -1951,6 +2012,7 @@ let () =
           case "no sessions" no_sessions;
           case "secure cookies" secure;
           case "signed cookies" signed_cookies;
+          case "flash messages" flash;
           case "a short secret is refused" short_secret;
           case "renewal and expiry" lifetime;
           case "renewal stops at the absolute limit" absolute_limit;

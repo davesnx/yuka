@@ -338,6 +338,7 @@ type config = {
   prerendering : bool;
   warned : string list ref;
   csp : [ `Nonce | `Hash ] option;
+  before : (Types.context -> response option Async.t) option;
   sha256 : (string -> string) option;
 }
 
@@ -370,7 +371,7 @@ let valid_base base =
 let configs = ref 0
 
 let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(head = "") ?(timeout = 10.)
-    ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?on_event ?(keep_bytes = 67_108_864) () =
+    ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?before ?on_event ?(keep_bytes = 67_108_864) () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
@@ -382,6 +383,7 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
     id = !configs;
     base;
     csp;
+    before;
     sha256 = None;
     dev = (if dev then Some (dev_state ()) else None);
     origins;
@@ -415,7 +417,7 @@ let log config = match config.log with Some f -> f | None -> fun level m -> !Typ
 let log_quietly config level m = try log config level m with _ -> ()
 let default_log sink config = match config.log with Some _ -> config | None -> { config with log = Some sink }
 
-let prerendering config = { config with dev = None; prerendering = true; csp = None }
+let prerendering config = { config with dev = None; prerendering = true; csp = None; before = None }
 
 let prerender_config ~sha256 config =
   { (prerendering config) with sha256 = (match config.csp with Some `Hash -> Some sha256 | _ -> config.sha256) }
@@ -884,9 +886,13 @@ let error_page env (fallback : fallback) =
     | a -> recover env a give_up
     | exception e -> give_up (Host.exn_to_string e)
 
+let dev_error message () =
+  let element tag text = Element { tag; attrs = []; children = [ Text text ] } in
+  page ~title:"Error" (fun () -> Fragment [ element "h1" "Internal Server Error"; element "pre" message ])
+
 let fail_page env fallback message =
   log env.config `Error message;
-  error_page env fallback
+  error_page env (match env.config.dev with Some _ -> { fallback with layers = []; error = dev_error message } | None -> fallback)
 
 let show ?overlay env ~status ~headers ~fallback layers (page : unit -> page) =
     match render ?overlay env ~status ~headers layers (page ()) with
@@ -1414,6 +1420,30 @@ let server_timing timing outcome =
           | File f -> File { f with headers = f.headers @ [ header ] }
           | Upgrade _ -> outcome))
 
+let with_added ~live added outcome =
+  let cookies, others = List.partition (fun (n, _) -> same_name n "set-cookie") added in
+  let vary, others = List.partition (fun (n, _) -> same_name n "vary") others in
+  let controls headers = List.filter_map (fun (n, v) -> if same_name n "cache-control" then Some v else None) headers in
+  let restricted v =
+    let v = String.lowercase_ascii v in
+    mentions v "no-store" || mentions v "private"
+  in
+  let join headers =
+    let strict = List.exists restricted (controls headers) in
+    let others = if strict then List.filter (fun (n, _) -> not (same_name n "cache-control")) others else others in
+    let headers = merge_headers [ headers; others ] @ cookies in
+    let headers = List.fold_left (fun headers (_, value) -> add_vary value headers) headers vary in
+    let controls = controls headers in
+    if (cookies <> [] && not (List.exists restricted controls)) || (live && List.exists shared_cache controls) then
+      set_header ("cache-control", "private, no-store") headers
+    else headers
+  in
+  match outcome with
+  | _ when added = [] -> outcome
+  | Respond r -> Respond { r with headers = join r.headers }
+  | File f -> File { f with headers = join f.headers }
+  | Upgrade _ -> outcome
+
 let live_answer env (r : request) =
   match r.meth with
   | `GET ->
@@ -1471,6 +1501,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
             | None -> ())
   in
   let live_used = ref false in
+  let added = ref [] and answered = ref false in
   let rec context : Types.context =
     {
       meth = r.meth;
@@ -1491,6 +1522,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       invalidated = ref [];
       queries = ref [];
       base = config.base;
+      add_header =
+        watched (fun (name, value) ->
+            if !answered then
+              log_quietly config `Warn
+                ("Request.add_header " ^ String.escaped name ^ " on " ^ path ^ " after the head of the answer; not sent")
+            else added := (name, value) :: !added);
     }
   in
   let env =
@@ -1544,7 +1581,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       config.public
   in
   let static serve = if Option.is_some (r.header "yuka-prefetch") then refusal [] `Off else serve () in
-  let run () =
+  let routed () =
     match (inside, parts, public) with
     | None, _, _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
     | Some _, _, _ when config.base <> "" && String.equal (fst (Router.split_target sent.target)) (config.base ^ "/") ->
@@ -1611,6 +1648,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
         else route env app r ~path ~raw ~query
     | Some _, _, _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
   in
+  let run () =
+    match (inside, config.before) with
+    | Some _, Some before ->
+        Async.bind (before context) (function Some response -> reply response | None -> routed ())
+    | _ -> routed ()
+  in
   let bodyless = function
     | Respond ({ body = String text; _ } as r) when env.head_only ->
         let headers =
@@ -1643,7 +1686,15 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
         log_quietly config `Error (Host.exn_to_string e);
         Async.return (last ())
   in
-  Async.map (fun o -> checked_headers config (server_timing timing (bodyless o))) answer
+  Async.map
+    (fun o ->
+      answered := true;
+      (match o with
+      | Upgrade _ when !added <> [] ->
+          log_quietly config `Warn "headers added to the request are not sent with the live socket upgrade"
+      | _ -> ());
+      checked_headers config (server_timing timing (with_added ~live:!(env.live_used) (List.rev !added) (bodyless o))))
+    answer
 
 module type ADAPTER = sig
   type request

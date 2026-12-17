@@ -52,6 +52,7 @@ let routes =
       Router.route Live_page ~path:"/live" ~page:App.Pages.live;
       Router.route Live_public ~path:"/live-public" ~page:App.Pages.live
         ~cache:(public ~max_age:60 ());
+      Router.route Live_uncached ~path:"/live-uncached" ~page:App.Pages.live ~cache:uncached;
       Router.route Plain_public ~path:"/plain-public" ~page:plain ~cache:minute ~prefetch:`Visible;
       Router.group ~path:"/echo" ~search:{ lang = default string "en" }
         [

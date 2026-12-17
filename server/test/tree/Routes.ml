@@ -14,6 +14,7 @@ Router.make ~layout:App.root ~not_found:App.not_found
     Router.get Whoami ~path:"/whoami" ~handler:App.whoami;
     Router.get Target ~path:"/target.txt" ~handler:App.target ~prerender:true;
     Router.get Session ~path:"/session" ~handler:App.session;
+    Router.get Request_id ~path:"/request-id" ~handler:App.request_id;
     Router.post Sum ~path:"/sum" ~handler:App.sum;
     Router.patch Patched ~path:"/patched" ~handler:App.patched;
     Router.get Ticks ~path:"/ticks" ~handler:App.ticks;

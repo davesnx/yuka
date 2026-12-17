@@ -160,6 +160,7 @@ type backend = ..
     base : string;
     invalidated : (string * Json.t option) list ref;
     queries : (string * Json.t) list ref;
+    add_header : string * string -> unit;
   }
 
   type cycle_event =
