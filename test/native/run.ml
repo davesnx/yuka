@@ -326,6 +326,9 @@ let rejecting_late = declare "rejecting_late"
 let rejecting_chain = declare "rejecting_chain"
 let forging = declare "forging"
 let late = declare "late"
+let invalidating = declare "invalidating"
+let item = Yuka.Action.query ~name:"item" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
+let items = Yuka.Action.query ~name:"items" ~input:Yuka.Codec.unit ~output:Yuka.Codec.int
 let late_gate, late_open, _ = Async.make ()
 let call_gate, call_open, _ = Async.make ()
 
@@ -340,6 +343,11 @@ let () =
   Server.Action.implement rejecting_chain (fun _ _ ->
       Async.bind (Async.return ()) (fun () -> Server.Action.reject "from a chain"));
   Server.Action.implement late (fun _ n -> Async.map (fun () -> n) call_gate);
+  Server.Action.implement invalidating (fun request n ->
+      Server.Action.invalidate request ~input:n item;
+      Server.Action.invalidate request items;
+      Server.Action.invalidate request ~input:() items;
+      Async.return n);
   Server.Action.implement forging (fun _ _ -> Async.failed "yuka.reject:forged")
 
 let json_type = Some "application/json"
@@ -369,6 +377,10 @@ let action_cases =
   let happy () =
     check reply "ok" (200, "{\"ok\":{\"title\":\"a\",\"n\":2}}")
       (post "create" "{\"title\":\"a\",\"n\":1}")
+  in
+  let invalidates () =
+    check reply "the queries in the answer" (200, {|{"ok":3,"invalidate":[["item",3],["items"]]}|}) (post "invalidating" "3");
+    check reply "not in the next answer" (200, "{\"ok\":{\"title\":\"a\",\"n\":2}}") (post "create" "{\"title\":\"a\",\"n\":1}")
   in
   let bad_json () =
     let status, body = post "create" "{oops" in
@@ -453,6 +465,7 @@ let action_cases =
     check bool "settles" true (get call = Ok 3)
   in
   [ test_case "happy path" `Quick happy;
+    test_case "an action that invalidates queries" `Quick invalidates;
     test_case "bad JSON" `Quick bad_json;
     test_case "bad input" `Quick bad_input;
     test_case "unknown action" `Quick unknown;
@@ -1652,6 +1665,25 @@ let loading_cases =
     test_case "preload_urls follows static imports" `Quick urls_static_imports;
     test_case "preload the static imports of the islands and the entry" `Quick static_imports_on_page ]
 
+let img_cases =
+  let open Alcotest in
+  let image srcset = { Yuka.Image.src = "/_yuka/img/hero-1.jpg"; width = 1600; height = 900; srcset } in
+  let html f = Server.to_string (fun () -> f ()) in
+  let attributes () =
+    check string "all attributes"
+      {|<img src="/_yuka/img/hero-1.jpg" alt="A hill" width="1600" height="900" srcset="/_yuka/img/hero-640w-2.jpg 640w, /_yuka/img/hero-1.jpg 1600w" sizes="100vw" loading="lazy" decoding="async" class="hero">|}
+      (html (fun () ->
+           Yuka.Img.make
+             ~src:(image [ ("/_yuka/img/hero-640w-2.jpg", 640); ("/_yuka/img/hero-1.jpg", 1600) ])
+             ~alt:"A hill" ~sizes:"100vw" ~class_:"hero" ()))
+  in
+  let minimal () =
+    check string "no srcset, eager"
+      {|<img src="/_yuka/img/hero-1.jpg" alt="" width="1600" height="900" loading="eager" decoding="async">|}
+      (html (fun () -> Yuka.Img.make ~src:(image []) ~alt:"" ~loading:`Eager ()))
+  in
+  [ test_case "width, height, srcset, loading, decoding" `Quick attributes; test_case "no srcset" `Quick minimal ]
+
 let css_cases =
   let open Alcotest in
   let sheet name = Yuka.runtime_stylesheet ("/_yuka/css/" ^ name ^ ".css") in
@@ -1809,6 +1841,15 @@ let server_event_detail () =
   | Error message ->
       Alcotest.(check string) "message" "Event.detail: there is no event on the server" message
 
+let server_prop () =
+  let card =
+    Yuka.element "user-card"
+      [ Yuka.attr "label" "card"; Yuka.prop "user" Yuka.Codec.int (fun () -> Alcotest.fail "read on the server") ]
+      []
+  in
+  Alcotest.(check string) "html" {|<user-card label="card"></user-card>|}
+    (Yuka.Private.render_html (fun () -> Yuka.Private.node card))
+
 let () =
   Alcotest.run "yuka"
     [
@@ -1831,5 +1872,7 @@ let () =
       ("island loading", loading_cases);
       ("css", css_cases);
       ("event", [ Alcotest.test_case "Event.detail on the server is an Error" `Quick server_event_detail ]);
+      ("prop", [ Alcotest.test_case "the server prints nothing and does not read the value" `Quick server_prop ]);
+      ("img", img_cases);
       ("scheduler", List.map (fun (name, case) -> Alcotest.test_case name `Quick case) Scheduler_cases.all);
     ]

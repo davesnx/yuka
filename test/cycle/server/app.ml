@@ -127,7 +127,37 @@ let () =
       incr mine_loads;
       Async.return ("secret of " ^ key))
 
+let kept_loads = ref 0
+let stock_level : (int, string) result ref = ref (Ok 5)
+let stock = Yuka.Action.query ~name:"stock" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
+let restock = Yuka.Action.mutation ~name:"restock" ~input:Yuka.Codec.int ~output:Yuka.Codec.unit
+
+let () =
+  Server.Action.implement stock (fun _ _ ->
+      match !stock_level with Ok n -> Async.return n | Error m -> Async.failed m);
+  Server.Action.implement restock (fun request n ->
+      Server.Action.invalidate request ~input:n stock;
+      Async.return ())
+
+let label_input = ref ""
+let label = Yuka.Action.query ~name:"label" ~input:Yuka.Codec.string ~output:Yuka.Codec.unit
+let () = Server.Action.implement label (fun _ _ -> Async.return ())
+
 module Pages = struct
+  let kept ~n ~kept () =
+    Server.page ~title:"Kept" (fun () ->
+        if !label_input <> "" then ignore (Yuka.Remote.make label (fun () -> !label_input));
+        let left = Yuka.Remote.make stock (fun () -> n) in
+        el "p"
+          [
+            text kept;
+            text (match Yuka.Status.data (Yuka.State.get (Yuka.Remote.state left)) with
+                 | Some n -> " stock " ^ string_of_int n
+                 | None -> " no stock");
+          ])
+
+  let kept_private ~kept_private () = Server.page ~title:"Kept" (fun () -> el "p" [ text kept_private ])
+
   let team_form ~team:_ ~squad:_ () = Server.page ~title:"Team form" (fun () -> jot_form "team")
 
   let entry () =
@@ -299,6 +329,14 @@ end
 let last_request : Server.request option ref = ref None
 
 module Loaders = struct
+  let kept _req ~n =
+    incr kept_loads;
+    if n = 0 then later () else Async.return (Ok ("product " ^ string_of_int n))
+
+  let kept_private req =
+    incr kept_loads;
+    Async.return (Ok (Option.value (Server.Request.session req) ~default:"-"))
+
   let squad_version = ref ""
 
   let squad _req ~team =

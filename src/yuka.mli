@@ -218,6 +218,21 @@ val hole_attr : string -> (unit -> string option) -> client attribute
     client, [value], [checked] and [selected] are set as properties. A URL
     attribute gets the check of {!attr} on each value. *)
 
+val prop : string -> 'a Codec.t -> (unit -> 'a) -> client attribute
+(** [prop name codec f]: a JavaScript property of the element, not an
+    attribute. In the browser, Yuka sets [element.name] to the JSON value
+    of [f ()], written with [codec] (an object, an array, a string, a
+    number, a boolean or [null]). It sets the property when it mounts or
+    hydrates the element, and again when a State that [f] reads changes.
+    Each change sets a new value. The server prints nothing for it and does
+    not call [f].
+
+    Use it in the attributes of {!val-element}. A [name] that {!attr}
+    refuses, [innerHTML] or [outerHTML] (any case) raises
+    [Invalid_argument]. On an element with no [-] in its tag, a URL name of
+    {!attr} (as [href] or [src]), [srcdoc] of [iframe] and [href] of [base]
+    raise [Invalid_argument] when the element mounts. *)
+
 val with_unique_id : (string -> 'k element) -> 'k element
 (** [with_unique_id (fun id -> element)]: [element] with an [id] for [for],
     [aria-labelledby], [aria-describedby] or [aria-controls]. The [id] is
@@ -445,6 +460,32 @@ val use_css : stylesheet -> 'k element -> 'k element
     [<yuka-island>]. In the browser, a [link] is added to [<head>] if the
     document has none for this sheet. The ppx calls it in every function
     named [make] that comes after [[%yuka.css]] in the same file. *)
+
+module Image : sig
+  type t = { src : string; width : int; height : int; srcset : (string * int) list }
+  (** An image file. [src] is its URL, [width] and [height] its size in
+      pixels, and [srcset] each copy of it (URL and width in pixels, the
+      file itself included), from the smallest. The generator
+      [yuka assets] writes one value per file of a directory. *)
+end
+
+module Img : sig
+  val make :
+    src:Image.t ->
+    alt:string ->
+    ?sizes:string ->
+    ?loading:[ `Lazy | `Eager ] ->
+    ?class_:string ->
+    unit ->
+    'k element
+  (** [<Yuka.Img src=Images.hero alt="..." />]: an [<img>] with [src],
+      [alt], [width] and [height] of the image, with the base path in each
+      URL (the browser keeps the space
+      before the file loads), [srcset] when [src.srcset] is not empty,
+      [sizes], [loading] (default [`Lazy]) and [decoding="async"]. [alt] is
+      required: give [alt=""] for an image that only decorates. Use
+      [loading=`Eager] for an image that is visible when the page opens. *)
+end
 
 module Client : sig
   type registry
@@ -1684,6 +1725,20 @@ module Server : sig
         request; outside a request it gets a request with no header and no
         session. *)
 
+    val invalidate : request -> ?input:'i -> ('i, _, [ `Query ]) Action.t -> unit
+    (** [invalidate request ~input query], in an implementation, says that
+        the action changed the answer of [query] for [input]; without
+        [~input], for every input. It is the server side of
+        {!Remote.invalidate}: the answer of the action names the query
+        ([{"ok": output, "invalidate": [[name, input]]}]), and in the
+        browser the mounted {!Remote.make} uses of it send the query again,
+        one request for each input. The island that calls the action does
+        not need to know which queries show the data. It also drops the
+        {!keep} pages whose render ran the query, at once, so call it
+        after the change is written, and before the [Async] of the
+        implementation is done. A query that a loader calls is not seen: use
+        {!revalidate} for the pages of that loader. A failed action sends nothing to the browser. *)
+
     val reject : string -> 'a Async.t
     (** A failed [Async] that refuses the input: the action call answers
         400 [{"error": message}], [Action.call] on the server gives
@@ -1989,6 +2044,37 @@ module Server : sig
   val public : ?s_max_age:int -> max_age:int -> unit -> cache
   (** [public, max-age=N], and [, s-maxage=M] when given. *)
 
+  val keep : cache -> cache
+  (** [keep c] sends the [cache-control] of [c] and also keeps the rendered
+      page in the server process: [~cache:(keep no_cache)]. The first [GET]
+      or [HEAD] of a path and query renders the page, settled, and keeps the
+      answer; the next ones get it: their guards run, the loaders and the
+      page do not. The [Yuka-Navigate] and [Yuka-Overlay] headers and the
+      build are part of the key. On a [Router.get] handler, it is [c].
+
+      An answer is dropped by {!revalidate} of its path, and by
+      {!Action.invalidate} of a query that its render ran. It is kept only
+      when it is a 200 and is the same for every user: the cycle does not
+      keep an answer whose loaders or page read a header, a cookie or the
+      session with {!Request}, or render a {!Yuka.Live.make} (it logs one
+      [`Warn] for the path), or log an [`Error], or reach [config ~timeout].
+      The guards are not checked: a guard can read the session to refuse the
+      page. The request of the server that an adapter gives (as
+      [Yuka_server.request]) is not seen either: do not use it in a kept
+      page. With [config ~csp], each answer gets its own nonce. Nothing is
+      kept with [config ~dev] or in a prerender.
+
+      A process keeps at most [config ~keep_bytes], and drops the oldest
+      answers first. Each config has its own answers. On many servers, each
+      process renders the page once, and a drop reaches only the process
+      that runs it. *)
+
+  val revalidate : string -> unit
+  (** [revalidate url] drops the {!keep} answers of the path of [url], for
+      every query: [revalidate (Routes.href (Product { id }))]. The next
+      request renders the page again. An answer whose render started before
+      the call is not kept. *)
+
   type body =
     | String of string
     | Stream of ((string -> unit Async.t) -> unit Async.t)
@@ -2108,6 +2194,10 @@ module Server : sig
 
   type config
 
+  val bots : string list
+  (** The default [bots] of {!config}:
+      [["bot"; "crawl"; "spider"; "slurp"; "facebookexternalhit"; "whatsapp"]]. *)
+
   val config :
     ?base:string ->
     ?assets:assets ->
@@ -2115,13 +2205,16 @@ module Server : sig
     ?prerendered:string ->
     ?styles:string list ->
     ?css:(string * string) list ->
+    ?images:string ->
     ?head:string ->
     ?timeout:float ->
+    ?bots:string list ->
     ?dev:bool ->
     ?origins:string list ->
     ?log:(log_level -> string -> unit) ->
     ?csp:[ `Nonce | `Hash ] ->
     ?on_event:(event -> unit) ->
+    ?keep_bytes:int ->
     unit ->
     config
   (** [base] (default [""]: none) serves the app under a path prefix, as
@@ -2165,8 +2258,23 @@ module Server : sig
       and text; the generator [yuka css] writes it ([Yuka_css.sheets]). The
       cycle serves each at [/_yuka/css/FILE] with [public, max-age=31536000, immutable] (the name
       has a hash of the text); another path under [/_yuka/css/] is a 404
-      with [no-store]. [timeout] (default 10 seconds) bounds a streamed
-      render.
+      with [no-store]. [images] is the directory that [yuka assets --out]
+      wrote: the cycle serves its files at [/_yuka/img/FILE] with
+      {!immutable} (each name has a hash of the content); another path
+      under [/_yuka/img/] is a 404 with [no-store]. [timeout] (default 10
+      seconds) bounds a streamed render.
+
+      [bots] (default {!bots}) lists parts of a [User-Agent], compared
+      without case. A full page for a request whose [User-Agent] contains
+      one of them is not streamed: the cycle waits until each [Await] is
+      filled or [timeout] ends, and sends the settled document in one
+      string, without the fill script and without fallbacks. A crawler
+      that does not run JavaScript thus reads the values. A full page whose
+      [Cache-Control] lets a shared cache keep it ([public] or [s-maxage])
+      is also settled for every request: a shared cache keeps the same
+      document for a bot and for a person, and the page needs no
+      [Vary: User-Agent]. Other pages stream. With [~bots:[]], only those
+      shared-cache pages are settled.
 
       [dev] (default false) is for [yuka dev] only: the cycle answers
       [GET /_yuka/dev] with Server-Sent Events of the state file named by
@@ -2191,6 +2299,9 @@ module Server : sig
       of a request. Without it, the adapter may give its own log
       ({!Adapter.default_log}); else messages go to the default sink: one
       line on stderr, [yuka: LEVEL MESSAGE], without [`Debug].
+
+      [keep_bytes] (default 64 MiB) bounds the pages that {!keep} rules keep
+      in the process.
 
       [csp] (default none): with [`Nonce], each full page that the cycle
       renders gets a new random nonce, and the header
@@ -2487,6 +2598,15 @@ module Server : sig
         entities decoded, query and fragment removed, once each, in order.
         A link to another origin ([//host]) is not one. *)
 
+    val sitemap : site:string -> (string list -> string, string) result
+    (** [sitemap ~site] gives the function that writes the [sitemap.xml]
+        text of request targets ({!target}), in order: one [<url>] for each
+        target, with [<loc>] [site ^ target]. A byte that is a space, a
+        control byte or not ASCII is percent-encoded, and [&], [<], [>] and
+        the two quote marks are XML entities. [Error] when [site] is not an
+        origin: [http://] or [https://] and a host, with no path, such as
+        [https://example.com]. A slash at its end is removed. *)
+
     val file : string -> string option
     (** The file of a path, relative to the output directory: [/] gives
         [index.html], [/a/b] gives [a/b/index.html], and a last segment
@@ -2505,8 +2625,8 @@ module Server : sig
 
     val served_dirs : config -> (string * string) list
     (** The URL prefixes and directories that the cycle serves files from:
-        [("/_yuka/app", dir)] of [assets], then each [public] prefix. A
-        prerender copies them. *)
+        [("/_yuka/app", dir)] of [assets], [("/_yuka/img", images)], then
+        each [public] prefix. A prerender copies them. *)
   end
 
   (**/**)

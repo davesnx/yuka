@@ -537,6 +537,22 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
   them, no use of the input reads an answer sent before them, also not one
   of an older navigation or prefetch. This includes a use that starts
   later: it waits on the request in flight or sends one.
+- An action on the server says which queries it changed, so the island
+  that calls it does not need to know who shows the data:
+
+  ```ocaml
+  Yuka.Server.Action.implement Issue.rename (fun request { id; title } ->
+      Store.rename id title;
+      Yuka.Server.Action.invalidate request ~input:id Issue.get;
+      Yuka.Server.Action.invalidate request Issue.list;
+      Yuka.Async.return ())
+  ```
+
+  With `~input`, only the uses with that input send the query again;
+  without it, every use does. A failed action sends nothing to the
+  browser. The call also drops the kept pages that ran the query (see
+  "Kept pages" in [Router](router.md)), so call it after the change is
+  written.
 - `Yuka.Remote.optimistic` shows a change at once and removes it when
   the action fails. When the action succeeds, the change stays, also when
   a navigation sent before that brings an older answer.
@@ -676,6 +692,13 @@ first byte up to that largest limit later.
 A page whose `Cache-Control` is shared (`public` or `s-maxage`) does not
 stream: the server sends it when every `Await` has settled, whatever
 `blocking` says.
+
+A crawler that does not run JavaScript would see only `loading` in a
+streamed page. So the server also does not stream to a request whose
+`User-Agent` contains one of the `bots` of `Yuka.Server.config`, compared
+without case. The default is `Yuka.Server.bots`: `bot`, `crawl`, `spider`,
+`slurp`, `facebookexternalhit` and `whatsapp`. Give your own list with
+`~bots:[ ... ]`; `~bots:[]` turns this off.
 In a server render, `message` is the message of a
 `Yuka.Server.Action.reject`, else `"server error"`, so the HTML never has
 the detail of a failure.

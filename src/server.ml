@@ -474,6 +474,8 @@ let empty_context () : Types.context =
     live = (fun name key -> !Bridge.live_state name key);
     backend = None;
     base = "";
+    invalidated = ref [];
+    queries = ref [];
   }
 
 let current_context () =
@@ -485,6 +487,20 @@ type answer = Output of Json.t | Redirect of Json.t * string | Bad_input of stri
 
 let with_redirect j location = match j with `Assoc fields -> `Assoc (fields @ [ ("redirect", `String location) ]) | j -> j
 
+let invalidate (context : Types.context) ?input query =
+  let subject = (Action.name query, Option.map (Codec.encode (Action.input query)) input) in
+  Kept.invalidate subject;
+  if not (List.mem subject !(context.invalidated)) then context.invalidated := !(context.invalidated) @ [ subject ]
+
+let revalidate url = Option.iter Kept.revalidate (Site.strip !Types.config_base url)
+
+let invalidate_field (context : Types.context) : (string * Json.t) list =
+  let all = !(context.invalidated) in
+  match List.filter (fun (name, input) -> input = None || not (List.mem (name, None) all)) all with
+  | [] -> []
+  | subjects ->
+      [ ("invalidate", `List (List.map (fun (name, input) -> `List (`String name :: Option.to_list input)) subjects)) ]
+
 let registry : (string * (Types.context -> Json.t -> answer Async.t)) list ref = ref []
 
 let find_action name =
@@ -493,12 +509,13 @@ let find_action name =
 
 type failure = Unknown | Bad of string | Refused of string | Broke of string
 
-let run context name input k =
+let run (context : Types.context) name input k =
   match find_action name with
   | None ->
       k (Error Unknown);
       ignore
   | Some handler ->
+      context.queries := (name, input) :: !(context.queries);
       let live = ref true in
       Async.on_settled (handler context input) (fun st ->
           if !live then
@@ -524,7 +541,8 @@ let send name input k =
         | Error (Refused m) -> Error (Status.Rejected m)
         | Error (Broke m) ->
             context.log `Error ("action " ^ name ^ " failed: " ^ m);
-            Error Status.Server))
+            Error Status.Server);
+      if Result.is_ok r then Platform.invalidated (invalidate_field context))
 
 let register action ~decode f encode =
   let name = Action.name action in
@@ -704,14 +722,14 @@ let accept_action ?origins ~name header =
 
 let answer_with ?origins ~(context : Types.context) ~live ~name answer =
   let host = context.header "host" in
-  let live () = match live () with Some m -> [ ("live", m) ] | None -> [] in
+  let rest () = invalidate_field context @ match live () with Some m -> [ ("live", m) ] | None -> [] in
   let result, resolve, _ = Async.make () in
   Async.on_settled answer (function
     | Async.Done (Bad_input m) -> resolve (action_error 400 ("invalid input: " ^ m))
-    | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: live ())))
+    | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: rest ())))
     | Async.Done (Redirect (j, location)) ->
         if local_location ?origins ~host location then
-          resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: live ())))
+          resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: rest ())))
         else begin
           context.log `Error ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
           resolve (action_error 500 "action failed")

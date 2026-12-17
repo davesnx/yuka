@@ -143,6 +143,8 @@ type backend = ..
     live : string -> Json.t -> (Json.t * (string * int) option, Status_error.t) result Async.t;
     backend : backend option;
     base : string;
+    invalidated : (string * Json.t option) list ref;
+    queries : (string * Json.t) list ref;
   }
 
   type cycle_event =
@@ -224,6 +226,8 @@ type backend = ..
     s.page_count <- page_count;
     s.invalid <- invalid;
     s.invalid_focused <- invalid_focused
+
+let is_property name = String.length name > 1 && String.unsafe_get name 0 = '/'
 
 let warned = ref false
 

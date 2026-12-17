@@ -28,17 +28,20 @@ type layer = { key : string; wrap : server Kind.element -> server Kind.element }
 let data_key key data = key ^ "#" ^ Option.value (Data_digest.of_value data) ~default:"-"
 type plan = { layers : layer list; page : page; overlay : page option }
 
-type cache = string
+type cache = { control : string; keep : bool }
 
-let no_store = "no-store"
-let no_cache = "no-cache"
-let private_cache ~max_age = "private, max-age=" ^ string_of_int max_age
+let control control = { control; keep = false }
+let no_store = control "no-store"
+let no_cache = control "no-cache"
+let private_cache ~max_age = control ("private, max-age=" ^ string_of_int max_age)
 
 let public ?s_max_age ~max_age () =
-  "public, max-age=" ^ string_of_int max_age
-  ^ match s_max_age with Some s -> ", s-maxage=" ^ string_of_int s | None -> ""
+  control
+    ("public, max-age=" ^ string_of_int max_age
+    ^ match s_max_age with Some s -> ", s-maxage=" ^ string_of_int s | None -> "")
 
-let immutable = "public, max-age=31536000, immutable"
+let immutable = control "public, max-age=31536000, immutable"
+let keep (c : cache) = { c with keep = true }
 
 let same_name a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
 
@@ -64,7 +67,8 @@ let rule_headers lists =
 
 type rules = {
   headers : (string * string) list;
-  cache : cache option;
+  cache : string option;
+  keep : bool;
   prefetch : Prefetch.level;
   prerender : bool;
 }
@@ -74,14 +78,14 @@ let answer_cache headers cache =
   | Some (_, v) -> Some v
   | None -> cache
 
+let mentions text part =
+  let n = String.length part in
+  let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+  at 0
+
 let shared_cache value =
   let v = String.lowercase_ascii value in
-  let has part =
-    let n = String.length part in
-    let rec at i = i + n <= String.length v && (String.sub v i n = part || at (i + 1)) in
-    at 0
-  in
-  has "public" || has "s-maxage"
+  mentions v "public" || mentions v "s-maxage"
 
 let lasting cache =
   List.exists
@@ -93,12 +97,14 @@ let lasting cache =
 
 let rules ~headers ?cache ?(prefetch = Prefetch.default) ~prerender () =
   let headers = rule_headers headers in
+  let keep = match cache with Some (c : cache) -> c.keep | None -> false in
+  let cache = Option.map (fun (c : cache) -> c.control) cache in
   let prefetch =
     match prefetch with
     | `Idle when not (Option.fold ~none:false ~some:lasting (answer_cache headers cache)) -> `Visible
     | p -> p
   in
-  { headers; cache; prefetch; prerender }
+  { headers; cache; keep; prefetch; prerender }
 
 type body =
   | String of string
@@ -285,14 +291,18 @@ let dev_script ?nonce ~base state =
   ^ {|,b=s.build,p=s.page,k="yuka-dev-scroll",o=null;try{var y=sessionStorage.getItem(k);if(y!==null){sessionStorage.removeItem(k);addEventListener("load",function(){scrollTo(0,+y)})}}catch(e){}function show(t){if(!t){if(o){o.remove();o=null}return}if(!o){o=document.createElement("pre");o.id="yuka-dev-error";o.style.cssText="position:fixed;inset:0;z-index:2147483647;margin:0;padding:16px;overflow:auto;background:rgba(30,0,0,.94);color:#fdd;font:13px/1.4 monospace;white-space:pre-wrap"}o.textContent=t;(document.body||document.documentElement).appendChild(o)}var e=new EventSource(|} ^ Json.to_string (`String (base ^ "/_yuka/dev")) ^ {|);e.onmessage=function(m){var d=JSON.parse(m.data);show(d.error);if(d.error)return;if(d.session!==s.session||d.page>p){try{sessionStorage.setItem(k,String(scrollY))}catch(x){}s.session=d.session;p=d.page;location.reload();return}if(d.build>b){b=d.build;document.querySelectorAll('link[rel="stylesheet"]').forEach(function(l){if(l.hasAttribute("data-yuka-css"))return;var u=new URL(l.getAttribute("href"),location.href);if(u.origin!==location.origin)return;u.searchParams.set("v",String(b));l.href=u.href})}}})()</script>|}
 
 type config = {
+  id : int;
   base : string;
   dev : dev option;
   assets : assets option;
   public : (string list * string) list;
   styles : string list;
   css : (string * string) list;
+  images : string option;
   head : string;
   timeout : float;
+  bots : string list;
+  keep_bytes : int;
   prerendered : string option;
   origins : string list option;
   log : (Types.log_level -> string -> unit) option;
@@ -315,6 +325,8 @@ let public_prefix (prefix, dir) =
        ^ " has no segment; it would hide every route")
   | segments -> (segments, dir)
 
+let bots = [ "bot"; "crawl"; "spider"; "slurp"; "facebookexternalhit"; "whatsapp" ]
+
 let base_char = function
   | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~' | '%' | '/' | '!' | '$' | '&' | '\'' | ',' | ';'
   | '=' | '@' ->
@@ -327,15 +339,19 @@ let valid_base base =
      && base.[0] = '/'
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
-let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
-    ?(dev = false) ?origins ?log ?csp ?on_event () =
+let configs = ref 0
+
+let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(head = "") ?(timeout = 10.)
+    ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?on_event ?(keep_bytes = 67_108_864) () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
          "Yuka.Server.config: base %S is not a path prefix: it must start with /, have no trailing /, no empty, . or .. segment, and only the characters A-Z a-z 0-9 - . _ ~ %% ! $ & ' , ; = @"
          base);
   Types.config_base := base;
+  incr configs;
   {
+    id = !configs;
     base;
     csp;
     sha256 = None;
@@ -354,8 +370,11 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
           if valid_file_segment name then (name, text)
           else invalid_arg (Printf.sprintf "Yuka.Server.config: css file name %S is not one path segment" name))
         css;
+    images;
     head;
     timeout;
+    keep_bytes;
+    bots = List.filter (fun b -> b <> "") (List.map String.lowercase_ascii bots);
     prerendered;
   }
 
@@ -377,6 +396,7 @@ let css_files config = List.map (fun (file, text) -> ("_yuka/css/" ^ file, text)
 
 let served_dirs config =
   (match config.assets with Some (a : assets) -> [ ("/_yuka/app", a.dir) ] | None -> [])
+  @ (match config.images with Some dir -> [ ("/_yuka/img", dir) ] | None -> [])
   @ List.map (fun (prefix, dir) -> ("/" ^ String.concat "/" prefix, dir)) config.public
 
 type request = {
@@ -415,7 +435,7 @@ let allow ms =
   in
   String.concat ", " unique
 
-let no_store_header = ("cache-control", no_store)
+let no_store_header = ("cache-control", no_store.control)
 
 let plain status message headers =
   {
@@ -428,10 +448,13 @@ let method_not_allowed allowed = plain 405 "Method Not Allowed" [ ("allow", allo
 let reply r = Async.return (Respond r)
 let empty status headers = { status; headers; body = String "" }
 
+type watch = { mutable on : bool; mutable read : bool; mutable failed : bool }
+
 type env = {
   config : config;
   sleep : float -> unit Async.t;
   head_only : bool;
+  bot : bool;
   navigate : string list option;
   overlay : bool;
   build : string;
@@ -446,6 +469,9 @@ type env = {
   node : Live_server.node;
   live_used : bool ref;
   emit : (Types.cycle_event -> unit) option;
+  watch : watch;
+  keeping : bool;
+  nonce : string option;
 }
 
 let timed env f x event =
@@ -632,6 +658,7 @@ let module_loader url =
 let render_now ?(overlay = false) env ~stream_end ~status ~headers layers (page : page) =
   match
     match (env.config.csp, env.navigate) with
+    | Some (`Nonce | `Hash), None when Option.is_some env.nonce -> Some env.nonce
     | Some (`Nonce | `Hash), None -> Option.map Option.some (Host.random_hex 16)
     | _ -> Some None
   with
@@ -677,7 +704,7 @@ let render_now ?(overlay = false) env ~stream_end ~status ~headers layers (page 
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
   let respond ?id_prefix ?entry ?frame ?keep build =
-    Server.page ?nonce ~stream:(not (shared_rule || Option.is_some env.config.sha256)) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
+    Server.page ?nonce ~stream:(not (env.bot || env.keeping || shared_rule || Option.is_some env.config.sha256)) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
       ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
   in
   let streamed first piece last rest write =
@@ -1008,6 +1035,78 @@ let live_checked env fallback ~path (resp : response) =
         Async.return { resp with headers = set_header ("cache-control", "private, no-store") resp.headers }
     | _ -> Async.return resp
 
+let keeps env (rules : rules) (r : request) ~status =
+  rules.keep && status = 200
+  && (match r.meth with `GET | `HEAD -> true | _ -> false)
+  && Option.is_none env.form && Option.is_none env.config.dev && not env.config.prerendering
+
+let kept_key env (r : request) =
+  String.concat "\n"
+    [
+      string_of_int env.config.id;
+      env.build;
+      r.target;
+      (match env.navigate with None -> "" | Some keys -> "navigate " ^ String.concat " " keys);
+      (if env.overlay then "overlay" else "");
+    ]
+
+let with_nonce (page : Kept.page) =
+  match page.nonce with
+  | None -> Some page
+  | Some old ->
+      Option.map
+        (fun nonce ->
+          let swap text =
+            let b = Bytes.of_string text and n = String.length old in
+            let rec go from =
+              match Multipart.find text old from with
+              | Some i ->
+                  Bytes.blit_string nonce 0 b i n;
+                  go (i + n)
+              | None -> Bytes.unsafe_to_string b
+            in
+            go 0
+          in
+          { page with headers = List.map (fun (k, v) -> (k, swap v)) page.headers; body = swap page.body })
+        (Host.random_hex 16)
+
+let kept_render env ~path ~key fresh =
+  let since = Kept.generation () and watch = env.watch in
+  let needs_nonce = Option.is_some env.config.csp && env.navigate = None in
+  let nonce = if needs_nonce then Host.random_hex 16 else None in
+  if needs_nonce && Option.is_none nonce then watch.failed <- true;
+  watch.on <- true;
+  let sleep seconds =
+    Async.map (fun () -> if watch.on then watch.failed <- true) (env.sleep seconds)
+  in
+  Async.map
+    (fun (resp : response) ->
+      watch.on <- false;
+      let keep body =
+        if watch.read || !(env.live_used) then begin
+          if not (List.mem ("keep " ^ path) !(env.config.warned)) then begin
+            env.config.warned := ("keep " ^ path) :: !(env.config.warned);
+            log_quietly env.config `Warn
+              ("page " ^ path
+             ^ " reads the request (a header, a cookie, the session or live data) under a keep rule; it is not kept")
+          end
+        end
+        else if not watch.failed then
+          Kept.add ~limit:env.config.keep_bytes ~since key ~path
+            ~queries:(List.map (fun (name, input) -> (name, Json.to_key input)) !(env.context.queries))
+            { headers = resp.headers; body; nonce }
+      in
+      match resp with
+      | { status = 200; body = String body; _ } ->
+          keep body;
+          resp
+      | { status = 200; body = Fixed { length; write }; _ } ->
+          let body = fixed_to_string ~length write in
+          keep body;
+          { resp with body = String body }
+      | _ -> resp)
+    (fresh { env with keeping = true; sleep; nonce })
+
 let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
     ~(load : unit -> (plan, stop) result Async.t) ~(fallback : fallback) =
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
@@ -1016,22 +1115,28 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
     | Ok () -> (
         let headers = rule_cache rules (html_headers rules.headers []) in
         let headers = if status = 200 then headers else set_header no_store_header headers in
+        let fresh env =
+          Async.bind (run_load env load) (function
+            | Error stop -> stopped env fallback path stop
+            | Ok plan ->
+                let overlay =
+                  match (plan.overlay, env.navigate) with
+                  | Some page, Some sent when env.overlay && shared sent plan.layers > 0 -> Some page
+                  | _ -> None
+                in
+                Async.bind
+                  (show ~overlay:(Option.is_some overlay) env ~status ~headers ~fallback plan.layers (fun () ->
+                       Option.value overlay ~default:plan.page))
+                  (live_checked env fallback ~path))
+        in
         match prerendered_file env rules r ~path ~query with
         | Some (root, file) -> Async.return (File { root; path = file; headers })
-        | None ->
-            page_or_error
-              (Async.bind (run_load env load) (function
-                | Error stop -> stopped env fallback path stop
-                | Ok plan ->
-                    let overlay =
-                      match (plan.overlay, env.navigate) with
-                      | Some page, Some sent when env.overlay && shared sent plan.layers > 0 -> Some page
-                      | _ -> None
-                    in
-                    Async.bind
-                      (show ~overlay:(Option.is_some overlay) env ~status ~headers ~fallback plan.layers (fun () ->
-                           Option.value overlay ~default:plan.page))
-                      (live_checked env fallback ~path)))))
+        | None when not (keeps env rules r ~status) -> page_or_error (fresh env)
+        | None -> (
+            let key = kept_key env r in
+            match Option.bind (Kept.find key) with_nonce with
+            | Some { headers; body; _ } -> reply { status; headers; body = String body }
+            | None -> page_or_error (kept_render env ~path ~key fresh))))
 
 let is_form ct =
   Server.media_type ct = Some "application/x-www-form-urlencoded" || Option.is_some (Option.bind ct Multipart.boundary)
@@ -1313,6 +1418,11 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
   let path, query = Router.split_target r.target in
   Live_server.use_log node (log config);
   Live_server.use_events node config.on_event;
+  let watch = { on = false; read = false; failed = false } in
+  let watched f x =
+    if watch.on then watch.read <- true;
+    f x
+  in
   let timing = match config.dev with Some _ -> Some (ref []) | None -> None in
   let emit =
     match (config.on_event, timing) with
@@ -1322,7 +1432,11 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
           (fun event ->
             Option.iter (fun t -> t := event :: !t) timing;
             match handler with
-            | Some f -> ( try f event with e -> log_quietly config `Error ("on_event raised: " ^ Host.exn_to_string e))
+            | Some f ->
+                let on = watch.on in
+                watch.on <- false;
+                (try f event with e -> log_quietly config `Error ("on_event raised: " ^ Host.exn_to_string e));
+                watch.on <- on
             | None -> ())
   in
   let live_used = ref false in
@@ -1331,15 +1445,20 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       meth = r.meth;
       path;
       target = r.target;
-      header = r.header;
+      header = watched r.header;
       body = r.body;
-      session = r.session;
-      log = log_quietly config;
+      session = watched r.session;
+      log =
+        (fun level message ->
+          (match level with `Error when watch.on -> watch.failed <- true | _ -> ());
+          log_quietly config level message);
       live =
         (fun name key ->
           live_used := true;
           Live_server.ssr_state ~sleep node context name key);
       backend = Some r.backend;
+      invalidated = ref [];
+      queries = ref [];
       base = config.base;
     }
   in
@@ -1348,6 +1467,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       config;
       sleep;
       head_only = (match r.meth with `HEAD -> true | _ -> false);
+      bot =
+        (match r.header "user-agent" with
+        | Some agent ->
+            let agent = String.lowercase_ascii agent in
+            List.exists (mentions agent) config.bots
+        | None -> false);
       navigate =
         (match r.header "yuka-navigate" with
         | Some v -> Some (List.filter (fun k -> k <> "") (String.split_on_char ' ' v))
@@ -1372,6 +1497,9 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       node;
       live_used;
       emit;
+      watch;
+      keeping = false;
+      nonce = None;
     }
   in
   let parts = String.split_on_char '/' path in
@@ -1419,11 +1547,15 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
                           {
                             status = 200;
                             headers =
-                              [ ("content-type", "text/css; charset=utf-8"); ("cache-control", immutable) ];
+                              [ ("content-type", "text/css; charset=utf-8"); ("cache-control", immutable.control) ];
                             body = String text;
                           }
                     | None -> reply (asset_miss ()))
                 | _ -> reply (method_not_allowed "GET, HEAD"))
+        | "img" :: rest -> (
+            match config.images with
+            | None -> reply (asset_miss ())
+            | Some dir -> static (fun () -> serve_file r.meth ~root:dir ~headers:[ ("cache-control", immutable.control) ] rest))
         | "app" :: rest -> (
             match config.assets with
             | None -> reply (asset_miss ())
@@ -1431,8 +1563,8 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
                 static (fun () ->
                     let headers =
                       match file_path rest with
-                      | Some p when assets.immutable p -> [ ("cache-control", immutable) ]
-                      | _ -> [ ("cache-control", no_cache) ]
+                      | Some p when assets.immutable p -> [ ("cache-control", immutable.control) ]
+                      | _ -> [ ("cache-control", no_cache.control) ]
                     in
                     serve_file r.meth ~root:assets.dir ~headers rest))
         | _ -> reply (asset_miss ()))
@@ -1606,6 +1738,56 @@ let links html =
   in
   scan 0 []
 
+let sitemap_text site paths =
+  let b = Buffer.create 256 in
+  Buffer.add_string b
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+  List.iter
+    (fun path ->
+      Buffer.add_string b "<url><loc>";
+      String.iter
+        (function
+          | '&' -> Buffer.add_string b "&amp;"
+          | '<' -> Buffer.add_string b "&lt;"
+          | '>' -> Buffer.add_string b "&gt;"
+          | '"' -> Buffer.add_string b "&quot;"
+          | '\'' -> Buffer.add_string b "&apos;"
+          | c when c <= ' ' || c >= '\127' -> Buffer.add_string b (Printf.sprintf "%%%02X" (Char.code c))
+          | c -> Buffer.add_char b c)
+        (site ^ path);
+      Buffer.add_string b "</loc></url>\n")
+    paths;
+  Buffer.add_string b "</urlset>\n";
+  Buffer.contents b
+
+let sitemap ~site =
+  let site = if String.ends_with ~suffix:"/" site then String.sub site 0 (String.length site - 1) else site in
+  let after n s = String.sub s n (String.length s - n) in
+  let port = function
+    | "" -> true
+    | rest ->
+        let digits = after 1 rest in
+        rest.[0] = ':'
+        && String.for_all (function '0' .. '9' -> true | _ -> false) digits
+        && (match int_of_string_opt digits with Some n -> n > 0 && n < 65536 | None -> false)
+  in
+  let authority text =
+    let name, rest, allowed =
+      match String.index_opt text ']' with
+      | Some i when text.[0] = '[' ->
+          (String.sub text 1 (i - 1), after (i + 1) text, function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' | ':' | '.' -> true | _ -> false)
+      | _ ->
+          let i = Option.value (String.index_opt text ':') ~default:(String.length text) in
+          ( String.sub text 0 i,
+            after i text,
+            function '?' | '#' | '/' | '\\' | '@' | '[' | ']' -> false | c -> c > ' ' && c < '\127' )
+    in
+    name <> "" && String.for_all allowed name && port rest
+  in
+  let origin prefix = String.starts_with ~prefix site && authority (after (String.length prefix) site) in
+  if origin "https://" || origin "http://" then Ok (sitemap_text site)
+  else Error (Printf.sprintf "Yuka.Server.Prerender.sitemap: site %S is not an http or https origin" site)
+
 let missing_page config (App a) ~sleep =
   let config = prerendering config in
   let env =
@@ -1613,6 +1795,7 @@ let missing_page config (App a) ~sleep =
       config;
       sleep;
       head_only = false;
+      bot = false;
       navigate = None;
       overlay = false;
       build = build_id config (App a);
@@ -1627,6 +1810,9 @@ let missing_page config (App a) ~sleep =
       node = Live_server.main ();
       live_used = ref false;
       emit = None;
+      watch = { on = false; read = false; failed = false };
+      keeping = false;
+      nonce = None;
     }
   in
   not_found_page env a.missing "/404.html"

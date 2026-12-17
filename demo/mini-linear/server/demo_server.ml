@@ -63,11 +63,13 @@ let () =
   let interface = ref "localhost" in
   let js_dir = ref (Filename.concat here "../client/out") in
   let static_dir = ref (Filename.concat here "../static") in
+  let image_dir = ref (Filename.concat here "../shared/img") in
   let manifest = ref (Filename.concat here "../client/yuka_islands.json") in
   let metafile = ref (Filename.concat here "../client/meta.json") in
   let bundle = ref false in
   let prerender = ref "" in
   let prerendered = ref "" in
+  let site = ref "" in
   let second = ref 0 in
   let bus = ref "memory" in
   let base = ref "" in
@@ -105,7 +107,9 @@ let () =
       ("--manifest", Arg.Set_string manifest, "Island manifest (yuka_islands.json)");
       ("--metafile", Arg.Set_string metafile, "esbuild metafile, with --bundle");
       ("--static-dir", Arg.Set_string static_dir, "Directory of style.css");
+      ("--image-dir", Arg.Set_string image_dir, "Directory that yuka assets wrote");
       ("--prerender", Arg.Set_string prerender, "Write the prerendered pages to DIR and exit");
+      ("--site", Arg.Set_string site, "With --prerender: the origin of the site, such as https://example.com; also write sitemap.xml");
       ("--prerendered", Arg.Set_string prerendered, "Serve the prerendered pages of DIR");
       ("--base", Arg.Set_string base, "Serve the app under this path prefix, as /mini-linear, and the list of demos at every other path (default: none)");
       ("--async-feed", Arg.Set_string async_feed, "With --base: directory of the Async demo (client/ and static/), served under /async-feed");
@@ -127,7 +131,7 @@ let () =
         "The data starts again from the seed when it is older than this many days (default: $YUKA_DEMO_RESET_DAYS, or 7)" );
     ]
     (fun _ -> ())
-    "demo_server [--port N] [--interface ADDRESS] [--bundle] [--prerender DIR] [--prerendered DIR] [--base PREFIX]";
+    "demo_server [--port N] [--interface ADDRESS] [--bundle] [--prerender DIR [--site URL]] [--prerendered DIR] [--base PREFIX]";
   let manifest = read_file !manifest in
   let client = Filename.concat !js_dir "demo/mini-linear/client" in
   let assets =
@@ -187,7 +191,7 @@ let () =
         ~head:
           ({|<link rel="icon" type="image/svg+xml" href="|}
           ^ base ^ {|/static/favicon.svg">|} ^ theme_script ^ Demo_shared.Code_style.head)
-        ~styles:[ base ^ "/static/style.css"; base ^ "/static/markdown.css" ] ~css:Demo_app.Yuka_css.sheets
+        ~styles:[ base ^ "/static/style.css"; base ^ "/static/markdown.css" ] ~css:Demo_app.Yuka_css.sheets ~images:!image_dir
         ~dev:(!prerender = "" && Sys.getenv_opt "YUKA_DEV" = Some "1")
         ~csp:`Hash ()
     with
@@ -217,7 +221,7 @@ let () =
   end;
   let app = Demo_app.Yuka_routes.app in
   if !prerender <> "" then (
-    match Lwt_main.run (Yuka_dream.prerender ~out:!prerender config app) with Ok () -> () | Error message -> stop message)
+    match Lwt_main.run (Yuka_dream.prerender ?site:(if !site = "" then None else Some !site) ~out:!prerender config app) with Ok () -> () | Error message -> stop message)
   else if !second = 0 then
     Dream.run ~interface:!interface ~port:!port @@ Dream.logger @@ with_index index ((config, refresh_store base @@ late_script @@ Dream.set_secret !secret
     @@ Dream.cookie_sessions @@ Yuka_dream.handler config app) :: others)

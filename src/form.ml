@@ -238,12 +238,9 @@ let make (type i o f) ~(action : (i, o, f) action) ?(key = "") ?run ?on_ok ~(chi
           ended ();
           let fields = Bridge.fields body in
           let result = Bridge.of_response status fields in
-          (match (result, fields) with
-          | Ok _, Some fields ->
-              !Platform.acted ();
-              !Platform.live_mark fields
-          | _ -> ());
-          answer settle result)
+          match (result, fields) with
+          | Ok _, Some fields -> Platform.succeeded fields (fun () -> answer settle result)
+          | _ -> answer settle result)
         (fun cancelled m ->
           ended ();
           answer settle (Error (Status.Network (if cancelled then "cancelled" else m))))

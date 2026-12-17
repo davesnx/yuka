@@ -4,7 +4,7 @@ module App = Cycle_server.App
 
 type reply = { status : int; headers : (string * string) list; body : string }
 
-let files = [ ("pre/plain/index.html", "prerendered plain"); ("js/app/main.js", "main"); ("pub/s.css", "css"); ("b/bundle/chunk-X1.js", "c"); ("b/bundle/main.js", "m") ]
+let files = [ ("pre/plain/index.html", "prerendered plain"); ("js/app/main.js", "main"); ("pub/s.css", "css"); ("b/bundle/chunk-X1.js", "c"); ("b/bundle/main.js", "m"); ("img/a-1234.png", "png") ]
 let file_calls = ref []
 let body_read = ref 0
 let body_calls = ref 0
@@ -276,6 +276,22 @@ let assets =
         Alcotest.(check (list string)) "no file asked" [] !file_calls;
         Alcotest.(check (list (pair string string)))
           "css_files" [ ("_yuka/css/a-1234.css", ".a_1234{}") ] (Server.Prerender.css_files config) );
+    ( "images are served immutable, a missing one is 404 no-store",
+      fun () ->
+        let config = config_with ~assets:modules ~images:"img" () in
+        let r = get ~config "/_yuka/img/a-1234.png" in
+        check_status r 200;
+        Alcotest.(check string) "body" "png" r.body;
+        check_header r "cache-control" [ "public, max-age=31536000, immutable" ];
+        let r = get ~config "/_yuka/img/b-1234.png" in
+        check_status r 404;
+        check_header r "cache-control" [ "no-store" ];
+        let r = get ~config "/_yuka/img/%2e%2e/secret" in
+        check_status r 404;
+        let r = get ~config:(config_with ()) "/_yuka/img/a-1234.png" in
+        check_status r 404;
+        Alcotest.(check (list (pair string string)))
+          "served_dirs" [ ("/_yuka/app", "js"); ("/_yuka/img", "img") ] (Server.Prerender.served_dirs config) );
     ( "css names are decoded, other methods are 405, bad names are refused",
       fun () ->
         let config = config_with ~css:[ ("a b.css", "x") ] () in
@@ -432,6 +448,31 @@ let prerender =
           [ "/a"; "/b&c"; "/"; "/caf%C3%A9"; "/c/d"; "/eA"; "/f\xc3\xa9&bogus;&amp" ]
           (Server.Prerender.links
              {|<a href="/a?x=1#y"></a><a href="//evil.com/x"></a><a href="https://e.com/"></a><a href="/b&amp;c"></a><link href="/"><a href="/a"><a href="#top"><a href="/caf%C3%A9"><a href="&#x2F;c&#47;d"><a href="/e&#X41;"><a href="/f&#233;&bogus;&amp;amp">|}) );
+    ( "sitemap of paths",
+      fun () ->
+        let printed site paths = Result.get_ok (Server.Prerender.sitemap ~site) paths in
+        Alcotest.(check string) "sitemap"
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+           <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
+           <url><loc>https://e.com/</loc></url>\n\
+           <url><loc>https://e.com/b&amp;c</loc></url>\n\
+           <url><loc>https://e.com/caf%C3%A9</loc></url>\n\
+           <url><loc>https://e.com/a%20b&apos;&lt;&gt;&quot;</loc></url>\n\
+           </urlset>\n"
+          (printed "https://e.com/" [ "/"; "/b&c"; "/caf\xc3\xa9"; "/a b'<>\"" ]);
+        Alcotest.(check string) "no paths"
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+           <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
+           </urlset>\n"
+          (printed "https://e.com" []);
+        List.iter
+          (fun site -> check_true site (Result.is_error (Server.Prerender.sitemap ~site)))
+          [ "example.com"; "https://"; "ftp://example.com"; "https://example.com/?a"; "https://example.com/a"; "https://exa mple.com";
+            "https://example.com:abc"; "https://example.com:"; "https://example.com:0"; "https://example.com:65536"; "https://example.com:80:80";
+            "https://example.com:0x50"; "https://:80"; "https://me@example.com"; "https://[::1"; "https://[]"; "https://[::1]x"; "https://[::1]:abc" ];
+        List.iter
+          (fun site -> check_true site (Result.is_ok (Server.Prerender.sitemap ~site)))
+          [ "https://example.com:8443"; "http://localhost:80/"; "https://[::1]"; "https://[2001:db8::1]:8443" ] );
     ( "file of a path",
       fun () ->
         List.iter
@@ -1218,6 +1259,47 @@ let render =
         check_true "error page" (contains r.body "error page");
         check_true "no message" (not (contains r.body "secret"));
         Alcotest.(check (list string)) "log" [ "Failure(\"shell secret\")" ] !logged );
+    ( "a bot gets the settled page, a person gets the stream",
+      fun () ->
+        let settled agent =
+          let a = Past.handler config Cycle_server.Yuka_routes.app (request ~headers:[ ("User-Agent", agent) ] "/slow") in
+          let pending = Async.status a = Async.Pending in
+          App.finish_slow "ready";
+          match Async.status a with
+          | Async.Done r ->
+              check_status r 200;
+              check_true "doctype" (String.starts_with ~prefix:"<!DOCTYPE html>" r.body);
+              check_true "end" (String.ends_with ~suffix:"</body></html>" r.body);
+              check_true "filled" (contains r.body "ready");
+              pending && (not (contains r.body "wait")) && (not (contains r.body "__yukaFill"))
+              && not (contains r.body "data-yuka-fill")
+          | _ -> Alcotest.fail "not done"
+        in
+        check_true "googlebot" (settled "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)");
+        check_true "bingbot" (settled "Mozilla/5.0 (compatible; bingbot/2.0)");
+        check_true "browser streams"
+          (not (settled "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"));
+        let a = Past.handler config Cycle_server.Yuka_routes.app (request "/slow") in
+        App.finish_slow "ready";
+        match Async.status a with
+        | Async.Done r -> check_true "no agent streams" (contains r.body "<template data-yuka-fill")
+        | _ -> Alcotest.fail "not done" );
+    ( "bots of the config replace the default list",
+      fun () ->
+        let config = config_with ~assets:modules ~bots:[ "MyCrawler" ] () in
+        let body agent =
+          let a = Past.handler config Cycle_server.Yuka_routes.app (request ~headers:[ ("User-Agent", agent) ] "/slow") in
+          App.finish_slow "ready";
+          match Async.status a with Async.Done r -> r.body | _ -> Alcotest.fail "not done"
+        in
+        check_true "own pattern, any case" (not (contains (body "mycrawler/1.0") "data-yuka-fill"));
+        check_true "default pattern off" (contains (body "Googlebot/2.1") "data-yuka-fill");
+        let config = config_with ~assets:modules ~bots:[] () in
+        let a = Past.handler config Cycle_server.Yuka_routes.app (request ~headers:[ ("User-Agent", "Googlebot/2.1") ] "/slow") in
+        App.finish_slow "ready";
+        match Async.status a with
+        | Async.Done r -> check_true "empty list streams" (contains r.body "data-yuka-fill")
+        | _ -> Alcotest.fail "not done" );
     ( "Yuka-Navigate gives the settled document",
       fun () ->
         let a = call (request ~headers:[ ("Yuka-Navigate", "1") ] "/slow") in
@@ -2688,6 +2770,11 @@ let based =
       fun () ->
         ignore (config_with ~base:"/made" ());
         Alcotest.(check string) "a config with a base" "/made/x" (Yuka.Router.url "/x");
+        let image = { Yuka.Image.src = "/_yuka/img/a-1.png"; width = 2; height = 1; srcset = [ ("/_yuka/img/a-1.png", 2) ] } in
+        check_true "the URLs of an image"
+          (contains
+             (Yuka.Private.render_html (fun () -> Yuka.Private.node (Yuka.Img.make ~src:image ~alt:"" ())))
+             {|<img src="/made/_yuka/img/a-1.png" alt="" width="2" height="1" srcset="/made/_yuka/img/a-1.png 2w"|});
         ignore (get_based "/demo/lux/plain");
         Alcotest.(check string) "a request of another config does not change it" "/made/x" (Yuka.Router.url "/x");
         ignore (config_with ());
@@ -2980,6 +3067,172 @@ module Upgrading = Server.Adapter.Make (struct
     Async.return { status = 101; headers = []; body = "" }
 end)
 
+let kept =
+  let renders f =
+    let before = !App.kept_loads in
+    let r = f () in
+    (r, !App.kept_loads - before)
+  in
+  let visit ?config ?meth ?headers target = renders (fun () -> get ?config ?meth ?headers target) in
+  let loads ?config target = snd (visit ?config target) in
+  let product n = Cycle_shared.Routes.href (Kept { n }) in
+  let fresh () = List.iter (fun n -> Server.revalidate (product n)) [ 0; 1; 2; 3 ] in
+  [
+    ( "the next request for a kept page does not run its loader",
+      fun () ->
+        fresh ();
+        let first, n = visit "/kept/1" in
+        Alcotest.(check int) "first" 1 n;
+        check_status first 200;
+        check_true "body" (contains first.body "product 1");
+        check_header first "cache-control" [ "no-cache" ];
+        let second, n = visit "/kept/1" in
+        Alcotest.(check int) "second" 0 n;
+        Alcotest.(check string) "same body" first.body second.body;
+        Alcotest.(check (list (pair string string))) "same headers" first.headers second.headers;
+        let head, n = visit ~meth:`HEAD "/kept/1" in
+        Alcotest.(check int) "HEAD" 0 n;
+        Alcotest.(check string) "HEAD body" "" head.body;
+        Alcotest.(check int) "another query" 1 (loads "/kept/1?x=1");
+        let nav = [ ("Yuka-Navigate", "root") ] in
+        let first, n = visit ~headers:nav "/kept/1" in
+        Alcotest.(check int) "a navigation" 1 n;
+        let second, n = visit ~headers:nav "/kept/1" in
+        Alcotest.(check int) "the next navigation" 0 n;
+        Alcotest.(check string) "same navigation body" first.body second.body );
+    ( "revalidate drops the answers of one path",
+      fun () ->
+        fresh ();
+        List.iter (fun target -> ignore (visit target)) [ "/kept/1"; "/kept/1?x=1"; "/kept/2" ];
+        Server.revalidate (product 1);
+        Alcotest.(check int) "another path" 0 (loads "/kept/2");
+        Alcotest.(check int) "the path" 1 (loads "/kept/1");
+        Alcotest.(check int) "with a query" 1 (loads "/kept/1?x=1") );
+    ( "an action that invalidates a query drops the pages that ran it with that input",
+      fun () ->
+        fresh ();
+        ignore (visit "/kept/1");
+        ignore (visit "/kept/2");
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "application/json"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body:"1" "/_yuka/action/restock"
+        in
+        check_status r 200;
+        Alcotest.(check int) "same input" 1 (loads "/kept/1");
+        Alcotest.(check int) "another input" 0 (loads "/kept/2") );
+    ( "a page that reads the session is sent and not kept",
+      fun () ->
+        let r, _ = visit "/kept-private" in
+        check_true "page" (contains r.body "cycle-session");
+        check_true "warning" (List.exists (fun m -> contains m "page /kept-private reads the request") !logged);
+        Alcotest.(check int) "again" 1 (loads "/kept-private") );
+    ( "an event handler that reads the request does not stop a page from being kept",
+      fun () ->
+        fresh ();
+        let config =
+          config_with ~assets:modules
+            ~on_event:(function
+              | Render_end { request; _ } -> ignore (Server.Request.header request "traceparent")
+              | _ -> ())
+            ()
+        in
+        ignore (visit ~config "/kept/1");
+        Alcotest.(check int) "kept" 0 (loads ~config "/kept/1") );
+    ( "a page with a failed query is not kept",
+      fun () ->
+        fresh ();
+        App.stock_level := Error "database down";
+        let r, _ = visit "/kept/1" in
+        App.stock_level := Ok 5;
+        check_true "sent" (contains r.body "no stock");
+        let r, n = visit "/kept/1" in
+        Alcotest.(check int) "renders again" 1 n;
+        check_true "recovered" (contains r.body "stock 5") );
+    ( "a drop during the render keeps nothing",
+      fun () ->
+        fresh ();
+        let a = call (request "/kept/0") in
+        check_true "pending" (Async.status a = Async.Pending);
+        Server.revalidate "/elsewhere";
+        List.iter (fun f -> f ()) !App.waiting;
+        (match Async.status a with Async.Done r -> check_status r 200 | _ -> Alcotest.fail "not done");
+        let _, n = renders (fun () -> call (request "/kept/0")) in
+        Alcotest.(check int) "renders again" 1 n );
+    ( "each answer of a kept page has its own nonce",
+      fun () ->
+        fresh ();
+        let config = config_with ~assets:modules ~csp:`Nonce () in
+        let nonce () =
+          let r = get ~config "/kept/1" in
+          let policy = List.hd (header r "content-security-policy") in
+          let from = index policy "'nonce-" + 7 in
+          let nonce = String.sub policy from 32 in
+          let part = {|nonce="|} in
+          check_true "the script has the nonce" (contains r.body (part ^ nonce ^ {|"|}));
+          Alcotest.(check int) "no other nonce" (count r.body part) (count r.body (part ^ nonce));
+          nonce
+        in
+        let first = nonce () in
+        let second, n = renders nonce in
+        let third, m = renders nonce in
+        Alcotest.(check int) "kept" 0 (n + m);
+        check_true "different" (first <> second && second <> third && first <> third) );
+    ( "keep_bytes drops the oldest page first",
+      fun () ->
+        fresh ();
+        let probe, _ = visit "/kept/1" in
+        fresh ();
+        let config = config_with ~assets:modules ~keep_bytes:((2 * String.length probe.body) - 1) () in
+        ignore (visit ~config "/kept/1");
+        ignore (visit ~config "/kept/2");
+        Alcotest.(check int) "newest" 0 (loads ~config "/kept/2");
+        Alcotest.(check int) "oldest" 1 (loads ~config "/kept/1");
+        let config = config_with ~assets:modules ~keep_bytes:1 () in
+        ignore (visit ~config "/kept/3");
+        Alcotest.(check int) "too large" 1 (loads ~config "/kept/3") );
+    ( "each config keeps its own pages",
+      fun () ->
+        fresh ();
+        let first = config_with ~head:"<meta name=\"a\">" () and second = config_with ~head:"<meta name=\"b\">" () in
+        ignore (visit ~config:first "/kept/1");
+        let r, n = visit ~config:second "/kept/1" in
+        Alcotest.(check int) "renders" 1 n;
+        check_true "its own head" (contains r.body "<meta name=\"b\">" && not (contains r.body "<meta name=\"a\">"));
+        Alcotest.(check int) "the first is still kept" 0 (loads ~config:first "/kept/1") );
+    ( "keep_bytes counts the inputs of the queries of a page",
+      fun () ->
+        fresh ();
+        App.label_input := String.make 10_000 'x';
+        Fun.protect ~finally:(fun () -> App.label_input := "") @@ fun () ->
+        let probe, _ = visit "/kept/1" in
+        fresh ();
+        let config = config_with ~assets:modules ~keep_bytes:(String.length probe.body + 5_000) () in
+        ignore (visit ~config "/kept/1");
+        Alcotest.(check int) "not kept" 1 (loads ~config "/kept/1") );
+    ( "a page whose first nonce could not be read is not kept",
+      fun () ->
+        fresh ();
+        let held = ref [] in
+        let release () =
+          List.iter Unix.close !held;
+          held := []
+        in
+        let on_event : Server.event -> unit = function Loaders _ -> release () | _ -> () in
+        let config = config_with ~assets:modules ~csp:`Nonce ~on_event () in
+        (try
+           while true do
+             held := Unix.dup Unix.stdin :: !held
+           done
+         with Unix.Unix_error (Unix.EMFILE, _, _) -> ());
+        let nonce r = List.hd (header r "content-security-policy") in
+        let first, _ = Fun.protect ~finally:release (fun () -> visit ~config "/kept/1") in
+        check_status first 200;
+        let second, n = visit ~config "/kept/1" in
+        Alcotest.(check int) "renders again" 1 n;
+        check_true "another nonce" (nonce first <> nonce second) );
+  ]
+
 let events =
   let seen = ref [] in
   let on_event e = seen := e :: !seen in
@@ -3199,5 +3452,6 @@ let () =
       ("csp", cases csp);
       ("i18n", cases i18n);
       ("events", cases events);
+      ("kept pages", cases kept);
       ("actions added last", cases added_last);
     ]

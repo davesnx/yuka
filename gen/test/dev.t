@@ -9,6 +9,7 @@ Arguments:
     islands  Write the island registry or manifest of the island libraries
     css      Write the module with the sheets of every [%yuka.css] declaration
     i18n     Write the module of typed message functions, one module per locale
+    assets   Copy images with a hash in the name and write their module of sizes
     dev      Rebuild in watch mode, restart the server and reload the browser
   
   yuka COMMAND --help shows the options of a command.

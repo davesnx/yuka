@@ -259,7 +259,7 @@ val run :
     does, and when [workers] is less than 1. *)
 
 val prerender :
-  out:string -> Yuka.Server.config -> Yuka.Server.app -> (unit, string) result Lwt.t
+  ?site:string -> out:string -> Yuka.Server.config -> Yuka.Server.app -> (unit, string) result Lwt.t
 (** Writes the pages of the app to the directory [out], with no socket:
 
     - It starts from [Yuka.Server.Prerender.seeds] and renders each path
@@ -276,6 +276,11 @@ val prerender :
       ([Yuka.Server.Prerender.target]) and follows only links under it
       ([Yuka.Server.Prerender.path]); file names do not have the base, so
       [out] is the site to serve at the base.
+    - With [site], the origin of the site such as [https://example.com],
+      it writes [sitemap.xml] ([Yuka.Server.Prerender.sitemap]) with each
+      HTML page that it wrote, in the order of the crawl. Files that are
+      not HTML ([feed.xml]) and [404.html] are not in it. When a page of
+      the app is [/sitemap.xml], that page stays, and a warning is printed.
 
     A request of a prerender has no headers, no session and no CSRF token.
     It renders with [Yuka.Server.Prerender.config]: dev mode is off, and a
@@ -285,7 +290,7 @@ val prerender :
     not read. Files already in [out] are replaced; running it twice gives
     the same files. Gives [Error] with a message that names the directory,
     and writes nothing, when [out] is inside a directory of
-    [Yuka.Server.Prerender.served_dirs].
+    [Yuka.Server.Prerender.served_dirs], or when [site] is not an origin.
 
     {!handler} with [prerendered] set to [out] serves the pages it wrote. *)
 

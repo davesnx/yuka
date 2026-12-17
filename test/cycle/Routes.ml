@@ -78,6 +78,9 @@ let routes =
       Router.get Feed ~path:"/feed.xml" ~handler:App.Api.feed
         ~prerender:true;
       Router.get Later ~path:"/later" ~handler:App.Api.later;
+      Router.route Kept ~path:"/kept/:n<int>" ~page:App.Pages.kept ~loader:App.Loaders.kept ~cache:(keep no_cache);
+      Router.route Kept_private ~path:"/kept-private" ~page:App.Pages.kept_private
+        ~loader:App.Loaders.kept_private ~cache:(keep no_cache);
       Router.delete Clear_feed ~path:"/feed.xml"
         ~handler:App.Api.clear;
       Router.group ~path:"/:locale<I18n_shared.Messages.locale>"

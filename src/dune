@@ -24,6 +24,7 @@
   island
   json_diff
   json_patch
+  kept
   live_server
   multipart
   navigation

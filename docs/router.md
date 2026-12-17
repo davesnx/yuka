@@ -297,7 +297,8 @@ Rules, on any node except a redirect. `Router.post`, `Router.put`,
   [Security](security.md)).
 - `~cache`: `no_store`, `no_cache`, `private_cache ~max_age:5`
   or `public ~max_age:60 ()` (with an optional `~s_max_age`). The
-  nearest one wins.
+  nearest one wins. `keep c` sends the `Cache-Control` of `c` and keeps the
+  rendered page in the server (see [Kept pages](#kept-pages)).
 - `~prerender:true`: the prerender step can write the page as a static
   file (see `Yuka.Server.Prerender`).
 - `~cross_origin:true`, on `Router.post`, `Router.put`, `Router.patch` and
@@ -1013,6 +1014,47 @@ allow the rule under a `Content-Security-Policy`, see
 
 A prefetch runs the guards and loaders of the page for a link that the
 user may never click: they must have no side effects.
+
+## Kept pages
+
+A `keep` cache rule keeps the rendered page in the server process. The
+first request renders it, and the next ones get the kept answer until
+something drops it. Use it for pages that change only when their data
+changes, such as 50,000 product pages:
+
+```ocaml
+(* Routes.ml *)
+Router.route Product ~path:"/product/:id<string>" ~page:Pages.product
+  ~loader:Loaders.product ~cache:(keep no_cache)
+
+(* when the product changes *)
+Yuka.Server.revalidate (Routes.href (Product { id }))
+```
+
+- `Yuka.Server.revalidate url` drops the kept answers of a path, for every
+  query string.
+- `Yuka.Server.Action.invalidate request ~input query` also drops each
+  kept page that ran this query in its render, with `Yuka.Remote.make` or
+  `Yuka.Action.call` (see [Data](data.md)). What a loader reads is not
+  seen, also when it calls the query with `Yuka.Action.call`: for data of
+  a loader, use `revalidate`.
+- The guards run for each request. The loaders and the page run only when
+  there is no kept answer. The answer is settled, not streamed.
+- A kept page must be the same for every user. When its loaders or the
+  page read a header, a cookie or the session, or render a
+  `Yuka.Live.make`, the answer is sent but not kept, and the server logs a
+  warning one time for the path. The request of the server
+  (`Yuka_server.request`) is not checked: do not read it in a kept page.
+- An answer that is not a 200, that logs an error, or that reaches the
+  `~timeout` of the config is not kept. Nor is one whose render started
+  before a drop.
+- With `~csp`, each answer of a kept page has its own nonce.
+- `Yuka.Server.config ~keep_bytes` (default 64 MiB) bounds the kept pages
+  of a process. The oldest are dropped first.
+- Nothing is kept with `~dev:true` or in a prerender.
+- Each process has its own kept pages, and a drop reaches only the process
+  that runs it. With many servers, call `revalidate` on each, or use a
+  shared cache such as a CDN with `public ~s_max_age`.
 
 ## Limitations
 

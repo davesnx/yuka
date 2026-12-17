@@ -70,6 +70,13 @@ let hole_attr_unchecked name f =
   Dynamic (name, f)
 let on name handler = Handler (name, handler)
 
+let prop name codec f =
+  let lower = Host.lowercase name in
+  if (not (Url.valid_name name)) || lower = "innerhtml" || lower = "outerhtml" then
+    invalid_arg ("Yuka: refused property name " ^ name);
+  Client.use_props ();
+  Dynamic ("/" ^ name, fun () -> if Host.in_browser then Some (Json.to_string (Codec.encode codec (f ()))) else None)
+
 let each_array ?(equal = Signal.same) ~key items render =
   Kind.of_node (Each { items; key; equal; render = Kind.fn render })
 
@@ -224,4 +231,24 @@ module Show = struct
            | `Data d -> Kind.to_node (Scheduler.untrack (fun () -> children d))
            | `Loading -> Kind.to_node loading
            | `Failed e -> Kind.to_node (Scheduler.untrack (fun () -> failed e))))
+end
+
+module Image = struct
+  type t = { src : string; width : int; height : int; srcset : (string * int) list }
+end
+
+module Img = struct
+  let make ~(src : Image.t) ~alt ?sizes ?(loading = `Lazy) ?class_ () =
+    let srcset =
+      match src.srcset with
+      | [] -> []
+      | set -> [ attr "srcset" (String.concat ", " (List.map (fun (url, w) -> Site.url url ^ " " ^ string_of_int w ^ "w") set)) ]
+    in
+    let optional name = function Some v -> [ attr name v ] | None -> [] in
+    element "img"
+      ([ attr "src" (Site.url src.src); attr "alt" alt; attr "width" (string_of_int src.width); attr "height" (string_of_int src.height) ]
+      @ srcset @ optional "sizes" sizes
+      @ [ attr "loading" (match loading with `Lazy -> "lazy" | `Eager -> "eager"); attr "decoding" "async" ]
+      @ optional "class" class_)
+      []
 end

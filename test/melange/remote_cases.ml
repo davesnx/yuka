@@ -138,6 +138,27 @@ let in_effect call =
 
 let async =
   [
+    ( "remote: an invalidation before the first use makes the embedded answer old",
+      fun finish ->
+        Yuka.stop ();
+        setup_fetch false;
+        State.set input "early";
+        set_body "";
+        Yuka.render ~islands:(runtime_registry []) ~navigation:false ();
+        ignore (Action.call mutation "x");
+        respond 0 200 {|{"ok":"X","invalidate":[["q","early"]]}|};
+        after_ms 10 (fun () ->
+            Yuka.stop ();
+            set_body (island_html ~shown:"ready A" ~answer:(answer_for "early" {|{"ok":"A"}|}) ());
+            start ();
+            after_ms 10 (fun () ->
+                let sent = fetches () in
+                if sent > 1 then respond 1 200 {|{"ok":"B"}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "requests" "2" (string_of_int sent);
+                        check "the new answer" "ready B" (shown ());
+                        Yuka.stop ())))) );
     ( "action: a query call in Effect.after whose input changes twice: only the latest answer is written",
       fun finish ->
         fresh_calls ();
@@ -365,6 +386,46 @@ let async =
             check "no fetch" "0" (string_of_int (fetches ()));
             check "ready" "ready L" (shown_late ());
             Yuka.stop ()) );
+    ( "remote: a mutation answer that names a query and an input sends that query again once",
+      fun finish ->
+        fresh_calls ();
+        let a, _ = with_owner (fun () -> Remote.make query (fun () -> "s")) in
+        let _ = with_owner (fun () -> Remote.make query (fun () -> "s")) in
+        let other, _ = with_owner (fun () -> Remote.make query (fun () -> "u")) in
+        respond 0 200 {|{"ok":"S"}|};
+        respond 1 200 {|{"ok":"U"}|};
+        after_ms 10 (fun () ->
+            let called = Action.call mutation "x" in
+            respond 2 200 ({|{"ok":"X","invalidate":[["|} ^ Action.name query ^ {|","s"],["nobody"]]}|});
+            after_ms 10 (fun () ->
+                let sent = fetches () in
+                let body = if sent > 3 then fetch_body 3 else "none" in
+                if sent > 3 then respond 3 200 {|{"ok":"S2"}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "mutation" "X" (call_text (Async.status called));
+                        check "one request" "4" (string_of_int sent);
+                        check "input" {|"s"|} body;
+                        check "the named input" "ready S2" (show (State.get (Remote.state a)));
+                        check "another input" "ready U" (show (State.get (Remote.state other)));
+                        Yuka.stop ())))) );
+    ( "remote: a mutation answer that names a float input sends that query again",
+      fun finish ->
+        fresh_calls ();
+        let scaled = Action.query ~name:"scaled" ~input:Codec.float ~output:Codec.string in
+        let a, _ = with_owner (fun () -> Remote.make scaled (fun () -> 1.)) in
+        respond 0 200 {|{"ok":"one"}|};
+        after_ms 10 (fun () ->
+            ignore (Action.call mutation "x");
+            respond 1 200 {|{"ok":"X","invalidate":[["scaled",1.0]]}|};
+            after_ms 10 (fun () ->
+                let sent = fetches () in
+                if sent > 2 then respond 2 200 {|{"ok":"two"}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "requests" "3" (string_of_int sent);
+                        check "the new answer" "ready two" (show (State.get (Remote.state a)));
+                        Yuka.stop ())))) );
     ( "remote: refetch after hydration sends a request",
       fun finish ->
         fresh ~shown:"ready A" ~answer:(answer_for "a" {|{"ok":"A"}|}) ();

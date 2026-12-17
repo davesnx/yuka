@@ -44,7 +44,8 @@ COPY --from=build /home/opam/yuka/_build/default/demo/mini-linear/server/demo_se
 COPY --from=build /home/opam/yuka/_build/default/demo/mini-linear/client/yuka_islands.json /app/client/yuka_islands.json
 COPY --from=bundle /yuka/_build/default/demo/mini-linear/client/meta.json /app/client/meta.json
 COPY --from=bundle /yuka/_build/default/demo/mini-linear/client/out/demo/mini-linear/client/bundle /app/client/out/demo/mini-linear/client/bundle
-COPY demo/mini-linear/static/style.css demo/mini-linear/static/markdown.css demo/mini-linear/static/favicon.svg demo/mini-linear/static/davesnx.jpg /app/static/
+COPY demo/mini-linear/static/style.css demo/mini-linear/static/markdown.css demo/mini-linear/static/favicon.svg /app/static/
+COPY --from=build /home/opam/yuka/_build/default/demo/mini-linear/shared/img /app/shared/img
 COPY --from=build /home/opam/yuka/_build/default/demo/async-feed/client/yuka_islands.json /app/async-feed/client/yuka_islands.json
 COPY --from=bundle /yuka/_build/default/demo/async-feed/client/meta.json /app/async-feed/client/meta.json
 COPY --from=bundle /yuka/_build/default/demo/async-feed/client/out/demo/async-feed/client/bundle /app/async-feed/client/out/demo/async-feed/client/bundle
