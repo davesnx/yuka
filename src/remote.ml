@@ -3,6 +3,7 @@ type 'o t = {
   base : 'o Status.t State.t;
   changes : ('o -> 'o) Optimistic.t State.t;
   refetch : unit -> unit;
+  loading : unit -> bool;
   committed : unit -> unit;
 }
 
@@ -122,7 +123,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
   let base, changes, state = Optimistic.make () in
   if !(Base.server_rendering ()) then begin
     on_server ~enabled q args base;
-    { state; base; changes; refetch = ignore; committed = ignore }
+    { state; base; changes; refetch = ignore; loading = (fun () -> false); committed = ignore }
   end
   else begin
     let send = send () in
@@ -130,7 +131,11 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     incr next_use;
     let id = !next_use in
     let source = Answers.source () and joined = Source.join () in
-    let loading () = State.set base (Status.Loading (Status.data (State.peek base))) in
+    let busy = ref false in
+    let run () =
+      busy := true;
+      Source.run joined (fun () -> State.set base (Status.Loading (Status.data (State.peek base))))
+    in
     let generation = ref 0 and stop = ref ignore and current = ref None and first = ref true in
     let cancel () =
       incr generation;
@@ -140,7 +145,10 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
     let finish g r =
       if g = !generation then
         Source.settle joined (fun () ->
-            if g = !generation then State.set base (decode q (Status.data (State.peek base)) r))
+            if g = !generation then begin
+              busy := false;
+              State.set base (decode q (Status.data (State.peek base)) r)
+            end)
     in
     let attempt ?(retry = retry) g input n =
       let key = Answers.key name input in
@@ -153,14 +161,14 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
         stop :=
           Host.set_timeout (retry.delay_ms 1) (fun () ->
               if g = !generation then begin
-                Source.run joined loading;
+                run ();
                 attempt g input 2
               end)
     in
     let start input ~read =
       cancel ();
       let g = !generation in
-      Source.run joined loading;
+      run ();
       if not read then attempt g input 1
       else
         Answers.read source ~stop name (Answers.key name input) (function
@@ -191,6 +199,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
           current := None;
           first := false;
           cancel ();
+          busy := false;
           let g = !generation in
           Source.settle joined (fun () -> if g = !generation then State.set base Status.Idle)
         end);
@@ -206,7 +215,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
       | Some (key, input) when wanted key ->
           cancel ();
           let g = !generation in
-          Source.run joined loading;
+          run ();
           Some (fun () -> attempt ?retry:r g input 1)
       | _ -> None
     in
@@ -217,7 +226,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
         cancel ();
         Source.leave joined;
         Host.table_set (uses ()) name (List.filter (fun u -> u != use) (listed name)));
-    { state; base; changes; refetch; committed }
+    { state; base; changes; refetch; loading = (fun () -> !busy); committed }
   end
 
 let state r = r.state
@@ -239,13 +248,14 @@ let optimistic ?commit r ~change run =
             drop ();
             r.committed ();
             let next data = match commit with Some f -> f v data | None -> change data in
+            let commit status =
+              State.set r.base status;
+              if r.loading () then r.refetch ()
+            in
             match State.peek r.base with
-            | Status.Ready { data; stale } -> State.set r.base (Status.Ready { data = next data; stale })
-            | Status.Loading (Some data) ->
-                State.set r.base (Status.Loading (Some (next data)));
-                r.refetch ()
-            | Status.Failed { error; last = Some data } ->
-                State.set r.base (Status.Failed { error; last = Some (next data) })
+            | Status.Ready { data; stale } -> commit (Status.Ready { data = next data; stale })
+            | Status.Loading (Some data) -> commit (Status.Loading (Some (next data)))
+            | Status.Failed { error; last = Some data } -> commit (Status.Failed { error; last = Some (next data) })
             | Status.Idle | Status.Loading None | Status.Failed { last = None; _ } -> ())
     | Async.Done (Error _) | Async.Failed _ -> drop ()
     | Async.Pending -> ());
