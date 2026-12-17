@@ -908,15 +908,24 @@ open Base
       | Await { async; render; _ } -> ( match Async.status async with Async.Done v -> find (render v) | _ -> None)
       | Template { parts; _ } ->
           first (Array.fold_right (fun p acc -> match p with Child n -> n :: acc | _ -> acc) parts [])
-      | Provide { pending = Some { build; _ }; _ } -> (
+      | Provide { pending = Some { build; fallback }; _ } -> (
           let e = o.env in
-          let _, env, tree = build e in
+          let p, env, tree = build e in
           o.env <- env;
           match find tree with
           | None ->
               o.env <- e;
               None
-          | r -> r)
+          | Some found ->
+              let inner = o.env in
+              Some
+                (Provide
+                   {
+                     add = Fun.id;
+                     children = (fun () -> found);
+                     client = (fun _ -> Fragment []);
+                     pending = Some { fallback; build = (fun _ -> (p, inner, found)) };
+                   }))
       | Provide { add; children; _ } -> (
           let e = o.env in
           o.env <- add e;
