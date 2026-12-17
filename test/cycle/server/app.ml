@@ -139,9 +139,14 @@ let () =
       Server.Action.invalidate request ~input:n stock;
       Async.return ())
 
+let label_input = ref ""
+let label = Yuka.Action.query ~name:"label" ~input:Yuka.Codec.string ~output:Yuka.Codec.unit
+let () = Server.Action.implement label (fun _ _ -> Async.return ())
+
 module Pages = struct
   let kept ~n ~kept () =
     Server.page ~title:"Kept" (fun () ->
+        if !label_input <> "" then ignore (Yuka.Remote.make label (fun () -> !label_input));
         let left = Yuka.Remote.make stock (fun () -> n) in
         el "p"
           [

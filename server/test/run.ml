@@ -320,6 +320,33 @@ let sitemap () =
       check_true "names the site" (contains m {|"example.com"|});
       check_true "nothing written" (not (Sys.file_exists out))
 
+let sitemap_run ?(public = []) links =
+  let out = Filename.temp_dir "yuka_out" "" in
+  App.extra_links := links;
+  Fun.protect ~finally:(fun () -> App.extra_links := []) @@ fun () ->
+  let warnings =
+    with_stderr (fun () ->
+        match Lwt_main.run (Yuka_server.prerender ~site:"https://example.com" ~out (Yuka.Server.config ~public ()) Yuka_routes.app) with
+        | Ok () -> ()
+        | Error m -> Alcotest.fail m)
+  in
+  (files_of out "", warnings)
+
+let sitemap_directory () =
+  let skipped name file (written, warnings) =
+    check_true (name ^ ": warning") (contains warnings "/sitemap.xml is a directory, no sitemap written");
+    check_true (name ^ ": the file in it") (List.mem_assoc file written)
+  in
+  skipped "a page below it" "sitemap.xml/child/index.html" (sitemap_run [ "/sitemap.xml/child" ]);
+  skipped "a served directory" "sitemap.xml/s.css" (sitemap_run ~public:[ ("/sitemap.xml", site_static) ] [])
+
+let sitemap_error_page () =
+  let written, _ = sitemap_run [ "/404.html" ] in
+  check_true "the error page replaces the page" (contains (List.assoc "404.html" written) "missing /404.html");
+  let text = List.assoc "sitemap.xml" written in
+  check_true "the other pages" (contains text "<loc>https://example.com/guide</loc>");
+  check_true "404.html is not in the sitemap" (not (contains text "404.html"))
+
 let prerender_dev_off () =
   Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
   let out = Filename.temp_dir "yuka_out" "" in
@@ -1867,6 +1894,8 @@ let () =
       ( "prerender",
         [
           case "~site writes sitemap.xml of the HTML pages" sitemap;
+          case "no sitemap over a sitemap.xml directory" sitemap_directory;
+          case "a /404.html page is not in the sitemap" sitemap_error_page;
           case "seeds, crawled links, 404.html, assets" pages;
           case "twice gives the same files" twice;
           case "under a base: requests and links have it, file names do not" based;

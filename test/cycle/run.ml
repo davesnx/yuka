@@ -467,7 +467,12 @@ let prerender =
           (printed "https://e.com" []);
         List.iter
           (fun site -> check_true site (Result.is_error (Server.Prerender.sitemap ~site)))
-          [ "example.com"; "https://"; "ftp://example.com"; "https://example.com/?a"; "https://example.com/a"; "https://exa mple.com" ] );
+          [ "example.com"; "https://"; "ftp://example.com"; "https://example.com/?a"; "https://example.com/a"; "https://exa mple.com";
+            "https://example.com:abc"; "https://example.com:"; "https://example.com:0"; "https://example.com:65536"; "https://example.com:80:80";
+            "https://example.com:0x50"; "https://:80"; "https://me@example.com"; "https://[::1"; "https://[]"; "https://[::1]x"; "https://[::1]:abc" ];
+        List.iter
+          (fun site -> check_true site (Result.is_ok (Server.Prerender.sitemap ~site)))
+          [ "https://example.com:8443"; "http://localhost:80/"; "https://[::1]"; "https://[2001:db8::1]:8443" ] );
     ( "file of a path",
       fun () ->
         List.iter
@@ -3186,6 +3191,46 @@ let kept =
         let config = config_with ~assets:modules ~keep_bytes:1 () in
         ignore (visit ~config "/kept/3");
         Alcotest.(check int) "too large" 1 (loads ~config "/kept/3") );
+    ( "each config keeps its own pages",
+      fun () ->
+        fresh ();
+        let first = config_with ~head:"<meta name=\"a\">" () and second = config_with ~head:"<meta name=\"b\">" () in
+        ignore (visit ~config:first "/kept/1");
+        let r, n = visit ~config:second "/kept/1" in
+        Alcotest.(check int) "renders" 1 n;
+        check_true "its own head" (contains r.body "<meta name=\"b\">" && not (contains r.body "<meta name=\"a\">"));
+        Alcotest.(check int) "the first is still kept" 0 (loads ~config:first "/kept/1") );
+    ( "keep_bytes counts the inputs of the queries of a page",
+      fun () ->
+        fresh ();
+        App.label_input := String.make 10_000 'x';
+        Fun.protect ~finally:(fun () -> App.label_input := "") @@ fun () ->
+        let probe, _ = visit "/kept/1" in
+        fresh ();
+        let config = config_with ~assets:modules ~keep_bytes:(String.length probe.body + 5_000) () in
+        ignore (visit ~config "/kept/1");
+        Alcotest.(check int) "not kept" 1 (loads ~config "/kept/1") );
+    ( "a page whose first nonce could not be read is not kept",
+      fun () ->
+        fresh ();
+        let held = ref [] in
+        let release () =
+          List.iter Unix.close !held;
+          held := []
+        in
+        let on_event : Server.event -> unit = function Loaders _ -> release () | _ -> () in
+        let config = config_with ~assets:modules ~csp:`Nonce ~on_event () in
+        (try
+           while true do
+             held := Unix.dup Unix.stdin :: !held
+           done
+         with Unix.Unix_error (Unix.EMFILE, _, _) -> ());
+        let nonce r = List.hd (header r "content-security-policy") in
+        let first, _ = Fun.protect ~finally:release (fun () -> visit ~config "/kept/1") in
+        check_status first 200;
+        let second, n = visit ~config "/kept/1" in
+        Alcotest.(check int) "renders again" 1 n;
+        check_true "another nonce" (nonce first <> nonce second) );
   ]
 
 let events =
