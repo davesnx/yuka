@@ -136,9 +136,11 @@
   signed value has no time limit of its own: a copy stays valid until the
   secret changes, whatever its `max_age`.
 - A guard, a loader, an action or a form action sets a cookie with
-  `Server.Request.add_header request header`, where `header` is the result
-  of `Server.Cookie.set`. An answer with such a cookie is never sent with
-  a shared `cache-control`, and a `keep` rule does not keep it.
+  `Server.Request.add_header request header`, where `header` is the `Ok`
+  value of `Server.Cookie.set`; an `Error` tells why the cookie is not
+  valid. An answer with such a cookie gets `cache-control: private,
+  no-store` unless its `cache-control` already has `private` or
+  `no-store`, and a `keep` rule does not keep it.
   `Browser.set_cookie` sets a cookie in the browser; it cannot set
   `HttpOnly`.
 - `Yuka_server.Flash` keeps its message in a signed cookie for one hour.
