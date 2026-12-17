@@ -215,6 +215,27 @@ let held_hole_live_content () =
     (String.concat " " [ held; live; now () ]);
   dispose ()
 
+let focus_on : Dom_cases.node -> unit = [%mel.raw "function (el) { el.focus() }"]
+let focused_id : unit -> string = [%mel.raw "function () { return document.activeElement ? document.activeElement.id : '' }"]
+
+let held_hole_keeps_focus () =
+  let tab = State.make "a" in
+  let c, _, _, dispose =
+    render (fun () ->
+        fallback "F"
+          ~children:(fun () ->
+            hole (fun () ->
+                match State.get tab with
+                | "a" -> element "input" [ attr "id" "kept" ] []
+                | t -> view (Async.memo (fun () -> call t))))
+          ())
+  in
+  focus_on (Dom_cases.query c "#kept");
+  State.set tab "b";
+  check "a held hole keeps the focus in its old content" "kept" (focused_id ());
+  resolve "b" 1;
+  dispose ()
+
 let removed_held_hole () =
   let outer = State.make true and inner = State.make "0" and filter = State.make "0" in
   let c, _, _, dispose =
@@ -456,6 +477,7 @@ let all =
     ("pending: T5b a held hole", held_hole);
     ("pending: a held hole that its parent removes", removed_held_hole);
     ("pending: a held hole keeps its current content", held_hole_live_content);
+    ("pending: a held hole keeps the focus", held_hole_keeps_focus);
     ("pending: the old view of a held hole stays live", held_view_stays_live);
     ("pending: a source made at mount holds the fallback", source_in_a_hole);
     ("pending: Await with no loading joins", await_without_loading);

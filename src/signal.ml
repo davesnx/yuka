@@ -88,7 +88,7 @@ let computed ?equal compute =
            s.value <- next;
            true
          end);
-  if Dev.on then Dev.state s.node (fun [@u] () -> Obj.repr (peek s));
+  if Dev.on then Dev.state s.node (fun [@u] () -> Obj.repr s.value);
   s
 
 let dispose_computed s = Scheduler.dispose s.node

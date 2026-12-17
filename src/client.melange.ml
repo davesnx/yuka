@@ -579,7 +579,7 @@ and mount_each :
   let leave e =
     match (exit, owner) with
     | Some exit, Some owner when e.first == e.last -> (
-        match exit e.first with
+        match Base.with_owner owner (fun () -> exit e.first) with
         | async ->
             let cell = Base.add_disposer owner (fun () -> drop e) in
             Async.on_settled async (fun _ ->

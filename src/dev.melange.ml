@@ -265,7 +265,7 @@ let inspect () =
         (make_state
            ~name:(match get_name names e.node with Some s -> s | None -> "State #" ^ string_of_int (node_id e.node))
            ~owner:(owner_path e.owner)
-           ~value:(try shown_value (e.get () [@u]) with _ -> "raised an exception"))
+           ~value:((try shown_value (e.get () [@u]) with _ -> "raised an exception") ^ if node_state e.node = 0 then "" else " (stale)"))
     done;
     push out (make_island ~name:island.name ~id:island.id ~states)
   done;
@@ -286,13 +286,18 @@ let save name =
 let is_entry e =
   as_undefined e != Js.undefined && Js.typeof (field e "name") = "string" && Js.typeof (field e "decode") = "function"
 
+let held : string -> bool =
+  [%mel.raw
+    {|function (n) { return Array.prototype.some.call(document.querySelectorAll("yuka-island"), function (i) { return i.getAttribute("data-name") === n && (!!i.querySelector("yuka-island") || i.innerHTML.indexOf("<!--[$") >= 0) }) }|}]
+
 let hot urls =
   next
     (all (map urls (fun [@u] url -> import url)))
     (fun [@u] modules ->
       let entries = map modules (fun [@u] m -> field m "register") and ok = ref true in
       for i = 0 to Array.length entries - 1 do
-        if not (is_entry (Array.unsafe_get entries i)) then ok := false
+        let e = Array.unsafe_get entries i in
+        if not (is_entry e) || held (as_string (field e "name")) then ok := false
       done;
       if !ok then begin
         quiet := true;
