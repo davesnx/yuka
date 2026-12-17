@@ -1143,7 +1143,7 @@ module Templates =
           [|(Yuka.runtime_attribute (Yuka.on "click" (fun _ -> ())));(
             Yuka.runtime_child (Yuka.runtime_hole (fun () -> State.get n)))|])
       [@ocaml.ppwarning
-        "[yuka] <li> has on_click but a keyboard cannot use it. Use <button>, or add role and tabindex."])
+        "[yuka] <li> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space."])
     open
       struct
         let __yuka_template_rewrite_26 =

@@ -1937,6 +1937,19 @@ let dev_swap finish =
           check "the panel button stays" "Yuka" (attr_text "#yuka-dev-toggle");
           finish ()))
 
+let move_to : string -> unit = [%mel.raw "function (url) { window.history.pushState(null, '', url) }"]
+
+let dev_swap_moved finish =
+  dev_swap_page ();
+  tick (fun () ->
+      let i = calls () - 1 in
+      move_to "/other";
+      resolve_headers i (dev_markup "new" "new" (dev_island 1)) 200 [| ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "the answer for the page left behind is not used" "old" (attr_text "#h");
+          check "the page now shown is fetched" "http://localhost/other" (call_url (calls () - 1));
+          finish ()))
+
 let dev_swap_island finish =
   dev_swap_page ();
   tick (fun () ->
@@ -1996,7 +2009,7 @@ let catch_warnings : unit -> unit =
 let warned : unit -> string = [%mel.raw {|function () { return globalThis.__warn.join("|") }|}]
 
 let hot_island =
-  {|<yuka-island data-name="Hot" data-id="i1" style="display:contents"><!--[--><button id="hb">a 0 0 </button><!--]--></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
+  {|<yuka-island data-name="Hot" data-id="i1" style="display:contents"><!--[--><button id="hb" data-run="0">a 0 0 </button><!--]--></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
 
 let hot_start k =
   setup "";
@@ -2016,10 +2029,11 @@ let hot_start k =
     (fun () ->
       ignore (click "#hb" "");
       ignore (click "#b" "");
-      tick (fun () ->
-          check "the island has state" "a 1 1 x" (attr_text "#hb");
+      until "the island has state" (fun () -> attr_text "#hb" = "a 1 1 x")
+        (fun () ->
           check "the other island has state" "1" (attr_text "#b");
-          k registry))
+          k registry)
+        100)
     100
 
 let hot_keeps finish =
@@ -2028,6 +2042,7 @@ let hot_keeps finish =
           check "an island module is swapped" "true" swapped;
           check "new markup; kept States keep their values, the other State starts again" "b 1 0 x" (attr_text "#hb");
           check "the other island keeps its state" "1" (attr_text "#b");
+          check "a kept State of a hole that ran again keeps its last value" "1" (attr "#hb" "data-run");
           check "no warning, also no hydration mismatch" "" (warned ());
           ignore (click "#hb" "");
           tick (fun () ->
@@ -2049,6 +2064,12 @@ let hot_not_island finish =
       hot_files [| "hot_b.js"; "hot_plain.js" |] (fun swapped ->
           check "a module that is not an island: no swap" "false" swapped;
           check "the island keeps its code and state" "a 1 1 x" (attr_text "#hb");
+          finish ()))
+
+let hot_fails finish =
+  hot_start (fun _ ->
+      hot_files [| "hot_fail.js" |] (fun swapped ->
+          check "an island that fails to start again: the swap fails, so the page reloads" "false" swapped;
           finish ()))
 
 let hot_next_start finish =
@@ -2118,6 +2139,14 @@ let dev_hot_missed finish =
   check "a tab that missed a client build reloads" "assign" (log_read ());
   check "nothing is imported" "" (hot_calls ());
   finish ()
+
+let dev_hot_twice finish =
+  dev_hot_page true;
+  dev_send {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  dev_send {|{"session":"a","build":4,"from":3,"page":4,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  check "a client build during the swap of the last one reloads" "assign" (log_read ());
+  check "one import" "/_yuka/app/demo/shared/hot.js?v=3" (hot_calls ());
+  tick finish
 
 let dev_swap_server_children finish =
   dev_swap_page ();
@@ -5806,6 +5835,7 @@ let all =
     ("dev: a build error shows an overlay", dev_error);
     ("dev: the scroll position comes back after the reload", after_scroll);
     ("dev: a server build swaps the page and keeps the islands", dev_swap);
+    ("dev: a server build answer for a page left behind is fetched again", dev_swap_moved);
     ("dev: a server build that changes an island reloads", dev_swap_island);
     ("dev: a server build with a new client build reloads", dev_swap_build);
     ("dev: a server build with no answer reloads", dev_swap_down);
@@ -5814,10 +5844,12 @@ let all =
     ("dev: a client build of another module reloads", dev_hot_other);
     ("dev: a client build that the runtime refuses reloads", dev_hot_refused);
     ("dev: a tab that missed a client build reloads", dev_hot_missed);
+    ("dev: a client build during a swap reloads", dev_hot_twice);
     ("dev: a server build of an island with server children reloads", dev_swap_server_children);
     ("hot: a new island module starts again and keeps its kept States", hot_keeps);
     ("hot: a kept State of a changed type starts again", hot_type);
     ("hot: a module that is not an island swaps nothing", hot_not_island);
+    ("hot: an island that fails to start again fails the swap", hot_fails);
     ("hot: a later start of the island uses the new module", hot_next_start);
     ("css: sheets of a partial navigation move to the head", partial_css);
     ("css: sheets of a full swap move to the head", full_swap_css);

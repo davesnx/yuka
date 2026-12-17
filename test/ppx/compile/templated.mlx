@@ -3,7 +3,7 @@ let count : int Yuka.State.t = Yuka.State.make 0
 let fixed : Yuka.client Yuka.element =
   <ul class_="list">
     <li>"one"</li>
-    <li role=`button tabindex=0 on_click=(fun _ -> Yuka.State.update count succ)>(Yuka.text (string_of_int (Yuka.State.get count)))</li>
+    <li role=`button tabindex=0 on_click=(fun _ -> Yuka.State.update count succ) on_keydown=(fun _ -> ())>(Yuka.text (string_of_int (Yuka.State.get count)))</li>
   </ul>
 
 let by_hand : Yuka.client Yuka.element =

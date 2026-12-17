@@ -1084,6 +1084,7 @@ let swap lazies (entry : entry) loaded =
   Array.iter
     (fun script -> match script_props script with Some (id, text) -> Host.table_set props id text | None -> ())
     (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "script[data-yuka-props]" Web.DOM.document));
+  let ok = ref true in
   List.iter
     (fun island ->
       if Web.DOM.Element.getAttribute "data-name" island = Some entry.name then begin
@@ -1093,9 +1094,14 @@ let swap lazies (entry : entry) loaded =
         live_islands := island :: !live_islands;
         let id = register ignore in
         Host.set_prop island cleanup_key id;
-        match boot [ entry ] props island with Some dispose -> set_cleanup id dispose | None -> drop_cleanup id
+        match boot [ entry ] props island with
+        | Some dispose -> set_cleanup id dispose
+        | None ->
+            ok := false;
+            drop_cleanup id
       end)
-    !live_islands
+    !live_islands;
+  !ok
 
 let start ?(lazy_entries = []) entries =
   if Dev.on then Dev.on_swap (fun [@u] entry loaded -> swap lazy_entries entry loaded);
