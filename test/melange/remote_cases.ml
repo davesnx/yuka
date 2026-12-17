@@ -426,6 +426,36 @@ let async =
             finish (fun () ->
                 check "aborted" "true" (string_of_bool (aborted 0));
                 Yuka.stop ())) );
+    ( "remote: under a Pending, an older answer does not replace an optimistic commit",
+      fun finish ->
+        fresh_calls ();
+        let c = Dom_cases.container "" in
+        let remote = ref None in
+        let dispose =
+          Private.render (Dom_cases.as_element c) (fun () ->
+              Pending.make ~fallback:(text "F")
+                ~children:(fun () ->
+                  let r = Remote.make query (fun () -> "x") in
+                  remote := Some r;
+                  hole (fun () -> text (show (State.get (Remote.state r)))))
+                ())
+        in
+        respond 0 200 {|{"ok":"old"}|};
+        after_ms 10 (fun () ->
+            let r = Option.get !remote in
+            Remote.refetch r;
+            ignore (Remote.optimistic r ~change:(fun _ -> "new") (fun () -> Async.return (Ok ())));
+            respond 1 200 {|{"ok":"old"}|};
+            after_ms 10 (fun () ->
+                let kept = show (State.get (Remote.state r)) and sent = fetches () in
+                if sent > 2 then respond 2 200 {|{"ok":"newer"}|};
+                after_ms 10 (fun () ->
+                    finish (fun () ->
+                        check "the commit stays" "ready new" kept;
+                        check "requests" "3" (string_of_int sent);
+                        check "the newer answer" "newer" (String.sub (Dom_cases.text_content c) 6 5);
+                        dispose ();
+                        Yuka.stop ())))) );
     ( "remote: stop aborts",
       fun finish ->
         fresh ();

@@ -716,10 +716,11 @@ dev build writes a console error.
 ## Wait for many values: Pending
 
 `<Yuka.Pending>` makes many values that load change the page one time.
-Use it when one input, for example a filter, starts more than one query:
+Use it when one input, for example a filter, starts more than one query.
+Here an island makes the `filter` State and gives it to this component:
 
 ```ocaml
-let[@client] make ~filter () =
+let results ~filter () =
   <Yuka.Pending fallback=(<p>"Loading..."</p>)>
     (fun () ->
       let issues = Yuka.Async.memo (fun () -> Yuka.Action.call Issues.search (Yuka.State.get filter)) in
@@ -770,8 +771,9 @@ On the server, the children are made one time. When every source is
 ready at the end of the render, the children print in place. Else a
 streamed page sends `fallback` first and the children later, in one part.
 The page waits up to 0.1 seconds for the sources before it sends
-`fallback`, as it does for an `<Yuka.Await>`. A page that is not streamed
-shows `fallback`. A source that a hole makes
+`fallback`, as it does for an `<Yuka.Await>`. A page that is not streamed,
+for example for a bot, waits for the sources up to the request timeout and
+has the children in place. A source that a hole makes
 only when that part prints does not hold the part: it shows its own
 state.
 

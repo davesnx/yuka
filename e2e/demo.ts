@@ -3085,6 +3085,7 @@ await step("7m. Pending: three queries change the view one time", async () => {
   const mark = allRequests.length;
   await page.goto(base + "/pending");
   await islandsStarted(page);
+  await page.waitForFunction(() => !!(document.querySelector("#pending-filter") as any)?.__yuka_input);
   const parts = () => page.$$eval("#pending-view .part", (ns) => ns.map((n) => n.textContent ?? "").join(","));
   const loaded = await parts();
   check("pending: the page has the three parts of the first input", loaded === "first:a,second:a,third:a", loaded);
