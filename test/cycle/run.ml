@@ -2491,6 +2491,7 @@ let speculation =
 let layout_values =
   let el = App.el and text = App.text in
   let ctx : string Yuka.Context.t = Yuka.Context.make ~name:"layout value" () in
+  let probe = ref false in
   let read where = Option.value (Yuka.Context.get ctx) ~default:("none in " ^ where) in
   let app ~shell ~pending =
     let held f = if pending then Yuka.Pending.make ~fallback:(text "F") ~children:f () else f () in
@@ -2509,7 +2510,15 @@ let layout_values =
       Server.page ~title:"Values" (fun () ->
           el "main"
             [ text ("component " ^ read "component");
-              Yuka.Private.element (Yuka.Private.hole (fun () -> Yuka.Private.node (text (" hole " ^ read "hole")))) ])
+              Yuka.Private.element (Yuka.Private.hole (fun () -> Yuka.Private.node (text (" hole " ^ read "hole"))));
+              Yuka.Private.element
+                (Yuka.Private.hole (fun () ->
+                     if not !probe then Yuka.Private.node (text "")
+                     else begin
+                       let never, _, _ = Async.make () in
+                       ignore (Yuka.Async.memo (fun () -> never));
+                       Yuka.Private.node (text (if Yuka.State.get (Yuka.Pending.busy ()) then " busy" else " idle"))
+                     end)) ])
     in
     let rules = Server.Generated.rules ~headers:[] ~prerender:false () in
     let fallback = { Server.Generated.layers; not_found = Server.Generated.default_not_found; error = Server.Generated.default_error } in
@@ -2539,7 +2548,10 @@ let layout_values =
       fun () ->
         check_true "full load" (contains (body ~pending:true ()) "component from L0");
         Alcotest.(check string) "partial" "<main>component from L0 hole from L0</main>"
-          (body ~pending:true ~headers:[ ("Yuka-Navigate", "L0 L1") ] ()) );
+          (body ~pending:true ~headers:[ ("Yuka-Navigate", "L0 L1") ] ());
+        probe := true;
+        let b = Fun.protect ~finally:(fun () -> probe := false) (fun () -> body ~pending:true ~headers:[ ("Yuka-Navigate", "L0 L1") ] ()) in
+        check_true "the page is under the Pending of the layout" (contains b "busy") );
     ( "an outlet inside an island's children: the page renders as before, with a warning",
       fun () ->
         let b = body ~shell:true () in
