@@ -70,6 +70,7 @@ and node = {
   table : entry Host.table;
   mutable log : Types.log_level -> string -> unit;
   own_log : bool;
+  mutable on_event : (Types.cycle_event -> unit) option;
   max_sockets : int;
   max_sockets_per_session : int;
   max_kept_states : int;
@@ -96,14 +97,17 @@ let max_note = 7_900
 let keep_seconds = 30.
 let topics : (string * served) list ref = ref []
 
+let quiet log level m = try log level m with _ -> ()
+
 let node ?log ?(max_sockets = 10_000) ?(max_sockets_per_session = 16) ?(max_kept_states = 10_000)
     ?(max_kept_states_per_session = 16) () =
   let random = Random.State.make_self_init () in
   {
     identity = string_of_int (Random.State.bits random) ^ "." ^ string_of_int (Random.State.bits random);
     table = Host.table ();
-    log = (match log with Some f -> f | None -> fun level m -> !Types.default_log level m);
+    log = quiet (match log with Some f -> f | None -> fun level m -> !Types.default_log level m);
     own_log = Option.is_some log;
+    on_event = None;
     max_sockets;
     max_sockets_per_session;
     max_kept_states;
@@ -133,7 +137,15 @@ let main () =
       i
 
 let pick = function Some n -> n | None -> main ()
-let use_log node log = if not node.own_log then node.log <- log
+let use_log node log = if not node.own_log then node.log <- quiet log
+let use_events node on_event = if Option.is_some on_event then node.on_event <- on_event
+
+let published node topic =
+  match node.on_event with
+  | None -> ()
+  | Some f -> (
+      try f (Types.Publish { topic })
+      with e -> node.log `Error ("on_event raised: " ^ Host.exn_to_string e))
 
 let entry_key topic wire = topic ^ " " ^ wire
 
@@ -637,6 +649,7 @@ let publish ?node (topic : ('k, 's) Topic.t) key state =
   | Some e ->
       if e.loading then e.again <- true;
       store e (Codec.encode (Topic.state topic) state));
+  published node (Topic.name topic);
   note node (Topic.name topic) wire
 
 let changed ?node (topic : ('k, 's) Topic.t) key =
@@ -647,6 +660,7 @@ let changed ?node (topic : ('k, 's) Topic.t) key =
   | Some e when e.members <> [] -> reload e
   | Some e -> drop_idle e
   | None -> ());
+  published node (Topic.name topic);
   note node (Topic.name topic) wire
 
 let heard node text =

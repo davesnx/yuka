@@ -17,8 +17,10 @@ val set_string : node -> string -> string -> unit
 val set_bool : node -> string -> bool -> unit
 val set_prop : 'o -> string -> 'a -> unit
 val get_prop : 'o -> string -> 'a option
+val related_target : event -> node option
 val set_flag : event -> string -> bool -> unit
 val get_flag : event -> string -> bool option
+val detail_json : event -> string option
 val console_error : string -> unit
 val console_warn : string -> unit
 val console_info : string -> unit
@@ -48,6 +50,7 @@ val on_frame : (float -> unit) -> unit -> unit
 val now : unit -> float
 val title : unit -> string
 val set_title : string -> unit
+val clock : unit -> float
 val set_timeout : int -> (unit -> unit) -> unit -> unit
 val microtask : (unit -> unit) -> unit
 val form_values : event -> (string * string) array

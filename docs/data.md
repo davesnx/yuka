@@ -273,7 +273,8 @@ function of the form:
 - `Yuka.Form.value form field` is the value that the user sent, after a
   failed post (422); else `""`.
 - In an island, a submit decodes the fields in the browser first (an
-  error shows at once, with no request), then calls the action.
+  error shows at once, with no request), then calls the action. When a
+  field loses the focus, the browser decodes it and shows its errors.
   `Yuka.Form.pending form` is a read-only State, true while it waits; `disabled` above
   updates with it. On
   `Ok output`, `on_ok output` runs, or else the page follows the redirect
@@ -282,6 +283,81 @@ function of the form:
   and keeps the history entry, the scroll position and the focus.
 - Two forms of one action on a page need different `key`s:
   `<Yuka.Form action key="top">`.
+
+### Field checks
+
+`[@check f]` on a field adds a check to the field. `f` gets the read
+value and gives `Ok ()` or `Error message`. The check runs each time the
+form decodes: in the browser, when the field loses the focus and at
+submit, and on the server, before the implementation. So the browser and
+the server give the same message:
+
+```ocaml
+(* shared/actions.ml *)
+let email_check email = if String.contains email '@' then Ok () else Error "Email is not valid"
+
+type sign_up = { email : string; [@check email_check] name : string } [@@deriving form]
+```
+
+- In an island, when a field loses the focus, the form reads that field
+  again and shows its errors, with no request. The focus does not move.
+  This also removes an error of the server for that field, if the field
+  now reads with no error. When the focus goes to a button, the form does
+  not check: an error that shows above the button can move it before the
+  click ends. The submit then checks every field.
+- With no JavaScript, a post with a failed check answers 422 with the
+  message, and the implementation does not run.
+- An action call (`/_yuka/action/NAME`) with a failed check answers the
+  field errors, as the implementation does.
+- The check runs only when the field reads: a missing field shows
+  "Missing".
+
+### File fields
+
+A field of type `Yuka.Form.file` is a file input. It needs
+`[@max_bytes n]`, the largest file in bytes. Use
+`Yuka.Form.file option` for a file that the user can leave out:
+
+```ocaml
+(* shared/attach_form.mlx *)
+type attachment = { note : string; file : Yuka.Form.file; [@max_bytes 64_000] } [@@deriving form]
+
+let attach = Yuka.Form.action ~name:"attach" ~fields:attachment_form ~output:Yuka.Codec.string
+```
+
+On the server, the implementation gets the file as a record:
+`filename` (the name the browser gives, with no path), `content_type`,
+`size` and `content` (the bytes):
+
+```ocaml
+(* server/handlers.ml *)
+Yuka.Server.Form.implement Attach_form.attach (fun _request { note; file } ->
+    Yuka.Async.return (Ok (note ^ ": " ^ file.filename ^ ", " ^ string_of_int file.size ^ " bytes")))
+```
+
+- `<Yuka.Form action>` prints `enctype="multipart/form-data"` when the
+  form has a file field. Write the input as
+  `<input type_=`file name="file" />`.
+- A file with more than `max_bytes` bytes gives the field error
+  "File is too large (at most N bytes)". No file gives "Missing".
+- With no JavaScript, the browser posts the form as `multipart/form-data`.
+  The server reads at most 1 MiB plus the largest sum of `max_bytes` of
+  a form with file fields, and stops to read at that limit (413). A file
+  larger than its `max_bytes`, in a body inside that limit, gives a 422
+  page with the field error.
+- In an island, the submit checks the size of the file in the browser,
+  so a file that is too large shows the error with no request. Then the
+  island sends the form as `multipart/form-data` to `/_yuka/action/NAME`
+  with an `XMLHttpRequest`, because `fetch` gives no upload progress.
+  `Yuka.Form.progress form` is a read-only State: `Some fraction` (from
+  `0.` to `1.`), the part of the body that the browser sent. It stays
+  `Some 1.` while the server works, and is `None` when the answer is
+  handled.
+- In the browser, the `content` of the file is `""`: the browser sends
+  the file. `Yuka.Form.encode` writes no value for a file, so
+  `Yuka.Action.call` cannot send one.
+- The browser code of the upload is only in the JavaScript of a form
+  with a file field.
 
 ### Form errors
 

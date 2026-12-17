@@ -52,6 +52,16 @@ let merge_headers lists =
     (fun acc l -> List.filter (fun (n, _) -> not (has_header n l)) acc @ l)
     [] lists
 
+let security_headers =
+  [
+    ("x-content-type-options", "nosniff");
+    ("referrer-policy", "strict-origin-when-cross-origin");
+    ("x-frame-options", "SAMEORIGIN");
+  ]
+
+let rule_headers lists =
+  List.filter (fun (_, v) -> not (String.equal v "")) (merge_headers (security_headers :: lists))
+
 type rules = {
   headers : (string * string) list;
   cache : cache option;
@@ -82,7 +92,7 @@ let lasting cache =
     (String.split_on_char ',' cache)
 
 let rules ~headers ?cache ?(prefetch = Prefetch.default) ~prerender () =
-  let headers = merge_headers headers in
+  let headers = rule_headers headers in
   let prefetch =
     match prefetch with
     | `Idle when not (Option.fold ~none:false ~some:lasting (answer_cache headers cache)) -> `Visible
@@ -160,7 +170,7 @@ let app ~build ~headers ~prerender ~pages ~find ~resolve ~missing =
   App
     {
       build;
-      headers = merge_headers [ headers ];
+      headers = rule_headers [ headers ];
       prerender;
       prefetch = List.fold_left highest `Off pages;
       find;
@@ -286,6 +296,7 @@ type config = {
   prerendered : string option;
   origins : string list option;
   log : (Types.log_level -> string -> unit) option;
+  on_event : (Types.cycle_event -> unit) option;
   prerendering : bool;
   warned : string list ref;
   csp : [ `Nonce | `Hash ] option;
@@ -317,7 +328,7 @@ let valid_base base =
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
 let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
-    ?(dev = false) ?origins ?log ?csp () =
+    ?(dev = false) ?origins ?log ?csp ?on_event () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
@@ -331,6 +342,7 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
     dev = (if dev then Some (dev_state ()) else None);
     origins;
     log;
+    on_event;
     prerendering = false;
     warned = ref [];
     assets;
@@ -433,7 +445,19 @@ type env = {
   context : Types.context;
   node : Live_server.node;
   live_used : bool ref;
+  emit : (Types.cycle_event -> unit) option;
 }
+
+let timed env f x event =
+  match env.emit with
+  | None -> f x
+  | Some emit ->
+      let start = Host.clock () in
+      let a = f x in
+      Async.on_settled a (function
+        | Async.Pending -> ()
+        | st -> emit (event env.context (Host.clock () -. start) st));
+      a
 
 let outlet key inner =
   Element
@@ -605,7 +629,7 @@ let module_loader url =
   Printer.inline_script
     ("document.head.appendChild(Object.assign(document.createElement(\"script\"),{type:\"module\",src:" ^ literal ^ "}))")
 
-let render ?(overlay = false) env ~status ~headers layers (page : page) =
+let render_now ?(overlay = false) env ~stream_end ~status ~headers layers (page : page) =
   match
     match (env.config.csp, env.navigate) with
     | Some (`Nonce | `Hash), None -> Option.map Option.some (Host.random_hex 16)
@@ -664,8 +688,12 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
       (function
         | Async.Failed m ->
             log_quietly env.config `Error m;
+            Option.iter (fun f -> f false) stream_end;
             resolve ()
-        | _ -> resolve ());
+        | Async.Done () ->
+            Option.iter (fun f -> f true) stream_end;
+            resolve ()
+        | Async.Pending -> ());
     result
   in
   match env.navigate with
@@ -744,6 +772,27 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
               { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script_with nonce else "") ^ shell) piece close rest) })
         (if Option.is_some env.config.sha256 then respond ?entry build else respond ?entry ~frame ~keep build)
 
+let render ?overlay env ~status ~headers layers page =
+  match env.emit with
+  | None -> render_now ?overlay env ~stream_end:None ~status ~headers layers page
+  | Some emit -> (
+      let request = env.context in
+      emit (Types.Render_start { request });
+      let start = Host.clock () in
+      let seconds () = Host.clock () -. start in
+      let stream_end = Some (fun ok -> emit (Types.Stream_end { request; seconds = seconds (); ok })) in
+      let ended status ok = emit (Types.Render_end { request; status; seconds = seconds (); ok }) in
+      match render_now ?overlay env ~stream_end ~status ~headers layers page with
+      | a ->
+          Async.on_settled a (function
+            | Async.Done (r : response) -> ended r.status true
+            | Async.Failed _ -> ended status false
+            | Async.Pending -> ());
+          a
+      | exception e ->
+          ended status false;
+          raise e)
+
 let internal_error () = plain 500 "Internal Server Error" []
 
 let recover_with config ~last a f =
@@ -816,12 +865,26 @@ let stopped env fallback target = function
              (merge_headers [ env.root_headers; [ ("location", location); no_store_header ] ]))
   | Fail m -> fail_page env fallback m
 
-let rec run_guards = function
+let rec guard_chain = function
   | [] -> Async.return (Ok ())
   | g :: rest ->
       Async.bind (protect g) (function
-        | Ok () -> run_guards rest
+        | Ok () -> guard_chain rest
         | Error _ as e -> Async.return e)
+
+let run_guards env = function
+  | [] -> guard_chain []
+  | guards ->
+      timed env guard_chain guards (fun request seconds st ->
+          Types.Guards { request; seconds; passed = (match st with Async.Done (Ok ()) -> true | _ -> false) })
+
+let run_load env load =
+  timed env protect load (fun request seconds st ->
+      Types.Loaders { request; seconds; ok = (match st with Async.Done (Ok _) -> true | _ -> false) })
+
+let timed_action env name f =
+  timed env f () (fun request seconds st ->
+      Types.Action { request; name; seconds; status = (match st with Async.Done (status, _) -> status | _ -> 500) })
 
 let rule_cache (rules : rules) headers =
   match answer_cache headers rules.cache with
@@ -887,10 +950,28 @@ let action env (r : request) raw =
   | [ name ], `POST -> (
       let context = env.context in
       let json (status, body) =
-        Respond { status; headers = [ ("content-type", "application/json"); no_store_header ]; body = String body }
+        Respond
+          {
+            status;
+            headers = merge_headers [ env.root_headers; [ ("content-type", "application/json"); no_store_header ] ];
+            body = String body;
+          }
       in
       let name = Router.decode ~plus:false name in
       let origins = env.config.origins in
+      let live = Live_server.mark_json env.node in
+      match (Option.bind (r.header "content-type") Multipart.boundary, Server.find_form name) with
+      | Some boundary, Some form when Server.trusted_origin ?origins r.header ->
+          Async.bind (r.body ~limit:(Server.upload_limit ())) (function
+            | Error `Too_large -> Async.return (json (Server.action_error 413 "request too large"))
+            | Ok body -> (
+                match Multipart.parse ~boundary body with
+                | Error m -> Async.return (json (Server.action_error 400 ("invalid multipart body: " ^ m)))
+                | Ok values ->
+                    Async.map json
+                      (timed_action env name (fun () ->
+                           Server.answer_with ?origins ~context ~live ~name (Server.call form.Server.answer context values)))))
+      | _ -> (
       match Server.accept_action ?origins ~name r.header with
       | Error e -> Async.return (json e)
       | Ok handler ->
@@ -898,7 +979,7 @@ let action env (r : request) raw =
             | Error `Too_large -> Async.return (json (Server.action_error 413 "request too large"))
             | Ok body ->
                 Async.map json
-                  (Server.answer_action ?origins ~context ~live:(Live_server.mark_json env.node) ~name handler body)))
+                  (timed_action env name (fun () -> Server.answer_action ?origins ~context ~live ~name handler body)))))
   | [ _ ], _ -> reply (plain 405 "Method Not Allowed" [ ("allow", "POST") ])
   | _ -> reply (asset_miss ())
 
@@ -930,7 +1011,7 @@ let live_checked env fallback ~path (resp : response) =
 let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
     ~(load : unit -> (plan, stop) result Async.t) ~(fallback : fallback) =
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
-  Async.bind (run_guards guards) (function
+  Async.bind (run_guards env guards) (function
     | Error stop -> page_or_error (stopped env fallback path stop)
     | Ok () -> (
         let headers = rule_cache rules (html_headers rules.headers []) in
@@ -939,7 +1020,7 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
         | Some (root, file) -> Async.return (File { root; path = file; headers })
         | None ->
             page_or_error
-              (Async.bind (protect load) (function
+              (Async.bind (run_load env load) (function
                 | Error stop -> stopped env fallback path stop
                 | Ok plan ->
                     let overlay =
@@ -952,7 +1033,8 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
                            Option.value overlay ~default:plan.page))
                       (live_checked env fallback ~path)))))
 
-let is_form ct = Server.media_type ct = Some "application/x-www-form-urlencoded"
+let is_form ct =
+  Server.media_type ct = Some "application/x-www-form-urlencoded" || Option.is_some (Option.bind ct Multipart.boundary)
 
 let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
@@ -965,32 +1047,56 @@ let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
           let plain status message = plain status message rules.headers in
           if not (Server.trusted_origin ?origins:env.config.origins r.header) then reply (plain 403 "Forbidden")
           else
-            Async.bind (run_guards guards) (function
+            Async.bind (run_guards env guards) (function
               | Error stop -> page_or_error (stopped env fallback path stop)
               | Ok () ->
-                  Async.bind (r.body ~limit:Server.max_body) (function
+                  let multipart = Option.bind (r.header "content-type") Multipart.boundary in
+                  let limit = match multipart with Some _ -> Server.upload_limit () | None -> Server.max_body in
+                  Async.bind (r.body ~limit) (function
                     | Error `Too_large -> reply (plain 413 "Request Too Large")
                     | Ok body -> (
-                        let fields = Router.query ("?" ^ body) in
-                        match List.assoc_opt "_yuka_action" fields with
+                        let fields =
+                          match multipart with
+                          | Some boundary -> Multipart.parse ~boundary body
+                          | None -> Ok (List.map (fun (k, v) -> (k, Form_core.Text v)) (Router.query ("?" ^ body)))
+                        in
+                        let text fields name =
+                          List.find_map (function k, Form_core.Text v when String.equal k name -> Some v | _ -> None) fields
+                        in
+                        match fields with
+                        | Error _ -> reply (plain 400 "Bad Request")
+                        | Ok fields -> (
+                        match text fields "_yuka_action" with
                         | None -> reply (method_not_allowed allowed)
                         | Some name -> (
                             match Server.find_form name with
                             | None -> reply (plain 404 "Not Found")
-                            | Some run ->
-                                let key = Option.value (List.assoc_opt "_yuka_key" fields) ~default:"" in
+                            | Some { Server.run; _ } ->
+                                let key = Option.value (text fields "_yuka_key") ~default:"" in
                                 let values =
                                   List.filter (fun (k, _) -> k <> "_yuka_action" && k <> "_yuka_key") fields
                                 in
                                 let unprocessable errors =
-                                  serve_page { env with form = Some (name, key, values, errors) } r ~path ~query
+                                  serve_page { env with form = Some (name, key, Form_core.texts values, errors) } r ~path ~query
                                     ~status:422 ~rules ~guards:[] ~load ~fallback
                                 in
                                 let context = env.context in
                                 let answer =
-                                  match run context values with
-                                  | a -> a
-                                  | exception e -> Async.failed (Host.exn_to_string e)
+                                  timed env
+                                    (fun () ->
+                                      match run context values with
+                                      | a -> a
+                                      | exception e -> Async.failed (Host.exn_to_string e))
+                                    ()
+                                    (fun request seconds st ->
+                                      let status =
+                                        match st with
+                                        | Async.Done (Server.Saved _) -> 303
+                                        | Async.Done (Server.Unprocessable _) -> 422
+                                        | Async.Failed m when Option.is_some (Server.rejection m) -> 422
+                                        | _ -> 500
+                                      in
+                                      Types.Action { request; name; seconds; status })
                                 in
                                 recover_with env.config ~last:(fun () -> Respond (internal_error ()))
                                   (Async.bind answer (function
@@ -1008,7 +1114,7 @@ let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
                                   (fun m ->
                                     match Server.rejection m with
                                     | Some shown -> unprocessable [ (None, shown) ]
-                                    | None -> page_or_error (fail_page env a.missing m)))))))
+                                    | None -> page_or_error (fail_page env a.missing m))))))))
   | _ -> reply (method_not_allowed allowed)
 
 let refusal headers level =
@@ -1045,7 +1151,16 @@ let route env (App a) (r : request) ~path ~raw ~query =
   let suffix = query_suffix query in
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
   let refuse (rules : rules) level = refusal rules.headers level in
-  match a.find r.meth segments (Router.query r.target) with
+  let found =
+    match env.emit with
+    | None -> a.find r.meth segments (Router.query r.target)
+    | Some emit ->
+        let start = Host.clock () in
+        let found = a.find r.meth segments (Router.query r.target) in
+        emit (Types.Route { request = env.context; seconds = Host.clock () -. start });
+        found
+  in
+  match found with
   | Router.Redirect { location; kind } ->
       reply
         (empty
@@ -1078,7 +1193,7 @@ let route env (App a) (r : request) ~path ~raw ~query =
           then reply (plain 403 "Forbidden" [])
           else
           page_or_error
-            (Async.bind (run_guards guards) (function
+            (Async.bind (run_guards env guards) (function
               | Error stop -> stopped env a.missing path stop
               | Ok () ->
                     let ran =
@@ -1139,6 +1254,30 @@ let checked_headers config outcome =
       log_quietly config `Error ("response header " ^ String.escaped name ^ " holds CR, LF or NUL; answered 500");
       Respond (internal_error ())
 
+let server_timing timing outcome =
+  let entry = function
+    | Types.Route { seconds; _ } -> Some ("route", seconds)
+    | Guards { seconds; _ } -> Some ("guard", seconds)
+    | Loaders { seconds; _ } -> Some ("loader", seconds)
+    | Action { seconds; _ } -> Some ("action", seconds)
+    | Render_end { seconds; _ } -> Some ("render", seconds)
+    | Render_start _ | Stream_end _ | Live_connect _ | Publish _ -> None
+  in
+  match timing with
+  | None -> outcome
+  | Some events -> (
+      match List.filter_map entry (List.rev !events) with
+      | [] -> outcome
+      | entries -> (
+          let header =
+            ( "server-timing",
+              String.concat ", " (List.map (fun (n, s) -> Printf.sprintf "%s;dur=%.3f" n (s *. 1000.)) entries) )
+          in
+          match outcome with
+          | Respond r -> Respond { r with headers = r.headers @ [ header ] }
+          | File f -> File { f with headers = f.headers @ [ header ] }
+          | Upgrade _ -> outcome))
+
 let live_answer env (r : request) =
   match r.meth with
   | `GET ->
@@ -1155,8 +1294,16 @@ let live_answer env (r : request) =
             let context = { env.context with session = (fun () -> Some session) } in
             Async.return
               (Upgrade
-                 (Live_server.run ~node:env.node ~sleep:env.sleep context ~verify_csrf:r.verify_csrf
-                    ~token:r.csrf_token)))
+                 (fun c ->
+                   let finished =
+                     Live_server.run ~node:env.node ~sleep:env.sleep context ~verify_csrf:r.verify_csrf
+                       ~token:r.csrf_token c
+                   in
+                   (match env.emit with
+                   | Some emit when List.exists (fun (x : Live_server.conn) -> x.c == c) env.node.conns ->
+                       emit (Types.Live_connect { request = context; sockets = List.length env.node.conns })
+                   | _ -> ());
+                   finished)))
   | _ -> reply (method_not_allowed "GET")
 
 let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (sent : request) =
@@ -1165,6 +1312,19 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
   let r = match inside with Some target -> { sent with target } | None -> sent in
   let path, query = Router.split_target r.target in
   Live_server.use_log node (log config);
+  Live_server.use_events node config.on_event;
+  let timing = match config.dev with Some _ -> Some (ref []) | None -> None in
+  let emit =
+    match (config.on_event, timing) with
+    | None, None -> None
+    | handler, timing ->
+        Some
+          (fun event ->
+            Option.iter (fun t -> t := event :: !t) timing;
+            match handler with
+            | Some f -> ( try f event with e -> log_quietly config `Error ("on_event raised: " ^ Host.exn_to_string e))
+            | None -> ())
+  in
   let live_used = ref false in
   let rec context : Types.context =
     {
@@ -1174,7 +1334,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       header = r.header;
       body = r.body;
       session = r.session;
-      log = log config;
+      log = log_quietly config;
       live =
         (fun name key ->
           live_used := true;
@@ -1211,6 +1371,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       context;
       node;
       live_used;
+      emit;
     }
   in
   let parts = String.split_on_char '/' path in
@@ -1319,7 +1480,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
         log_quietly config `Error (Host.exn_to_string e);
         Async.return (last ())
   in
-  Async.map (fun o -> checked_headers config (bodyless o)) answer
+  Async.map (fun o -> checked_headers config (server_timing timing (bodyless o))) answer
 
 module type ADAPTER = sig
   type request
@@ -1465,6 +1626,7 @@ let missing_page config (App a) ~sleep =
       context = { (Server.empty_context ()) with base = config.base };
       node = Live_server.main ();
       live_used = ref false;
+      emit = None;
     }
   in
   not_found_page env a.missing "/404.html"

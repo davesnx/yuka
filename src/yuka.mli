@@ -595,6 +595,11 @@ module Live = Live
 
 module Form = Form
 
+module Runtime_form_upload = Upload
+(** [make limits]: the file fields of a form, each with its [max_bytes].
+    A module alias, so that only the code of a form with a file field
+    loads the browser upload code. *)
+
 module Browser = Browser
 
 (** Percent-encoding with the names and rules of the browser, on the server
@@ -749,9 +754,11 @@ val runtime_registry :
     as with [~navigation:false]. *)
 
 val runtime_form_fields :
+  ?uploads:Runtime_form_upload.t ->
   names:('f * string) list ->
   decode:('f runtime_form_decoding -> ('i, 'f Form.errors) result) ->
   encode:('i -> (string * string) list) ->
+  unit ->
   ('i, 'f) Form.t
 
 val runtime_form_field : 'f runtime_form_decoding -> 'f -> string -> 'a Form.field_kind -> 'a option
@@ -1846,9 +1853,15 @@ module Server : sig
         [Error], a decode error or {!Action.reject}. The form field
         [_yuka_action] names the action, so a post to any [GET] page can run
         any form action: the function checks permissions itself, as for
-        {!Action.implement}. Only [application/x-www-form-urlencoded] posts
-        reach a form action; a [multipart/form-data] post (a file input) is
-        a 405. The 303, 403 and 413 carry the page's rule headers. A
+        {!Action.implement}. [application/x-www-form-urlencoded] and
+        [multipart/form-data] posts reach a form action; another type is a
+        405. A [multipart/form-data] body (a form with a {!Yuka.Form.file}
+        field) can be 1 MiB plus the largest sum of the [max_bytes] of the
+        file fields of a registered form; the cycle stops to read at that
+        limit (413), and a part that does not parse is a 400. A file over
+        its [max_bytes] is a field error (422). The island path also takes
+        a [multipart/form-data] post of a form action, with the same limit,
+        and answers JSON. The 303, 403 and 413 carry the page's rule headers. A
         [redirect output] that is not a path ([/x], not [//x]) or an [http:] or
         [https:] URL of the request [Host] or of [config ~origins] (the
         island answer too), or that holds a control character (below space,
@@ -2057,6 +2070,42 @@ module Server : sig
       [public, max-age=31536000, immutable]; other files get {!no_cache}. [Error] with a message
       when [manifest] or [metafile] is not valid JSON of that shape. *)
 
+  type event =
+    | Route of { request : request; seconds : float }
+        (** The router found what the path matches (a route, a redirect, a
+            miss). *)
+    | Guards of { request : request; seconds : float; passed : bool }
+        (** All guards of a route, when it has one or more. [passed] is
+            false when a guard stopped the request or failed. *)
+    | Loaders of { request : request; seconds : float; ok : bool }
+        (** All loaders of a page, which run at the same time, and the
+            plan of the page. [ok] is false when a loader stopped the
+            request or failed. *)
+    | Action of { request : request; name : string; seconds : float; status : int }
+        (** An action call ([/_yuka/action/<name>]) or a form post. [status]:
+            the status of the action answer; for a form post, 303 when it
+            saved, 422 when it refused the values, 500 when it failed. *)
+    | Render_start of { request : request }
+        (** A page render starts: the page, a 404 page or a 500 page. *)
+    | Render_end of { request : request; status : int; seconds : float; ok : bool }
+        (** The answer of the render is ready to send: the shell of a
+            streamed page, or the full text. [ok] is false when the render
+            failed (then an error page renders). *)
+    | Stream_end of { request : request; seconds : float; ok : bool }
+        (** The last write of a streamed page, [seconds] after
+            [Render_start]. [ok] is false when a fill failed or a write
+            failed. Only a streamed page has it. *)
+    | Live_connect of { request : request; sockets : int }
+        (** The node accepted a live socket. [sockets]: the open sockets
+            of the node, this one included. *)
+    | Publish of { topic : string }
+        (** {!Live.publish} or {!Live.changed} on a node that a handler
+            with [on_event] used. It has no request. *)
+  (** The steps of the request cycle, for [on_event] of {!val-config}.
+      [seconds] is the duration of the step (wall clock). The events of a
+      request have the same [request] value (compare with [==]): use it
+      to group them, and {!Request.header} to read a trace header. *)
+
   type config
 
   val config :
@@ -2072,6 +2121,7 @@ module Server : sig
     ?origins:string list ->
     ?log:(log_level -> string -> unit) ->
     ?csp:[ `Nonce | `Hash ] ->
+    ?on_event:(event -> unit) ->
     unit ->
     config
   (** [base] (default [""]: none) serves the app under a path prefix, as
@@ -2161,7 +2211,19 @@ module Server : sig
       [<script>], import map and speculation rules of the page in place of
       the nonce. The module script of the page is an inline script that
       adds it, so ['strict-dynamic'] lets it load. A prerendered file does
-      not change from one request to the next, so a cache can keep it. *)
+      not change from one request to the next, so a cache can keep it.
+
+      [on_event] gets each {!type-event} of a request, in order, when the
+      step ends ([Render_start] when it starts). It runs on the request
+      path: keep it short, and send the events elsewhere to do slow work.
+      When it raises, the cycle sends the exception to [log] as [`Error]
+      and the request continues. Without [on_event] and without [dev],
+      the cycle does not read the clock and makes no event.
+
+      With [dev], each answer has a [server-timing] header with the
+      durations in milliseconds of the steps before the answer: [route],
+      [guard], [loader], [action] and [render]. Browser developer tools
+      show it. *)
 
   val set_default_log : (log_level -> string -> unit) -> unit
   (** Replaces the default sink: where messages go outside a request (a
@@ -2253,7 +2315,8 @@ module Server : sig
             action call ([POST] with a JSON body; answers as described for
             {!Action.reject}), else 405. From the headers first: the origin
             (403, see [config ~origins]), the action name (404) and the
-            content type (415); then at most 1 MiB of body (413).
+            content type (415); then at most 1 MiB of body (413). The
+            answers have the root rule headers.
             [/_yuka/csrf]: for [GET] and [HEAD] with the same origin rule,
             [{"csrf":TOKEN}] from {!Backend.csrf_token} with [no-store] (the live
             client renews an expired token with it); 403 for another
@@ -2461,9 +2524,13 @@ module Server : sig
       prerender:bool ->
       unit ->
       rules
-    (** [headers] holds one list per node from the root down. A header name
-        (case-insensitive) of a later list replaces that name of the
-        earlier ones; a name repeated in one list is kept. *)
+    (** [headers] holds one list per node from the root down, after the
+        default list [x-content-type-options: nosniff],
+        [referrer-policy: strict-origin-when-cross-origin] and
+        [x-frame-options: SAMEORIGIN]. A header name (case-insensitive) of
+        a later list replaces that name of the earlier ones; a name
+        repeated in one list is kept. A header with an empty value is not
+        sent. *)
 
     type layer = { key : string; wrap : server element -> server element }
     (** A layout on the path of a route. [key] names its outlet: a client
@@ -2537,7 +2604,9 @@ module Server : sig
       missing:fallback ->
       app
     (** [build] is a digest of the route tree. [headers] are the rule
-        headers of the root, sent with every 404 and 500 page. [prerender]
+        headers of the root, after the defaults of {!rules}, sent with
+        every 404 and 500 page and every answer of
+        [/_yuka/action/<name>]. [prerender]
         lists the paths where {!Prerender.seeds} starts. [pages] are the
         rules of the page routes; each page prints the highest prefetch
         level among them. [missing] gives the page when no route matches. *)

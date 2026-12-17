@@ -1578,10 +1578,25 @@ await step("6. new issue dialog", async () => {
   check("6c0e duplicate title shows the existing id", (await errText()) === "An issue with this title already exists: YUK-25", await errText());
   check("6c0f typed errors cause no console error", consoleErrors.length === 0, consoleErrors.join(" | "));
   check("6c0g typed errors do not navigate", page.url() === listUrl, `${listUrl} -> ${page.url()}`);
+  const actionCalls: string[] = [];
+  const onRequest = (r: { url(): string }) => { if (r.url().includes("/_yuka/action/")) actionCalls.push(r.url()); };
+  page.on("request", onRequest);
+  await page.fill(".dialog-title", "x".repeat(81));
+  await page.locator(".dialog-description").focus();
+  await page.waitForFunction(() => /too long/.test(document.querySelector(".dialog .error")?.textContent ?? "")).catch(() => {});
+  const blurred = {
+    error: await errText(),
+    marks: await fieldMarks(page, ".dialog"),
+    descriptionFocused: await page.evaluate(() => document.activeElement?.getAttribute("name") === "description"),
+  };
+  page.off("request", onRequest);
+  check("6c0k a field check shows on blur, with no request, and the focus stays",
+    blurred.error === "Title is too long (at most 80 characters)" && blurred.marks.invalid === "true" && blurred.descriptionFocused && actionCalls.length === 0,
+    JSON.stringify({ blurred, actionCalls }));
   const headerBefore = Number((await page.locator(".page-header .group-count").first().textContent()) ?? "NaN");
   const title = `E2E issue ${run}`;
   await page.fill(".dialog-title", title);
-  await page.fill(".dialog-description", "Created by the browser check.");
+  await page.evaluate(() => { (document.querySelector(".dialog-description") as HTMLTextAreaElement).value = "Created by the browser check."; });
   const before = await page.locator(".row").count();
   await page.evaluate(() => ((window as any).__created = "alive"));
   const markedBefore = await fieldMarks(page, ".dialog");
@@ -1729,12 +1744,86 @@ await step("6f. new issue form with JavaScript off", async () => {
     noJsMarks.invalid === "true" && noJsMarks.describedBy === "Title is required" && noJsMarks.focused, JSON.stringify(noJsMarks));
   check("6f.3c the description has no error and no mark",
     noJsMarks.descriptionInvalid === null && noJsMarks.descriptionDescribedBy === null, JSON.stringify(noJsMarks));
+  await pg.fill('input[name="title"]', "x".repeat(81));
+  await pg.locator('button[type="submit"]').click();
+  await pg.waitForLoadState("load");
+  check("6f.3d too long title: 422 with the message of the field check",
+    statuses.filter((s) => s === 422).length === 2 && (await pg.locator(".error").first().textContent()) === "Title is too long (at most 80 characters)", JSON.stringify(statuses));
   const title = `No-JS issue ${run}`;
   await pg.fill('input[name="title"]', title);
   await pg.locator('button[type="submit"]').click();
   await pg.waitForURL("**/issue/YUK-*");
   check("6f.4 created: 303 to the issue page", statuses.includes(303) && (await pg.locator(".issue-title").textContent()) === title, `${statuses} ${pg.url()}`);
   await ctx.close();
+});
+
+await step("6f2. a file field with and without JavaScript", async () => {
+  const small = { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello upload") };
+  const big = { name: "big.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(70_000, 97) };
+  const ctx = await browser.newContext();
+  const pg = await ctx.newPage();
+  const errors: string[] = [];
+  pg.on("pageerror", (e) => errors.push(String(e)));
+  pg.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  const posts: { url: string; type: string }[] = [];
+  pg.on("request", (r) => { if (r.method() === "POST") posts.push({ url: r.url(), type: r.headers()["content-type"] ?? "" }); });
+  await pg.goto(base + "/attach", { waitUntil: "load" });
+  await islandsStarted(pg);
+  check("6f2.1 the form posts multipart", (await pg.getAttribute("form[data-yuka-action=attach]", "enctype")) === "multipart/form-data");
+  await pg.evaluate(() => {
+    const seen: string[] = ((window as any).__progress = []);
+    new MutationObserver(() => {
+      const p = document.querySelector(".attach-progress")?.textContent;
+      if (p && seen[seen.length - 1] !== p) seen.push(p);
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await pg.fill("#attach-note", "js");
+  await pg.setInputFiles("#attach-file", big);
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector("form[data-yuka-action=attach] .error");
+  check("6f2.2 a file over the limit is a field error, with no request",
+    (await pg.locator("form[data-yuka-action=attach] .error").textContent()) === "File is too large (at most 64000 bytes)" && posts.length === 0,
+    JSON.stringify(posts));
+  await pg.setInputFiles("#attach-file", small);
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector(".attach-got");
+  const got = await pg.locator(".attach-got").textContent();
+  check("6f2.3 the island uploads the file and shows the answer",
+    got === "js: note.txt, text/plain, 12 bytes, starts with hello" && new URL(pg.url()).pathname === "/attach", `${got} ${pg.url()}`);
+  check("6f2.4 the island sends multipart to the action",
+    posts.length === 1 && posts[0].url.endsWith("/_yuka/action/attach") && posts[0].type.startsWith("multipart/form-data"), JSON.stringify(posts));
+  const progress = await pg.evaluate(() => (window as any).__progress as string[]);
+  check("6f2.5 the progress State reaches 100% and goes away",
+    progress[progress.length - 1] === "100%" && (await pg.locator(".attach-progress").count()) === 0 && (await pg.locator("form[data-yuka-action=attach] .error").count()) === 0,
+    JSON.stringify(progress));
+  check("6f2.6 no console error", errors.length === 0, errors.join(" | "));
+  await pg.route("**/_yuka/action/attach", (r) => r.abort());
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector("form[data-yuka-action=attach] [role=alert] .error");
+  check("6f2.9 an upload that fails shows its error, and the form can be sent again",
+    (await pg.locator(".attach-progress").count()) === 0 && (await pg.locator("form[data-yuka-action=attach] button[type=submit]").isEnabled()));
+  await ctx.close();
+
+  const off = await browser.newContext({ javaScriptEnabled: false });
+  const nojs = await off.newPage();
+  const statuses: number[] = [];
+  nojs.on("response", (r) => { if (r.request().method() === "POST") statuses.push(r.status()); });
+  await nojs.goto(base + "/attach", { waitUntil: "load" });
+  await nojs.fill("#attach-note", "plain");
+  await nojs.setInputFiles("#attach-file", big);
+  await nojs.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await nojs.waitForLoadState("load");
+  check("6f2.7 no JavaScript: a file over the limit is a 422 page with the field error, the note kept",
+    statuses[0] === 422 && (await nojs.locator("form[data-yuka-action=attach] .error").textContent()) === "File is too large (at most 64000 bytes)"
+      && (await nojs.inputValue("#attach-note")) === "plain",
+    JSON.stringify(statuses));
+  await nojs.setInputFiles("#attach-file", small);
+  await nojs.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await nojs.waitForURL("**/attach?got=*");
+  check("6f2.8 no JavaScript: the post uploads the file, 303 to the page with the answer",
+    statuses[1] === 303 && (await nojs.locator(".attach-sent").textContent()) === "plain: note.txt, text/plain, 12 bytes, starts with hello",
+    `${statuses} ${nojs.url()}`);
+  await off.close();
 });
 
 await step("6g. workspaces", async () => {

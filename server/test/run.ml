@@ -502,6 +502,53 @@ let echo = Yuka.Action.mutation ~name:"echo" ~input:Yuka.Codec.string ~output:Yu
 let () = Yuka.Server.Action.implement echo (fun _ s -> Yuka.Async.return (String.length s))
 let quoted size = "\"" ^ String.make (size - 2) 'x' ^ "\""
 
+type upload = { caption : string; photo : Yuka.Form.file; [@max_bytes 10] } [@@deriving form]
+
+let upload = Yuka.Form.action ~name:"upload" ~fields:upload_form ~output:Yuka.Codec.string
+let uploaded = ref []
+
+let () =
+  Yuka.Server.Form.implement upload (fun _ u ->
+      uploaded := (u.caption ^ "|" ^ u.photo.filename ^ "|" ^ u.photo.content_type ^ "|" ^ u.photo.content) :: !uploaded;
+      Yuka.Async.return (Ok u.photo.filename))
+
+let file_upload () =
+  let handler = make config in
+  let post target parts =
+    uploaded := [];
+    let part (name, file, content) =
+      "--b0und\r\nContent-Disposition: form-data; name=\"" ^ name ^ "\""
+      ^ (match file with Some f -> "; filename=\"" ^ f ^ "\"\r\nContent-Type: text/plain" | None -> "")
+      ^ "\r\n\r\n" ^ content ^ "\r\n"
+    in
+    let headers = ("Content-Type", "multipart/form-data; boundary=b0und") :: same_origin in
+    let body = String.concat "" (List.map part parts) ^ "--b0und--\r\n" in
+    let r = call ~meth:"POST" ~headers ~body handler target in
+    (r.status, r.body)
+  in
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ] in
+  Alcotest.(check int) "a page post is 303" 303 status;
+  Alcotest.(check (list string)) "the function gets the file" [ "Cat|cat.txt|text/plain|meow" ] !uploaded;
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ] in
+  Alcotest.(check (pair int (list string))) "a file over the limit is 422, no call" (422, []) (status, !uploaded);
+  Alcotest.(check (pair int string))
+    "the island post answers JSON" (200, {|{"ok":{"value":"cat.txt"}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ]);
+  Alcotest.(check (pair int string))
+    "the island post of a file over the limit has the field error"
+    (200, {|{"ok":{"errors":[["photo","File is too large (at most 10 bytes)"]]}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ]);
+  Alcotest.(check int) "a body over the upload limit is 413" 413
+    (fst (post "/_yuka/action/upload" [ ("photo", Some "huge.txt", String.make (2 * 1_048_576) 'x') ]));
+  uploaded := [];
+  let r =
+    call ~meth:"POST"
+      ~headers:[ ("Content-Type", "multipart/form-data; boundary=b0und"); ("Origin", "http://evil.test"); ("Host", "app.test") ]
+      ~body:"--b0und\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a\"\r\n\r\nx\r\n--b0und--\r\n" handler
+      "/_yuka/action/upload"
+  in
+  Alcotest.(check (pair int (list string))) "a foreign origin is 403, no call" (403, []) (r.status, !uploaded)
+
 let body_limit () =
   let handler = make config in
   let post ?length ?chunks body =
@@ -1131,13 +1178,13 @@ let live_silent () =
   Lwt_main.run (wait_for "the server socket is closed" (fun () -> open_fds () <= baseline))
 
 let lifetime () =
-  let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:2. ~secret ()) ~log_requests:false config Yuka_routes.app in
+  let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:6. ~secret ()) ~log_requests:false config Yuka_routes.app in
   Unix.sleepf (1.05 -. Float.rem (Unix.gettimeofday ()) 1.);
   let cookie, token = session_and_token handler in
   let id, _ = session_id handler (with_cookie cookie) in
   let got, cookies = session_id handler (with_cookie cookie) in
   Alcotest.(check (pair string int)) "fresh: kept, no new cookie" (id, 0) (got, List.length cookies);
-  Unix.sleepf 1.3;
+  Unix.sleepf 4.;
   let r = call ~headers:(with_cookie cookie) handler "/session" in
   let renewed = cookie_of r in
   Alcotest.(check string) "under half its life: the same id" id r.body;
@@ -1145,7 +1192,7 @@ let lifetime () =
   (match live_hello handler ~cookie:(cookie_text renewed) token with
   | Ws.Text t -> check_true "the token is valid with the renewed cookie" (contains t {|"t":"hello"|})
   | f -> Alcotest.failf "the token with the renewed cookie: %s" (Ws.show f));
-  Unix.sleepf 1.3;
+  Unix.sleepf 3.;
   Alcotest.(check string) "an expired token" "close 4403" (Ws.show (live_hello handler ~cookie:(cookie_text renewed) token));
   Alcotest.(check string) "the renewed cookie keeps the session" id (fst (session_id handler (with_cookie renewed)));
   let got, cookies = session_id handler (with_cookie cookie) in
@@ -1153,7 +1200,7 @@ let lifetime () =
 
 let absolute_limit () =
   let handler =
-    Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:2. ~max_lifetime:3. ~secret ()) ~log_requests:false config
+    Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:4. ~max_lifetime:6. ~secret ()) ~log_requests:false config
       Yuka_routes.app
   in
   Unix.sleepf (1.05 -. Float.rem (Unix.gettimeofday ()) 1.);
@@ -1161,19 +1208,19 @@ let absolute_limit () =
   let r = call handler "/session" in
   let id = r.body in
   let rec use cookie =
-    Unix.sleepf 0.6;
+    Unix.sleepf 1.2;
     let at = Unix.gettimeofday () -. started in
     let r = call ~headers:(with_cookie cookie) handler "/session" in
     if r.body <> id then (at, r)
-    else if at > 4.5 then Alcotest.failf "the session %s is still valid after %.1f seconds" id at
+    else if at > 9. then Alcotest.failf "the session %s is still valid after %.1f seconds" id at
     else use (match set_cookies r with [] -> cookie | _ -> cookie_of r)
   in
   let at, r = use (cookie_of r) in
-  let limit = 3. -. Float.rem started 1. in
+  let limit = 6. -. Float.rem started 1. in
   check_true
     (Printf.sprintf "a new session after the absolute limit, not before (%.2f s, limit %.2f s)" at limit)
     (at >= limit -. 0.1);
-  check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 4.);
+  check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 8.);
   Alcotest.(check string) "the new session is kept" r.body (fst (session_id handler (with_cookie (cookie_of r))))
 
 let error_handler () =
@@ -1815,6 +1862,7 @@ let () =
       ( "body",
         [
           case "the body limit" body_limit;
+          case "a multipart post with a file" file_upload;
           case "Expect: 100-continue" expect_continue;
           case "a refused body is skipped by its framing" refused_body_framing;
           case "an unread body is not a next request" unread_body;

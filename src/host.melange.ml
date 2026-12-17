@@ -199,8 +199,13 @@ external form_data_each : form_data -> (form_value -> string -> unit[@mel.uncurr
 [@@mel.send]
 external form_text : form_value -> string = "%identity"
 
+external related_target : event -> node option = "relatedTarget" [@@mel.get] [@@mel.return nullable]
+external detail : event -> Js.Json.t = "detail" [@@mel.get]
+let detail_json ev = match Js.Json.stringifyAny (detail ev) with text -> text | exception _ -> None
+
 let form_values ev =
-  let el = target_element (Web.DOM.Event.target ev) and out = [||] in
+  let target = target_element (Web.DOM.Event.target ev) and out = [||] in
+  let el = Option.value (Web.DOM.Element.closest "form" target) ~default:target in
   form_data_each (form_data_of (default_view (owner_document el)) el) (fun v k ->
       if Js.typeof v = "string" then push out (k, form_text v));
   (match Web.DOM.SubmitEvent.submitter ev with
@@ -220,7 +225,8 @@ let set_timeout ms f =
   let id = set_timeout_ (fun () -> f ()) ms in
   fun () -> clear_timeout id
 
-external request_idle_callback : node -> (unit -> unit[@mel.uncurry]) -> timer = "requestIdleCallback"
+external request_idle_callback : node -> (unit -> unit[@mel.uncurry]) -> < timeout : int > Js.t -> timer
+  = "requestIdleCallback"
 [@@mel.send]
 external cancel_idle_callback : node -> timer -> unit = "cancelIdleCallback" [@@mel.send]
 external view_set_timeout : node -> (unit -> unit[@mel.uncurry]) -> int -> timer = "setTimeout" [@@mel.send]
@@ -229,7 +235,7 @@ external view_clear_timeout : node -> timer -> unit = "clearTimeout" [@@mel.send
 let on_idle f =
   let w = default_view global_document in
   if is_function (field w "requestIdleCallback") then
-    let id = request_idle_callback w (fun () -> f ()) in
+    let id = request_idle_callback w (fun () -> f ()) [%mel.obj { timeout = 2000 }] in
     fun () -> (if is_function (field w "cancelIdleCallback") then cancel_idle_callback w id)
   else
     let id = view_set_timeout w (fun () -> f ()) 200 in
@@ -479,6 +485,8 @@ let local_url u =
   with _ -> u
 
 external date_now : unit -> float = "now" [@@mel.scope "Date"]
+
+let clock () = date_now () /. 1000.
 
 let fresh_key () =
   let k = (match get_prop global_this "__yukaKeys" with Some k -> k | None -> 0) + 1 in

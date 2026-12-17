@@ -568,7 +568,36 @@ let matching =
   ]
 
 let head_and_rules =
+  let security r =
+    check_header r "x-content-type-options" [ "nosniff" ];
+    check_header r "referrer-policy" [ "strict-origin-when-cross-origin" ]
+  in
   [
+    ( "pages, handlers, actions and error pages send the security headers",
+      fun () ->
+        let origin = [ ("origin", "http://app.example"); ("host", "app.example") ] in
+        List.iter
+          (fun (meth, headers, body, target, status) ->
+            let r = get ~meth ~headers ~body target in
+            check_status r status;
+            security r;
+            check_header r "x-frame-options" [ "DENY" ])
+          [
+            (`GET, [], "", "/", 200);
+            (`GET, [], "", "/asset.txt", 200);
+            (`GET, [], "", "/nowhere", 404);
+            (`POST, ("content-type", "application/json") :: origin, "[1]", "/sum", 201);
+            (`POST, ("content-type", "application/json") :: origin, "null", "/_yuka/action/whoami", 200);
+            (`POST, ("content-type", "application/json") :: origin, "1", "/_yuka/action/x", 404);
+          ] );
+    ( "a route turns each security header off with an empty value",
+      fun () ->
+        let r = get "/framed" in
+        check_status r 200;
+        List.iter
+          (fun name -> check_header r name [])
+          [ "x-content-type-options"; "referrer-policy"; "x-frame-options" ];
+        check_header r "x-a" [ "root" ] );
     ( "HEAD on a page: GET status and headers with the GET length, no body",
       fun () ->
         let g = get "/" in
@@ -1698,6 +1727,16 @@ let forms =
     App.saved := [];
     get ~meth:`POST ~headers ~body target
   in
+  let multipart_post ?(headers = [ ("origin", "http://app.example"); ("host", "app.example") ]) ?(target = "/entry") parts =
+    let headers = ("content-type", "multipart/form-data; boundary=\"XyZ-b0undary\"") :: headers in
+    let part (name, file, content) =
+      "--XyZ-b0undary\r\nContent-Disposition: form-data; name=\"" ^ name ^ "\""
+      ^ (match file with Some f -> "; filename=\"" ^ f ^ "\"\r\nContent-Type: text/plain" | None -> "")
+      ^ "\r\n\r\n" ^ content ^ "\r\n"
+    in
+    App.saved := [];
+    get ~meth:`POST ~headers ~body:(String.concat "" (List.map part parts) ^ "--XyZ-b0undary--\r\n") target
+  in
   [
     ( "a valid post is 303 to the redirect",
       fun () ->
@@ -1722,6 +1761,21 @@ let forms =
         check_true "error" (contains r.body "count error: Not a whole number");
         check_true "the jot forms are empty" (contains r.body {|name="body" value=""|});
         check_true "no JavaScript" (not (contains r.body "<script type=\"module\"" || contains r.body "__yukaFill")) );
+    ( "a field check is 422 with its message, and no call",
+      fun () ->
+        let r = post "_yuka_action=sign_up&email=nope&name=n" in
+        check_status r 422;
+        Alcotest.(check (list string)) "not called" [] !App.saved;
+        check_true "error" (contains r.body "email error: Email is not valid");
+        check_true "value kept" (contains r.body {|name="email" value="nope"|});
+        let r = post "_yuka_action=sign_up&email=a%40b&name=n" in
+        check_status r 303;
+        Alcotest.(check (list string)) "called" [ "sign up a@b" ] !App.saved;
+        App.saved := [];
+        let r = get ~meth:`POST ~headers:json_headers ~body:{|[["email","nope"],["name","n"]]|} "/_yuka/action/sign_up" in
+        check_status r 200;
+        Alcotest.(check string) "the action RPC answers the field error" {|{"ok":{"errors":[["email","Email is not valid"]]}}|} r.body;
+        Alcotest.(check (list string)) "not called over RPC" [] !App.saved );
     ( "Error and reject show their messages",
       fun () ->
         let r = post "_yuka_action=save_entry&title=taken&count=1&level=low" in
@@ -1769,6 +1823,84 @@ let forms =
         let r = get ~meth:`POST ~headers:json_headers ~body:{|[["body","hello"]]|} "/_yuka/action/jot" in
         check_status r 200;
         Alcotest.(check string) "answer" {|{"ok":{"value":5}}|} r.body );
+    ( "a multipart post with a file is 303, and the function gets the bytes",
+      fun () ->
+        let content = "line one\r\n--not the end\r\n\000\255" in
+        let r =
+          multipart_post [ ("_yuka_action", None, "upload"); ("caption", None, "Cat"); ("photo", Some "C:\\pics\\cat.txt", content) ]
+        in
+        check_status r 303;
+        check_header r "location" [ "/entry" ];
+        Alcotest.(check (list string)) "called with the file" [ "Cat|cat.txt|text/plain|" ^ content ] !App.saved );
+    ( "a file over its limit is 422 with the field error, and the text values stay",
+      fun () ->
+        let r =
+          multipart_post
+            [ ("_yuka_action", None, "upload"); ("caption", None, "Big"); ("photo", Some "big.txt", String.make 101 'x') ]
+        in
+        check_status r 422;
+        Alcotest.(check (list string)) "not called" [] !App.saved;
+        check_true "field error" (contains r.body "photo error: File is too large (at most 100 bytes)");
+        check_true "caption kept" (contains r.body {|name="caption" value="Big"|});
+        check_true "multipart form" (contains r.body {|enctype="multipart/form-data"|}) );
+    ( "no file chosen is a Missing field error",
+      fun () ->
+        let r = multipart_post [ ("_yuka_action", None, "upload"); ("caption", None, "c"); ("photo", Some "", "") ] in
+        check_status r 422;
+        check_true "missing" (contains r.body "photo error: Missing") );
+    ( "a multipart body over the upload limit is 413 without reading past the limit",
+      fun () ->
+        body_read := 0;
+        let limit = (1024 * 1024) + 100 in
+        let r =
+          multipart_post [ ("_yuka_action", None, "upload"); ("photo", Some "huge.bin", String.make (3 * 1024 * 1024) 'x') ]
+        in
+        check_status r 413;
+        check_true "stopped near the limit" (!body_read <= limit + 4096);
+        body_read := 0;
+        let r =
+          multipart_post ~target:"/_yuka/action/upload"
+            [ ("photo", Some "huge.bin", String.make (3 * 1024 * 1024) 'x') ]
+        in
+        check_status r 413;
+        check_true "the action endpoint stops near the limit too" (!body_read <= limit + 4096) );
+    ( "a bad multipart body is 400",
+      fun () ->
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "multipart/form-data; boundary=b"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body:"--b\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nno end" "/entry"
+        in
+        check_status r 400;
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "multipart/form-data; boundary=b"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body:"--b\r\n\r\nx\r\n--b--\r\n" "/entry"
+        in
+        check_status r 400 );
+    ( "the action endpoint answers a multipart post of a form with JSON",
+      fun () ->
+        let r =
+          multipart_post ~target:"/_yuka/action/upload"
+            [ ("_yuka_action", None, "upload"); ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ]
+        in
+        check_status r 200;
+        Alcotest.(check string) "answer" {|{"ok":{"value":"cat.txt"}}|} r.body;
+        Alcotest.(check (list string)) "called" [ "Cat|cat.txt|text/plain|meow" ] !App.saved;
+        let r =
+          multipart_post ~target:"/_yuka/action/upload" [ ("caption", None, "c"); ("photo", Some "b.txt", String.make 101 'x') ]
+        in
+        Alcotest.(check string) "field error" {|{"ok":{"errors":[["photo","File is too large (at most 100 bytes)"]]}}|} r.body;
+        body_read := 0;
+        let r =
+          multipart_post ~target:"/_yuka/action/upload"
+            ~headers:[ ("origin", "https://evil.example"); ("host", "app.example") ]
+            [ ("photo", Some "cat.txt", "meow") ]
+        in
+        check_status r 403;
+        Alcotest.(check int) "foreign origin: body not read" 0 !body_read;
+        let r = multipart_post ~target:"/_yuka/action/whoami" [ ("photo", Some "cat.txt", "meow") ] in
+        check_status r 415 );
     ( "foreign origin to the action endpoint reads 0 bytes",
       fun () ->
         let refused name headers status =
@@ -2836,6 +2968,185 @@ let csp =
         check_true "no nonce" (not (contains r.body "nonce")) );
   ]
 
+module Upgrading = Server.Adapter.Make (struct
+  include Test_adapter
+
+  let upgrade (_ : request) run =
+    let pending () = fst3 (Async.make ()) in
+    let c =
+      Server.Live.connection ~send:(fun _ -> Async.return ()) ~receive:pending ~close:(fun _ -> Async.return ())
+    in
+    ignore (run c);
+    Async.return { status = 101; headers = []; body = "" }
+end)
+
+let events =
+  let seen = ref [] in
+  let on_event e = seen := e :: !seen in
+  let name : Server.event -> string = function
+    | Route _ -> "route"
+    | Guards { passed; _ } -> "guards " ^ string_of_bool passed
+    | Loaders { ok; _ } -> "loaders " ^ string_of_bool ok
+    | Action { name; status; _ } -> Printf.sprintf "action %s %d" name status
+    | Render_start _ -> "render start"
+    | Render_end { status; ok; _ } -> Printf.sprintf "render end %d %b" status ok
+    | Stream_end { ok; _ } -> "stream end " ^ string_of_bool ok
+    | Live_connect { sockets; _ } -> "live connect " ^ string_of_int sockets
+    | Publish { topic } -> "publish " ^ topic
+  in
+  let parts : Server.event -> (Server.request * float) option = function
+    | Route { request; seconds }
+    | Guards { request; seconds; _ }
+    | Loaders { request; seconds; _ }
+    | Action { request; seconds; _ }
+    | Render_end { request; seconds; _ }
+    | Stream_end { request; seconds; _ } -> Some (request, seconds)
+    | Render_start { request } -> Some (request, 0.)
+    | Live_connect { request; _ } -> Some (request, 0.)
+    | Publish _ -> None
+  in
+  let check_seen expected =
+    let events = List.rev !seen in
+    Alcotest.(check (list string)) "events" expected (List.map name events);
+    match List.filter_map parts events with
+    | [] -> ()
+    | (first, _) :: _ as all ->
+        List.iter
+          (fun (request, seconds) ->
+            check_true "one request" (request == first);
+            check_true "a duration" (Float.is_finite seconds && seconds >= 0.))
+          all
+  in
+  let config () =
+    seen := [];
+    config_with ~on_event ()
+  in
+  let same = [ ("origin", "https://app.example"); ("host", "app.example") ] in
+  [
+    ( "a page request gets its events in order, with durations",
+      fun () ->
+        let config = config () in
+        let r = get ~config ~headers:[ ("x-user", "ann") ] "/greet?name=x" in
+        check_status r 200;
+        check_seen [ "route"; "guards true"; "loaders true"; "render start"; "render end 200 true" ];
+        seen := [];
+        let r = get ~config "/greet" in
+        check_status r 403;
+        check_seen [ "route"; "guards false" ] );
+    ( "a streamed page ends with a stream end",
+      fun () ->
+        let config = config () in
+        let a = Past.handler config Cycle_server.Yuka_routes.app (request "/slow") in
+        check_seen [ "route"; "loaders true"; "render start"; "render end 200 true" ];
+        App.finish_slow "ready";
+        check_true "done" (match Async.status a with Async.Done _ -> true | _ -> false);
+        check_seen [ "route"; "loaders true"; "render start"; "render end 200 true"; "stream end true" ] );
+    ( "a failed render, then the error page",
+      fun () ->
+        let config = config () in
+        let r = get ~config "/broken" in
+        check_status r 500;
+        check_seen [ "route"; "loaders true"; "render start"; "render end 200 false"; "render start"; "render end 500 true" ] );
+    ( "an action call",
+      fun () ->
+        let config = config () in
+        let r =
+          get ~config ~meth:`POST
+            ~headers:([ ("content-type", "application/json"); ("x-user", "ana") ] @ same)
+            ~body:"null" "/_yuka/action/whoami"
+        in
+        check_status r 200;
+        check_seen [ "action whoami 200" ] );
+    ( "a live connect and a publish",
+      fun () ->
+        let config = config () in
+        let node = Server.Live.node () in
+        let a =
+          Upgrading.handler ~node config Cycle_server.Yuka_routes.app
+            (request ~headers:(("upgrade", "websocket") :: same) "/_yuka/live")
+        in
+        check_true "upgraded" (match Async.status a with Async.Done r -> r.status = 101 | _ -> false);
+        Server.Live.publish ~node App.mine "ann" "new";
+        check_seen [ "live connect 1"; "publish cycle-mine" ] );
+    ( "a handler that raises does not break the request",
+      fun () ->
+        let config = config_with ~on_event:(fun _ -> failwith "handler bug") () in
+        let r = get ~config ~headers:[ ("x-user", "ann") ] "/greet?name=x" in
+        check_status r 200;
+        check_true "the page" (contains r.body "hello x from ann");
+        check_true "logged" (List.exists (fun m -> contains m "on_event raised" && contains m "handler bug") !logged) );
+    ( "a publish reaches the bus when the handler and the logger raise",
+      fun () ->
+        let node = Server.Live.node () and sent = ref 0 in
+        let bus =
+          Server.Live.bus
+            ~send:(fun _ -> incr sent; Async.return ())
+            ~listen:(fun _ -> Async.return ())
+            ~on_restart:ignore
+            ~close:(fun () -> Async.return ())
+        in
+        ignore (Server.Live.use_bus ~node ~name:"A" bus);
+        let config =
+          Server.config ~log:(fun _ _ -> failwith "logger bug") ~on_event:(fun _ -> failwith "handler bug") ()
+        in
+        ignore
+          (Upgrading.handler ~node config Cycle_server.Yuka_routes.app
+             (request ~headers:(("upgrade", "websocket") :: same) "/_yuka/live"));
+        Server.Live.publish ~node App.mine "ann" "new";
+        Server.Live.changed ~node App.mine "ann";
+        Alcotest.(check int) "notes sent" 2 !sent );
+    ( "dev answers carry server-timing",
+      fun () ->
+        Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
+        let r = get ~config:(config_with ~dev:true ()) ~headers:[ ("x-user", "ann") ] "/greet?name=x" in
+        check_status r 200;
+        match header r "server-timing" with
+        | [ v ] ->
+            let names = List.map (fun e -> List.hd (String.split_on_char ';' (String.trim e))) (String.split_on_char ',' v) in
+            Alcotest.(check (list string)) "steps" [ "route"; "guard"; "loader"; "render" ] names;
+            check_true "durations" (count v ";dur=" = 4)
+        | _ -> Alcotest.fail "no single server-timing header" );
+    ( "no server-timing without dev",
+      fun () ->
+        let r = get ~config:(config ()) ~headers:[ ("x-user", "ann") ] "/greet?name=x" in
+        check_header r "server-timing" [] );
+  ]
+
+let added_last =
+  [
+    ( "a max_bytes of max_int does not make each upload a 413",
+      fun () ->
+        Server.Form.implement Forms_shared.Entry.archive (fun _ a -> Async.return (Ok a.data.filename));
+        let body =
+          "--b\r\nContent-Disposition: form-data; name=\"data\"; filename=\"a.bin\"\r\n\r\nabc\r\n--b--\r\n"
+        in
+        let r =
+          get ~meth:`POST
+            ~headers:[ ("content-type", "multipart/form-data; boundary=b"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body "/_yuka/action/archive"
+        in
+        check_status r 200;
+        check_true "the answer" (contains r.body "a.bin") );
+    ( "an action that fails late answers 500 when the logger raises",
+      fun () ->
+        let answer, _, fail = Async.make () in
+        let late = Yuka.Action.mutation ~name:"late" ~input:Yuka.Codec.unit ~output:Yuka.Codec.unit in
+        Server.Action.implement late (fun _ () -> answer);
+        let a =
+          call
+            (request ~meth:`POST
+               ~headers:[ ("content-type", "application/json"); ("origin", "http://app.example"); ("host", "app.example") ]
+               ~body:"null" "/_yuka/action/late")
+        in
+        log_hook := (fun _ _ -> failwith "log down");
+        fail "broken";
+        match Async.status a with
+        | Async.Done r ->
+            check_status r 500;
+            check_true "the error" (contains r.body "action failed")
+        | _ -> Alcotest.fail "the request hangs" );
+  ]
+
 let cases tests = List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tests
 
 let i18n =
@@ -2887,4 +3198,6 @@ let () =
       ("base", cases based);
       ("csp", cases csp);
       ("i18n", cases i18n);
+      ("events", cases events);
+      ("actions added last", cases added_last);
     ]

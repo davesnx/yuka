@@ -59,6 +59,8 @@ let routes =
             ~search:{ q = optional string; n = default int 1; tag = many string };
           Router.post Echo_post ~path:"/" ~handler:App.Api.echo_post;
         ];
+      Router.route Framed ~path:"/framed" ~page:plain
+        ~headers:[ ("X-Content-Type-Options", ""); ("referrer-policy", ""); ("x-frame-options", "") ];
       Router.get Cookies ~path:"/cookies" ~handler:App.Api.cookies;
       Router.get Bad_header ~path:"/bad-header" ~handler:App.Api.bad_header;
       Router.put Put_thing ~path:"/thing" ~handler:App.Api.thing

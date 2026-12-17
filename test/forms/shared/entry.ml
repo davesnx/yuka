@@ -17,8 +17,19 @@ type entry = {
 
 type note = { body : string } [@@deriving form]
 
+let email_check email = if String.contains email '@' then Ok () else Error "Email is not valid"
+
+type signup = { email : string; [@check email_check] name : string } [@@deriving form]
+
+type upload = { caption : string; photo : Yuka.Form.file; [@max_bytes 100] } [@@deriving form]
+
+type archive = { data : Yuka.Form.file; [@max_bytes max_int] } [@@deriving form]
+
+let archive = Yuka.Form.action ~name:"archive" ~fields:archive_form ~output:Yuka.Codec.string
+let upload = Yuka.Form.action ~name:"upload" ~fields:upload_form ~output:Yuka.Codec.string
 let save = Yuka.Form.action ~name:"save_entry" ~fields:entry_form ~output:Yuka.Codec.string
 let jot = Yuka.Form.action ~name:"jot" ~fields:note_form ~output:Yuka.Codec.int
+let sign_up = Yuka.Form.action ~name:"sign_up" ~fields:signup_form ~output:Yuka.Codec.string
 
 let cases =
   [
