@@ -918,6 +918,7 @@ open Base
               None
           | Some found ->
               let inner = o.env in
+              o.env <- e;
               Some
                 (Provide
                    {

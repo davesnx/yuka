@@ -2489,12 +2489,20 @@ let speculation =
 let layout_values =
   let el = App.el and text = App.text in
   let ctx : string Yuka.Context.t = Yuka.Context.make ~name:"layout value" () in
-  let probe = ref false and source = ref None in
+  let probe = ref false and source = ref None and stuck = ref false in
   let read where = Option.value (Yuka.Context.get ctx) ~default:("none in " ^ where) in
   let app ~shell ~pending =
     let held f =
       if pending then
-        Yuka.Pending.make ~fallback:(text "layout fallback")
+        Yuka.Pending.make
+          ~fallback:
+            (Yuka.Private.element
+               (Yuka.Private.hole (fun () ->
+                    if !stuck then begin
+                      let never, _, _ = Async.make () in
+                      ignore (Yuka.Async.memo (fun () -> never))
+                    end;
+                    Yuka.Private.node (text "layout fallback"))))
           ~children:(fun () ->
             Option.iter (fun a -> ignore (Yuka.Async.memo (fun () -> a))) !source;
             f ())
@@ -2566,9 +2574,23 @@ let layout_values =
         in
         check_true "the outlet waits for the source of its layout" (Async.status a = Async.Pending);
         open_gate (Ok 1);
-        match Async.status a with
+        (match Async.status a with
         | Async.Done r -> check_true "then the page" (contains r.body "component from L0")
-        | _ -> Alcotest.fail "no page" );
+        | _ -> Alcotest.fail "no page");
+        let gate, open_gate, _ = Async.make () in
+        source := Some gate;
+        stuck := true;
+        let a =
+          Fun.protect
+            ~finally:(fun () ->
+              source := None;
+              stuck := false)
+            (fun () -> Cycle.handler config (app ~shell:false ~pending:true) (request ~headers:[ ("Yuka-Navigate", "L0 L1") ] "/plain"))
+        in
+        open_gate (Ok 1);
+        match Async.status a with
+        | Async.Done r -> check_true "a source of the fallback does not hold the page" (contains r.body "component from L0")
+        | _ -> Alcotest.fail "the page waits for a source of the fallback" );
     ( "an outlet inside an island's children: the page renders as before, with a warning",
       fun () ->
         let b = body ~shell:true () in
