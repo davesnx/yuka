@@ -539,5 +539,5 @@ let pull n =
           (try fresh w with _ -> queue := w :: !queue);
           go (left - 1)
     in
-    go (100 * (List.length !selects + 1))
+    go 100_000
   end

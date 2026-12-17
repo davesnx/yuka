@@ -177,11 +177,15 @@ let memo_read_with_many_selectors () =
         memo)
   in
   let inside =
-    batch (fun () ->
-        State.set source 1;
-        State.get memo)
+    try
+      bools
+        (batch (fun () ->
+             State.set source 1;
+             State.get memo))
+    with Failure _ -> "raised"
   in
-  check "a memo read in a batch with 100,001 selectors sees the new answer" "true" (bools inside);
+  check "a read in a batch past 100,000 pending selectors raises, and gives no old answer" "raised" inside;
+  check "after the batch" "true" (bools (State.get memo));
   dispose ()
 
 type item = { id : int }
@@ -360,7 +364,7 @@ let all =
     ("select: a reader of the source sees the new answer", reader_sees_the_new_source);
     ("select: a reader of a memo runs once", reader_of_a_memo_runs_once);
     ("select: a memo read in a batch sees the new answer", memo_read_in_a_batch);
-    ("select: a memo read in a batch with many selectors sees the new answer", memo_read_with_many_selectors);
+    ("select: a read past the limit of pending selectors raises", memo_read_with_many_selectors);
     ("select: records are keys by identity", records_are_keys_by_identity);
     ("select: a memo over one answer is up to date in a batch", memo_of_answers_only_in_a_batch);
     ("select: a memo over one answer is up to date in an effect", memo_of_answers_only_in_an_effect);
