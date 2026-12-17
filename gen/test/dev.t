@@ -69,24 +69,24 @@ state changes after the old server stopped:
   $ yuka dev --build './fake-dune build --watch @x' --assets static --state deep/er/state -- ./server 2> err
   $ cat log
   args: build --watch @x
-  start 1 {"session":S,"build":1,"page":1,"server":0,"files":[],"error":null}
-  state {"session":S,"build":1,"page":1,"server":0,"files":[],"error":null}
-  state {"session":S,"build":2,"page":1,"server":0,"files":[],"error":null}
-  state {"session":S,"build":2,"page":1,"server":0,"files":[],"error":null}
-  stop {"session":S,"build":2,"page":1,"server":0,"files":[],"error":null}
-  start 1 {"session":S,"build":3,"page":3,"server":0,"files":["sub/a.js"],"error":null}
-  state {"session":S,"build":3,"page":3,"server":0,"files":["sub/a.js"],"error":null}
-  stop {"session":S,"build":3,"page":3,"server":0,"files":["sub/a.js"],"error":null}
-  start 1 {"session":S,"build":4,"page":4,"server":0,"files":["sub/a.js"],"error":null}
-  state {"session":S,"build":4,"page":4,"server":0,"files":["sub/a.js"],"error":null}
-  state {"session":S,"build":4,"page":4,"server":0,"files":["sub/a.js"],"error":null}
-  state {"session":S,"build":4,"page":4,"server":0,"files":["sub/a.js"],"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
-  stop {"session":S,"build":4,"page":4,"server":0,"files":["sub/a.js"],"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
-  start 1 {"session":S,"build":5,"page":4,"server":5,"files":["sub/a.js"],"error":null}
-  state {"session":S,"build":5,"page":4,"server":5,"files":["sub/a.js"],"error":null}
-  start 1 {"session":S,"build":6,"page":4,"server":6,"files":["sub/a.js"],"error":null}
-  state {"session":S,"build":6,"page":4,"server":6,"files":["sub/a.js"],"error":null}
-  stop {"session":S,"build":6,"page":4,"server":6,"files":["sub/a.js"],"error":null}
+  start 1 {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
+  state {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
+  state {"session":S,"build":2,"from":0,"page":1,"server":0,"files":[],"error":null}
+  state {"session":S,"build":2,"from":0,"page":1,"server":0,"files":[],"error":null}
+  stop {"session":S,"build":2,"from":0,"page":1,"server":0,"files":[],"error":null}
+  start 1 {"session":S,"build":3,"from":1,"page":3,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":3,"from":1,"page":3,"server":0,"files":["sub/a.js"],"error":null}
+  stop {"session":S,"build":3,"from":1,"page":3,"server":0,"files":["sub/a.js"],"error":null}
+  start 1 {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
+  stop {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
+  start 1 {"session":S,"build":5,"from":3,"page":4,"server":5,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":5,"from":3,"page":4,"server":5,"files":["sub/a.js"],"error":null}
+  start 1 {"session":S,"build":6,"from":3,"page":4,"server":6,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":6,"from":3,"page":4,"server":6,"files":["sub/a.js"],"error":null}
+  stop {"session":S,"build":6,"from":3,"page":4,"server":6,"files":["sub/a.js"],"error":null}
   $ grep -c "restarting the server" err
   3
 
@@ -137,7 +137,7 @@ An error after the server started stops it and dune:
   $ yuka dev --build './fake-dune5 build --watch' --state s5dir/state -- ./server 2>&1 | grep -c "yuka dev: Sys_error"
   1
   $ sleep 2.5; cat log
-  start 1 {"session":S,"build":1,"page":1,"server":0,"files":[],"error":null}
+  start 1 {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
   stop 
 
 A server that ignores SIGTERM is killed after --kill-after, also when the
@@ -181,7 +181,7 @@ DUNE_BUILD_DIR when no --state is given:
   $ head -1 log
   args: build --watch --profile=dev @a b
   $ sed 's/"session":"[0-9a-f]*"/"session":S/' out/.yuka-dev
-  {"session":S,"build":1,"page":1,"server":0,"files":[],"error":null}
+  {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
 
 The build command is any shell command: an assignment, a cd and a pipeline
 work, and yuka dev stops every process of the command:
@@ -208,3 +208,23 @@ work, and yuka dev stops every process of the command:
   143
   $ sleep 0.3; kill -0 $(cat d8.pid) 2>/dev/null || echo "build gone"
   build gone
+
+A changed module that another module imports with a static import is not
+swapped, so the state lists no file and the browser reloads. An import()
+does not count:
+
+  $ mkdir -p imp/sub && echo 'js' > imp/sub/a.js && echo 'import * as A from "./sub/a.js";' > imp/b.js && echo 'import("./sub/a.js")' > imp/c.js
+  $ cat > fake-dune-imp <<'X'
+  > #!/bin/sh
+  > echo "Success, waiting for filesystem changes..."; sleep 0.5
+  > echo 'js2' > imp/sub/a.js
+  > echo "Success, waiting for filesystem changes..."; sleep 0.5
+  > X
+  $ chmod +x fake-dune-imp
+  $ yuka dev --build ./fake-dune-imp --assets imp --state impstate/state -- ./server 2> /dev/null
+  $ sed 's/"session":"[0-9a-f]*"/"session":S/' impstate/state
+  {"session":S,"build":2,"from":1,"page":2,"server":0,"files":[],"error":null}
+  $ rm imp/b.js && echo 'js' > imp/sub/a.js
+  $ yuka dev --build ./fake-dune-imp --assets imp --state impstate/state -- ./server 2> /dev/null
+  $ sed 's/"session":"[0-9a-f]*"/"session":S/' impstate/state
+  {"session":S,"build":2,"from":1,"page":2,"server":0,"files":["sub/a.js"],"error":null}

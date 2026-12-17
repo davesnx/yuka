@@ -2083,7 +2083,7 @@ let dev_hot_page answer =
 let dev_hot finish =
   dev_hot_page true;
   dev_send
-    {|{"session":"a","build":3,"page":3,"server":1,"files":["demo/shared/hot.js","demo/static/s.css"],"error":null}|};
+    {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js","demo/static/s.css"],"error":null}|};
   tick (fun () ->
       check "the changed island module is imported again at a new URL" "/_yuka/app/demo/shared/hot.js?v=3"
         (hot_calls ());
@@ -2099,18 +2099,36 @@ let dev_hot finish =
 let dev_hot_other finish =
   dev_hot_page true;
   dev_send
-    {|{"session":"a","build":3,"page":3,"server":1,"files":["demo/shared/hot.js","demo/client/main.js"],"error":null}|};
+    {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js","demo/client/main.js"],"error":null}|};
   check "a changed module that is not an island reloads" "assign" (log_read ());
   check "nothing is imported" "" (hot_calls ());
   finish ()
 
 let dev_hot_refused finish =
   dev_hot_page false;
-  dev_send {|{"session":"a","build":3,"page":3,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  dev_send {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
   tick (fun () ->
       check "the module is imported" "/_yuka/app/demo/shared/hot.js?v=3" (hot_calls ());
       check "the runtime refuses it: a reload" "assign" (log_read ());
       finish ())
+
+let dev_hot_missed finish =
+  dev_hot_page true;
+  dev_send {|{"session":"a","build":4,"from":3,"page":4,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  check "a tab that missed a client build reloads" "assign" (log_read ());
+  check "nothing is imported" "" (hot_calls ());
+  finish ()
+
+let dev_swap_server_children finish =
+  dev_swap_page ();
+  tick (fun () ->
+      let island =
+        {|<yuka-island data-name="Rerender" data-id="i1" style="display:contents"><!--[--><button id="b">0</button><!--[$--><p>new</p><!--]--><!--]--></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
+      in
+      resolve_headers (calls () - 1) (dev_markup "new" "new" island) 200 [| ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "an island with children from the server: a reload" "assign" (log_read ());
+          finish ()))
 
 let not_a_page status type_ finish =
   setup (page {|<a id="a" href="/a">a</a>|});
@@ -5795,6 +5813,8 @@ let all =
     ("dev: a client build of island modules swaps them and the page", dev_hot);
     ("dev: a client build of another module reloads", dev_hot_other);
     ("dev: a client build that the runtime refuses reloads", dev_hot_refused);
+    ("dev: a tab that missed a client build reloads", dev_hot_missed);
+    ("dev: a server build of an island with server children reloads", dev_swap_server_children);
     ("hot: a new island module starts again and keeps its kept States", hot_keeps);
     ("hot: a kept State of a changed type starts again", hot_type);
     ("hot: a module that is not an island swaps nothing", hot_not_island);

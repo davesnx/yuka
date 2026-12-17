@@ -35,10 +35,10 @@ let parse argv =
 
 let log fmt = Printf.ksprintf (fun s -> prerr_endline ("yuka dev: " ^ s)) fmt
 
-let write_state file ~session ~build ~page ~server ~files ~error =
+let write_state file ~session ~build ~from ~page ~server ~files ~error =
   let text =
-    Printf.sprintf {|{"session":%s,"build":%d,"page":%d,"server":%d,"files":[%s],"error":%s}|}
-      (Source_text.json_string session) build page server
+    Printf.sprintf {|{"session":%s,"build":%d,"from":%d,"page":%d,"server":%d,"files":[%s],"error":%s}|}
+      (Source_text.json_string session) build from page server
       (String.concat "," (List.map Source_text.json_string files))
       (match error with None -> "null" | Some e -> Source_text.json_string e)
   in
@@ -115,6 +115,23 @@ let changed before after =
 
 let plain_css p = Filename.check_suffix p ".css"
 
+let imported_by_another all file =
+  let contains text part =
+    let n = String.length part in
+    let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+    at 0
+  in
+  let quoted = "/" ^ Filename.basename file ^ "\"" in
+  Filename.check_suffix file ".js"
+  && List.exists
+       (fun (p, _) ->
+         p <> file && Filename.check_suffix p ".js"
+         &&
+         match In_channel.with_open_bin p In_channel.input_all with
+         | text -> List.exists (fun line -> contains line "from \"" && contains line quoted) (String.split_on_char '\n' text)
+         | exception Sys_error _ -> false)
+       all
+
 let relative dirs path =
   let prefixes = List.map (fun dir -> Filename.concat dir "") dirs in
   match List.find_opt (fun prefix -> String.starts_with ~prefix path) prefixes with
@@ -187,12 +204,12 @@ let session_id () =
 let run o =
   let session = session_id () in
   let server = { pid = None } in
-  let build = ref 0 and page = ref 0 and served = ref 0 in
+  let build = ref 0 and page = ref 0 and from = ref 0 and served = ref 0 in
   let exe = ref None and assets = ref [] and files = ref [] in
   let output = Buffer.create 1024 in
   let watched = executable o in
   mkdir_p (Filename.dirname o.state);
-  let write ~error = write_state o.state ~session ~build:!build ~page:!page ~server:!served ~files:!files ~error in
+  let write ~error = write_state o.state ~session ~build:!build ~from:!from ~page:!page ~server:!served ~files:!files ~error in
   let r, w = Unix.pipe ~cloexec:true () in
   let dune_pid =
     match Unix.fork () with
@@ -236,8 +253,9 @@ let run o =
     if restart then begin
       incr build;
       if client then begin
+        from := !page;
         page := !build;
-        files := List.map (relative o.assets) moved
+        files := if List.exists (imported_by_another now_assets) moved then [] else List.map (relative o.assets) moved
       end
       else served := !build;
       if server.pid <> None then log "restarting the server";

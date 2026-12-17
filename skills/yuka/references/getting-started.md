@@ -494,9 +494,11 @@ let opened = Yuka.State.make false |> Yuka.Dev.keep Yuka.Codec.bool
 
 The kept States get the values of the old island in the order of their
 `keep` calls. A value that the new codec does not decode, for example
-after a change of the type, starts again. When another client file
-changed, or the change adds, removes or changes an island, the browser
-reloads the page. `Dev.keep` does nothing in a production bundle.
+after a change of the type, starts again. The browser reloads the page
+when another client file changed, when another client module imports
+the changed island module, when the island holds children from the
+server or another island, when the tab missed a client build, or when
+the change adds, removes or changes an island. `Dev.keep` does nothing in a production bundle.
 `yuka dev` starts the server with `YUKA_DEV=1`, so `main.ml` passes
 `~dev:true` to the config, and with the environment of the shell, so
 export `YUKA_SECRET` first:
