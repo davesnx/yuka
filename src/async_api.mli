@@ -25,5 +25,8 @@ val memo : ?equal:('a -> 'a -> bool) -> (unit -> ('a, Status.error) result t) ->
       in the browser reads it and sends no request. When the server still
       streams that answer, the run waits for it, and sends the request
       only if the page ends with no answer.
+    - The abort and the answer in the page are for an {!Action.call} that
+      the function starts before it returns, not for one that a callback
+      of {!bind} starts later.
     - {!Remote.invalidate} and {!Server.Action.invalidate} do not run the
       function again: use {!Remote.make} for a query that they name. *)
