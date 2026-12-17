@@ -1697,6 +1697,9 @@ module Server : sig
         - An answer with a [set-cookie] from here and a shared
           [cache-control] ([public] or [s-maxage]) gets
           [cache-control: private, no-store] instead.
+        - A [cache-control] from here does not replace one with [no-store]
+          or [private] that Yuka gave, for example to a page that uses
+          live data or to an error page.
         - A {!keep} rule does not keep a page whose loader or render calls
           this. A guard runs for each request, so it can call it.
         - After the head of the answer was sent (in the content of a
@@ -2105,9 +2108,11 @@ module Server : sig
       With [~max_age], an answer older than that many seconds is still sent,
       and the cycle renders the page again in the background for the next
       requests: [~cache:(keep ~max_age:60 no_cache)]. It does so at most
-      once each [max_age] seconds for an answer. When that render fails or
-      is not a 200, the old answer stays. Without it, an answer has no age
-      limit.
+      once each [max_age] seconds for an answer, after the old answer is
+      sent. When that render fails or is not a 200, the old answer stays.
+      When it is a 200 that cannot be kept (it reads the request or is
+      larger than [config ~keep_bytes]), the old answer is dropped. Without
+      it, an answer has no age limit.
 
       An answer is dropped by {!revalidate} of its path, and by
       {!Action.invalidate} of a query that its render ran. It is kept only

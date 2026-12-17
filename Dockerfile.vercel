@@ -6,6 +6,7 @@ RUN git config --global http.version HTTP/1.1 \
  && make -s pin-list | grep -E '^((dune|melange)\.|(ache|ache-lwt) )' | while read -r name target; do \
       opam pin add "$name" "$target" --yes --no-action || exit 1; \
     done \
+ && opam install --yes conf-libev \
  && opam install . --deps-only --yes \
  && opam install --yes cmarkit ochre tm-grammars \
  && sudo rm -rf /var/lib/apt/lists/* \

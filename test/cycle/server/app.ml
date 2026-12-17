@@ -128,6 +128,7 @@ let () =
       Async.return ("secret of " ^ key))
 
 let kept_loads = ref 0
+let kept_padding = ref ""
 let kept_header : (string * string) option ref = ref None
 let stock_level : (int, string) result ref = ref (Ok 5)
 let stock = Yuka.Action.query ~name:"stock" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
@@ -157,7 +158,7 @@ module Pages = struct
                  | None -> " no stock");
           ])
 
-  let kept_old ~n:_ ~kept_old () = Server.page ~title:"Old" (fun () -> el "p" [ text kept_old ])
+  let kept_old ~n:_ ~kept_old () = Server.page ~title:"Old" (fun () -> el "p" [ text (kept_old ^ !kept_padding) ])
   let kept_private ~kept_private () = Server.page ~title:"Kept" (fun () -> el "p" [ text kept_private ])
 
   let team_form ~team:_ ~squad:_ () = Server.page ~title:"Team form" (fun () -> jot_form "team")
