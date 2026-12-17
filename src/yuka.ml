@@ -11,9 +11,7 @@ let with_owner = Base.mount
 let owner_debug_name name =
   if Dev.on then match !(Base.current_owner ()) with Some o -> Dev.name o ("`" ^ name ^ "`") | None -> ()
 
-module Dev = struct
-  let trace on = if Dev.on then Dev.set_trace on
-end
+module Dev = Dev_api
 
 let batch = Scheduler.batch
 
@@ -294,7 +292,7 @@ module Private = struct
   let handle_action ~name ~header ~body =
     Server.handle_action ~live:(Live_server.mark_json (Live_server.main ())) ~name ~header ~body
 
-  let dev_script ?(base = "") state = Cycle.dev_script ~base state
+  let dev_script ?(base = "") ?islands state = Cycle.dev_script ?islands ~base state
   let dev_events = Cycle.dev_events ~log:(fun level m -> !Types.default_log level m)
   let node = Kind.to_node
 

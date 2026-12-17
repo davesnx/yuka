@@ -2210,6 +2210,14 @@ let dev =
             check_true "with the script" (contains r.body "EventSource");
             let r = get ~config:(config_with ~assets:modules ~prerendered:"pre" ()) "/plain" in
             check_true "without dev: the file" (String.equal r.body "prerendered plain")) );
+    ( "with ~dev: the script lists the island modules of the assets",
+      fun () ->
+        with_dev
+          ~make:(fun () -> config_with ~dev:true ~assets:modules ())
+          (fun config ->
+            check_true "the island module URL" (contains (get ~config "/plain").body {|,I=["/_yuka/app/app/counter.js"].map(|}));
+        with_dev (fun config ->
+            check_true "no assets: no island" (contains (get ~config "/plain").body {|,I=[].map(|})) );
     ( "with ~dev: the script in full pages only",
       fun () ->
         let file = state_file {|{"build":3,"page":2,"error":"<\/script>"}|} in
@@ -2844,6 +2852,7 @@ let based =
     ( "the dev script of Private takes the base",
       fun () ->
         check_true "base" (contains (Yuka.Private.dev_script ~base "{}") {|new EventSource("/demo/lux/_yuka/dev")|});
+        check_true "base of the island modules" (contains (Yuka.Private.dev_script ~base "{}") {|new URL("/demo/lux/_yuka/app/"+x|});
         check_true "no base" (contains (Yuka.Private.dev_script "{}") {|new EventSource("/_yuka/dev")|}) );
     ( "a trailing-slash 308 never gives a protocol-relative location",
       fun () ->

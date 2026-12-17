@@ -17,27 +17,7 @@ val owner_debug_name : string -> unit
     exception]. Outside an owner it does nothing. In a production bundle
     (see {!render}) it does nothing and the name is not kept. *)
 
-module Dev : sig
-  val trace : bool -> unit
-  (** [trace true] starts the trace and [trace false] stops it. The trace is
-      off at the start. In a dev build, while the trace is on, [console.log]
-      gets a line before each run of an effect, with the State whose write
-      made it run, and a line when an island starts and stops:
-      {v
-[yuka] island Counter #y1 starts
-[yuka] effect `save` in `Page` runs for the first time
-[yuka] effect `save` in `Page` runs: State `count` changed
-[yuka] effect #42 runs: State #7 changed
-[yuka] island Counter #y1 stops
-      v}
-      The names come from {!State.debug_name}, {!Effect.debug_name} and
-      {!owner_debug_name}. A State or effect with no name shows as
-      [State #n] or [effect #n], where [n] is a number that Yuka gives each
-      one; the holes, attributes and lists of the markup also show as
-      [effect #n]. When one batch writes more than one State, the line gives
-      the first write. A change of a memo gives the State that made the memo
-      change. In a production bundle (see {!render}) it does nothing. *)
-end
+module Dev = Dev_api
 
 module State = State
 
@@ -980,10 +960,11 @@ module Private : sig
     state:(unit -> string) -> sleep:(float -> unit Async.t) -> (string -> unit Async.t) -> unit Async.t
   (** The body of [/_yuka/dev] for a state function (tests). *)
 
-  val dev_script : ?base:string -> string -> string
+  val dev_script : ?base:string -> ?islands:string list -> string -> string
   (** The script that a page gets with [Server.config ~dev:true], for the
-      state JSON given (tests). [base] (default [""]) is the base of the
-      config: the script listens on [base/_yuka/dev]. *)
+      state JSON given and the URLs of the island modules (tests). [base]
+      (default [""]) is the base of the config: the script listens on
+      [base/_yuka/dev]. *)
 
   val element : node -> 'kind element
 
@@ -1638,7 +1619,7 @@ module Server : sig
       - [/_yuka/csrf]: a fresh CSRF token for the live socket.
       - [/_yuka/css/FILE]: the sheets of [[%yuka.css]] (when [config] has
         [css]).
-      - [/_yuka/dev]: the dev reload events (when [config] has [~dev:true]).
+      - [/_yuka/dev]: the dev events (when [config] has [~dev:true]).
       - [/_yuka/live]: the WebSocket of {!Yuka.Live}.
       - [/_yuka/app/FILE]: the client JavaScript of [assets].
 
@@ -2285,7 +2266,7 @@ module Server : sig
       - What the cycle writes has the base: the client script, the import
         map and the [modulepreload] links, the [[%yuka.css]] links, the
         locations of a [Router.redirect], of a trailing-slash 308 and of a
-        form that saved without [?redirect], the dev reload script, the
+        form that saved without [?redirect], the dev script, the
         speculation rules, and the [aria-current] check. Every page gets
         [<meta name="yuka-base" content="BASE">]; the browser reads it for
         the action, CSRF and live socket URLs, {!Router.url}, the route of
@@ -2330,8 +2311,9 @@ module Server : sig
 
       [dev] (default false) is for [yuka dev] only: the cycle answers
       [GET /_yuka/dev] with Server-Sent Events of the state file named by
-      the environment variable [YUKA_DEV_FILE], full pages get the reload
-      script in their head, and [prerendered] is not used. Never set it in
+      the environment variable [YUKA_DEV_FILE], full pages get the dev
+      script in their head (it reloads the page, or swaps its markup after a
+      server-only build), and [prerendered] is not used. Never set it in
       production: [/_yuka/dev] streams that file. A prerender turns it off
       ({!Prerender.config}).
 

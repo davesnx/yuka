@@ -21,6 +21,7 @@
   cycle
   data_digest
   dev
+  dev_api
   element
   form_core
   head

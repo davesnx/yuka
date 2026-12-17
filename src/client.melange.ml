@@ -1078,7 +1078,33 @@ let script_props script =
   | Some id -> Some (id, Web.DOM.Node.textContent script)
   | None -> None
 
+let swap lazies (entry : entry) loaded =
+  List.iter (fun l -> if l.lazy_name = entry.name then l.loading <- Some loaded) lazies;
+  let props = Host.table () in
+  Array.iter
+    (fun script -> match script_props script with Some (id, text) -> Host.table_set props id text | None -> ())
+    (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "script[data-yuka-props]" Web.DOM.document));
+  let ok = ref true in
+  List.iter
+    (fun island ->
+      if Web.DOM.Element.getAttribute "data-name" island = Some entry.name then begin
+        stop_within island;
+        Web.DOM.Node.setTextContent island "";
+        Host.set_bool island started_key true;
+        live_islands := island :: !live_islands;
+        let id = register ignore in
+        Host.set_prop island cleanup_key id;
+        match boot [ entry ] props island with
+        | Some dispose -> set_cleanup id dispose
+        | None ->
+            ok := false;
+            drop_cleanup id
+      end)
+    !live_islands;
+  !ok
+
 let start ?(lazy_entries = []) entries =
+  if Dev.on then Dev.on_swap (fun [@u] entry loaded -> swap lazy_entries entry loaded);
   Bridge.send := (fun name input k -> !transport_hook name input k);
   Types.async_source := (fun id -> !async_hook id);
   let props = Host.table () in

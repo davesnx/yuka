@@ -10,7 +10,7 @@ Arguments:
     css      Write the module with the sheets of every [%yuka.css] declaration
     i18n     Write the module of typed message functions, one module per locale
     assets   Copy images with a hash in the name and write their module of sizes
-    dev      Rebuild in watch mode, restart the server and reload the browser
+    dev      Rebuild in watch mode, restart the server and update the browser
   
   yuka COMMAND --help shows the options of a command.
   [2]
@@ -24,16 +24,21 @@ Arguments:
   yuka dev: option '--watch-exe' needs an argument.
 
 A fake dune prints build results and changes files between them; a fake
-server logs its starts and stops. The session is random per run:
+server logs its starts and stops, with the state it sees. The session is
+random per run. A new client file sets "page" and "files", the changed
+files relative to their --assets directory (the browser swaps the islands of
+those files, or reloads); a new server only sets "server" (the browser swaps
+the markup). A file with a new time and the same content is no change. The
+state changes after the old server stopped:
 
   $ mkdir static
   $ echo 'body{}' > static/a.css
-  $ echo 'js' > static/a.js
+  $ mkdir static/sub && echo 'js' > static/sub/a.js
   $ cat > server <<'X'
   > #!/bin/sh
   > echo "start $YUKA_DEV $(sed 's/"session":"[0-9a-f]*"/"session":S/' $YUKA_DEV_FILE)" >> log
   > echo $$ > server.pid
-  > trap 'echo stop >> log; exit 0' TERM
+  > trap 'echo "stop $(sed "s/\"session\":\"[0-9a-f]*\"/\"session\":S/" $YUKA_DEV_FILE)" >> log; exit 0' TERM
   > while true; do sleep 0.05; done
   > X
   $ chmod +x server
@@ -44,9 +49,11 @@ server logs its starts and stops. The session is random per run:
   > echo "Success, waiting for filesystem changes..."; step
   > echo 'body{color:red}' > static/a.css
   > echo "Success, waiting for filesystem changes..."; step
-  > echo 'js2' > static/a.js
+  > perl -e '$t = time + 2 * 3600; utime $t, $t, @ARGV' static/sub/a.js
   > echo "Success, waiting for filesystem changes..."; step
-  > rm static/a.js
+  > echo 'js2' > static/sub/a.js
+  > echo "Success, waiting for filesystem changes..."; step
+  > rm static/sub/a.js
   > echo "Success, waiting for filesystem changes..."; step
   > echo "Success, waiting for filesystem changes..."; step
   > echo "********** NEW BUILD (page.ml changed) **********"
@@ -62,23 +69,24 @@ server logs its starts and stops. The session is random per run:
   $ yuka dev --build './fake-dune build --watch @x' --assets static --state deep/er/state -- ./server 2> err
   $ cat log
   args: build --watch @x
-  start 1 {"session":S,"build":1,"page":1,"error":null}
-  state {"session":S,"build":1,"page":1,"error":null}
-  state {"session":S,"build":2,"page":1,"error":null}
-  stop
-  start 1 {"session":S,"build":3,"page":3,"error":null}
-  state {"session":S,"build":3,"page":3,"error":null}
-  stop
-  start 1 {"session":S,"build":4,"page":4,"error":null}
-  state {"session":S,"build":4,"page":4,"error":null}
-  state {"session":S,"build":4,"page":4,"error":null}
-  state {"session":S,"build":4,"page":4,"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
-  stop
-  start 1 {"session":S,"build":5,"page":5,"error":null}
-  state {"session":S,"build":5,"page":5,"error":null}
-  start 1 {"session":S,"build":6,"page":6,"error":null}
-  state {"session":S,"build":6,"page":6,"error":null}
-  stop
+  start 1 {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
+  state {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
+  state {"session":S,"build":2,"from":0,"page":1,"server":0,"files":[],"error":null}
+  state {"session":S,"build":2,"from":0,"page":1,"server":0,"files":[],"error":null}
+  stop {"session":S,"build":2,"from":0,"page":1,"server":0,"files":[],"error":null}
+  start 1 {"session":S,"build":3,"from":1,"page":3,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":3,"from":1,"page":3,"server":0,"files":["sub/a.js"],"error":null}
+  stop {"session":S,"build":3,"from":1,"page":3,"server":0,"files":["sub/a.js"],"error":null}
+  start 1 {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
+  stop {"session":S,"build":4,"from":3,"page":4,"server":0,"files":["sub/a.js"],"error":"File \"page.ml\", line 1:\u000aError: \"boom\""}
+  start 1 {"session":S,"build":5,"from":3,"page":4,"server":5,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":5,"from":3,"page":4,"server":5,"files":["sub/a.js"],"error":null}
+  start 1 {"session":S,"build":6,"from":3,"page":4,"server":6,"files":["sub/a.js"],"error":null}
+  state {"session":S,"build":6,"from":3,"page":4,"server":6,"files":["sub/a.js"],"error":null}
+  stop {"session":S,"build":6,"from":3,"page":4,"server":6,"files":["sub/a.js"],"error":null}
   $ grep -c "restarting the server" err
   3
 
@@ -129,8 +137,8 @@ An error after the server started stops it and dune:
   $ yuka dev --build './fake-dune5 build --watch' --state s5dir/state -- ./server 2>&1 | grep -c "yuka dev: Sys_error"
   1
   $ sleep 2.5; cat log
-  start 1 {"session":S,"build":1,"page":1,"error":null}
-  stop
+  start 1 {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
+  stop 
 
 A server that ignores SIGTERM is killed after --kill-after, also when the
 CLI gets SIGTERM in the middle of a restart:
@@ -173,7 +181,7 @@ DUNE_BUILD_DIR when no --state is given:
   $ head -1 log
   args: build --watch --profile=dev @a b
   $ sed 's/"session":"[0-9a-f]*"/"session":S/' out/.yuka-dev
-  {"session":S,"build":1,"page":1,"error":null}
+  {"session":S,"build":1,"from":0,"page":1,"server":0,"files":[],"error":null}
 
 The build command is any shell command: an assignment, a cd and a pipeline
 work, and yuka dev stops every process of the command:
@@ -200,3 +208,23 @@ work, and yuka dev stops every process of the command:
   143
   $ sleep 0.3; kill -0 $(cat d8.pid) 2>/dev/null || echo "build gone"
   build gone
+
+A changed module that another module imports with a static import is not
+swapped, so the state lists no file and the browser reloads. An import()
+does not count:
+
+  $ mkdir -p imp/sub && echo 'js' > imp/sub/a.js && echo 'import * as A from "./sub/a.js";' > imp/b.js && echo 'import("./sub/a.js")' > imp/c.js
+  $ cat > fake-dune-imp <<'X'
+  > #!/bin/sh
+  > echo "Success, waiting for filesystem changes..."; sleep 0.5
+  > echo 'js2' > imp/sub/a.js
+  > echo "Success, waiting for filesystem changes..."; sleep 0.5
+  > X
+  $ chmod +x fake-dune-imp
+  $ yuka dev --build ./fake-dune-imp --assets imp --state impstate/state -- ./server 2> /dev/null
+  $ sed 's/"session":"[0-9a-f]*"/"session":S/' impstate/state
+  {"session":S,"build":2,"from":1,"page":2,"server":0,"files":[],"error":null}
+  $ rm imp/b.js && echo 'js' > imp/sub/a.js
+  $ yuka dev --build ./fake-dune-imp --assets imp --state impstate/state -- ./server 2> /dev/null
+  $ sed 's/"session":"[0-9a-f]*"/"session":S/' impstate/state
+  {"session":S,"build":2,"from":1,"page":2,"server":0,"files":["sub/a.js"],"error":null}

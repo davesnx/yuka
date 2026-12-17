@@ -395,8 +395,30 @@ dune build
 ./_build/default/server/main.exe
 ```
 
-`yuka dev` rebuilds on change, restarts the server and reloads the
-browser. It starts the server with `YUKA_DEV=1`, so `main.ml` passes
+`yuka dev` rebuilds on change and restarts the server. When only the
+server changed, the browser gets the page again as a client navigation
+and changes only the markup that is different: the scroll position and
+the state of each island that did not change stay. When the client code
+changed (a file in an `--assets` directory that is not a `.css` file, with
+other content) and each changed JavaScript file is the module of an
+island, the browser imports the new modules at a new URL and starts the
+islands of those modules again. Then it changes the markup of the page as
+above. The other islands and the scroll position stay. A State of a
+restarted island starts with its initial value, unless the island keeps
+it with `Yuka.Dev.keep`:
+
+```ocaml
+let opened = Yuka.State.make false |> Yuka.Dev.keep Yuka.Codec.bool
+```
+
+The kept States get the values of the old island in the order of their
+`keep` calls. A value that the new codec does not decode, for example
+after a change of the type, starts again. The browser reloads the page
+when another client file changed, when another client module imports
+the changed island module, when the island holds children from the
+server or another island, when the tab missed a client build, or when
+the change adds, removes or changes an island. `Dev.keep` does nothing in a production bundle.
+`yuka dev` starts the server with `YUKA_DEV=1`, so `main.ml` passes
 `~dev:true` to the config, and with the environment of the shell, so
 export `YUKA_SECRET` first:
 
@@ -552,6 +574,30 @@ the file, `yuka assets` runs `vips thumbnail` and adds the copy to
 `srcset`. When `vips` is not on `PATH`, it writes a warning and only the
 files, and the module stays correct. The copies are written at build
 time, so put `vips` on the build machine, not on the server.
+
+### Accessibility warnings
+
+The ppx gives warning 22 (`[preprocessor]`) at an HTML tag in `.mlx`
+for these problems:
+
+- An `<img>` has no `alt`. Write `alt=""` when the image is decoration.
+- An HTML tag that is not interactive has `on_click`, but not `role`,
+  `tabindex` and a key handler (`on_keydown` or `on_keyup`). A keyboard
+  cannot use it. Use `<button>`, or add `role`, `tabindex` and an
+  `on_keydown` that acts on Enter and Space as a click. `<a>`, `<area>`, `<button>`, `<details>`, `<input>`,
+  `<option>`, `<select>`, `<summary>` and `<textarea>` are interactive.
+  A tag with `aria_hidden` and an SVG tag such as `<g>` get no warning.
+  Nor does a part of a widget that keeps the focus itself, with
+  `aria_activedescendant`: the role `option`, `menuitem`,
+  `menuitemcheckbox`, `menuitemradio`, `treeitem`, `gridcell`, `row` or
+  `tab`, written in the tag.
+- A `<label>` has no `for_` and no control in it: no `<button>`, `<input>`,
+  `<meter>`, `<output>`, `<progress>`, `<select>`, `<textarea>` or
+  component tag. A variable or a function call in the label may hold the
+  control, so it gets no warning.
+
+In the dune `dev` profile, a warning is an error. To stop these warnings
+in one file, write `[@@@warning "-22"]` at its top.
 
 ## Next
 

@@ -442,7 +442,7 @@ With a base:
   guards, loaders, `?redirect` and `Server.see_other` are used as
   written; use typed links or `Yuka.Router.url` there.
 - The client script, the import map, preloads, `[%yuka.css]` sheets, the
-  action, CSRF and live socket URLs and the dev reload script are under
+  action, CSRF and live socket URLs and the dev script are under
   the base. Each page has `<meta name="yuka-base" content="/demo/lux">`;
   the browser reads it, so one build serves any base. Client navigation
   and prefetch take only URLs under the base; another link, GET form,

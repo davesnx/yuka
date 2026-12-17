@@ -227,9 +227,9 @@ let[@client] make ~(user : Model.User.t) () =
   element with no `-` in its tag, the URL attributes of `Yuka.attr` (as
   `href` or `src`) are refused too.
 - `Yuka.on "card-select"` receives a custom event. Yuka listens for it on
-  the document, so the element must dispatch it with `bubbles: true`. A
-  custom event that does not bubble does not reach the handler. Read its
-  data with `Yuka.Event.detail`.
+  the document, so the element must dispatch it with `bubbles: true`.
+  For a custom event that does not bubble, use `Yuka.on_element`. Read
+  the data of the event with `Yuka.Event.detail`.
 
 ## Form errors
 
