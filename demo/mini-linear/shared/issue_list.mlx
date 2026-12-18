@@ -28,7 +28,8 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
   let pinned = Yuka.State.make chosen in
   let menu_rendered = Yuka.State.make false in
   let active_option = Yuka.State.make "" in
-  let selected : string option Yuka.State.t = Yuka.State.make None in
+  let selected = Yuka.State.make "" in
+  let is_selected = Yuka.State.select selected in
   let toast : string option Yuka.State.t = Yuka.State.make None in
   let visible =
     Yuka.State.memo ~equal:( = ) (fun () ->
@@ -142,11 +143,11 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
     if count > 0 then
       let current =
         match Yuka.State.peek selected with
-        | None -> if step > 0 then -1 else count
-        | Some id -> Option.value (index_of id items) ~default:(if step > 0 then -1 else count)
+        | "" -> if step > 0 then -1 else count
+        | id -> Option.value (index_of id items) ~default:(if step > 0 then -1 else count)
       in
       let next = (List.nth items (max 0 (min (count - 1) (current + step)))).id in
-      Yuka.State.set selected (Some next);
+      Yuka.State.set selected next;
       Yuka.Browser.scroll_into_view ("row-" ^ next)
   in
   let on_key event =
@@ -156,8 +157,8 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
       | "k" -> move (-1)
       | "Enter" -> (
           match Yuka.State.peek selected with
-          | Some id -> Yuka.Browser.navigate (Links.issue workspace ~id)
-          | None -> ())
+          | "" -> ()
+          | id -> Yuka.Browser.navigate (Links.issue workspace ~id))
       | _ -> ()
   in
   Yuka.Effect.after (fun () -> Yuka.Browser.on_window "keydown" on_key);
@@ -166,7 +167,7 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
     let status = Yuka.State.read_only (Yuka.State.make (Issue.status_slug issue.status)) in
     <div
       id=("row-" ^ issue.id)
-      class_=(if Yuka.State.get selected = Some issue.id then "row selected" else "row")
+      class_=(if is_selected issue.id then "row selected" else "row")
       data_id=issue.id>
       <span class_="status-wrap">
         <Issue_select.Priority value=priority label="Change priority" compact=true

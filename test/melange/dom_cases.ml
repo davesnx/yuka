@@ -1522,6 +1522,32 @@ let each_duplicate_key () =
     (console_calls ());
   dispose ()
 
+let each_write_during_mount () =
+  let items = State.make [| "a"; "b" |] in
+  let calls = ref 0 in
+  let key k = incr calls; k in
+  let mount ~write =
+    let c = container "" in
+    let dispose =
+      Yuka.Private.render (as_element c) (fun () ->
+          element "ul" []
+            [
+              each_array ~key
+                (fun () -> State.get items)
+                (fun k ->
+                  if write && k = "b" then State.update items (fun l -> if Array.mem "c" l then l else Array.append l [| "c" |]);
+                  li k [ text k ]);
+            ])
+    in
+    (c, dispose)
+  in
+  let _, dispose = mount ~write:false in
+  check "a mount asks the key of each item one time" "2" (ints !calls);
+  dispose ();
+  let c, dispose = mount ~write:true in
+  check "an item that a row adds is shown" "a,b,c" (order c);
+  dispose ()
+
 let each_key_untracked () =
   let salt = State.make "" in
   let calls = ref 0 in
@@ -2402,6 +2428,7 @@ let all =
     ("dom hydration mismatch log", mismatch_log);
     ("Console calls the console method of its name", console_methods);
     ("each keeps the first item of a duplicate key", each_duplicate_key);
+    ("each shows an item that a row adds in its mount", each_write_during_mount);
     ("each does not track a State read in the key", each_key_untracked);
     ("dom template select value", template_select_value);
     ("dom template parser changes", parser_changes);
