@@ -21,6 +21,7 @@ type trigger = Types.trigger
 type start = Types.start
 include Element
 module Pending = Pending
+module Deferred = Deferred
 
 let view_transition f = Host.view_transition (fun () -> batch f)
 

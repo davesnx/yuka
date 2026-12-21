@@ -127,8 +127,46 @@ let in_frame_handler finish =
           check "changed after the paint of the same frame" "1" (ints (State.peek d));
           dispose ()))
 
+let boundary finish =
+  Dom_cases.stub_frames ();
+  let source = State.make 0 and seen = ref [] in
+  let c = Dom_cases.container "" in
+  let dispose =
+    Private.render (Dom_cases.as_element c) (fun () ->
+        Dom_cases.div []
+          [ hole (fun () -> text (ints (State.get source)));
+            Deferred.make
+              ~children:(fun () ->
+                Effect.after (fun () -> seen := ints (State.get source) :: !seen);
+                Dom_cases.span [ hole (fun () -> text (ints (State.get source))) ])
+              () ])
+  in
+  let shown () = Dom_cases.text_content c in
+  let first = shown () and first_runs = String.concat " " !seen in
+  State.set source 1;
+  State.set source 2;
+  let before = shown () and frames = ints (Dom_cases.pending_frames ()) in
+  Dom_cases.run_frame 16.;
+  let in_frame = shown () in
+  next_task (fun () ->
+      let after = shown () and runs = String.concat " " (List.rev !seen) in
+      State.set source 3;
+      dispose ();
+      Dom_cases.run_frame 32.;
+      next_task (fun () ->
+          finish (fun () ->
+              check "the children mount at once" "00" first;
+              check "the first run of an effect is not late" "0" first_runs;
+              check "the outside changes at once, the inside waits" "20" before;
+              check "one frame requested" "1" frames;
+              check "not changed in the frame, before the paint" "20" in_frame;
+              check "the latest value after the paint" "22" after;
+              check "values in between are skipped" "0 2" runs;
+              check "a disposed effect does not run" "0 2" (String.concat " " (List.rev !seen)))))
+
 let async =
-  [
+  [ ("Deferred: the children update after the paint", boundary);
+
     ("deferred: changes after the paint, to the latest value", after_paint);
     ("deferred: several change in one batch", one_batch);
     ("deferred: dispose drops the waiting change", disposed);
