@@ -278,6 +278,30 @@ Catch without children:
   Error: [yuka] Yuka.Catch needs children
   [1]
 
+Deferred with a prop:
+
+  $ cat > d0.mlx <<'X'
+  > let x = <Yuka.Deferred fallback=f><p /></Yuka.Deferred>
+  > X
+  $ run d0
+  File "d0.mlx", line 1, characters 8-22:
+  1 | let x = <Yuka.Deferred fallback=f><p /></Yuka.Deferred>
+              ^^^^^^^^^^^^^^
+  Error: [yuka] Yuka.Deferred takes no props
+  [1]
+
+Deferred without children:
+
+  $ cat > d1.mlx <<'X'
+  > let x = <Yuka.Deferred />
+  > X
+  $ run d1
+  File "d1.mlx", line 1, characters 8-22:
+  1 | let x = <Yuka.Deferred />
+              ^^^^^^^^^^^^^^
+  Error: [yuka] Yuka.Deferred needs children
+  [1]
+
 Context.Provide without context:
 
   $ cat > p0.mlx <<'X'

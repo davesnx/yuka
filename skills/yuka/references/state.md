@@ -452,6 +452,36 @@ the new value and the chart updates.
 - On the server it has the value of `source`, so the HTML is the same as
   without it.
 
+## Deferred part of the page
+
+`<Yuka.Deferred>` does the same for a part of the page, with no copy of each
+State. Everything in it updates after the next paint.
+
+```ocaml
+<div>
+  <Chips filter />
+  <Yuka.Deferred> <Chart filter range /> </Yuka.Deferred>
+</div>
+```
+
+A click writes `filter`. The chips update and the browser paints them. Then
+the chart updates, with the latest `filter` and `range`.
+
+- The children mount at once: the first run of a hole or an effect is not
+  late.
+- After that, a hole or an effect made in the children runs again after
+  the paint, as a deferred State changes. All of them, in every
+  `Yuka.Deferred`, run in one batch.
+- A write in the children is not late, for example in an event handler.
+  Only what the children read is.
+- A memo made in the children computes when something reads it. With no
+  reader outside, it waits too.
+- The slow update is not shorter, and Yuka cannot stop it.
+- On the server the children render as without it, so the HTML is the same.
+
+Use `State.deferred` when the slow reader is not a part of the page, for
+example one effect.
+
 ## Effects
 
 An effect connects a component to something outside Yuka: the DOM, a
@@ -533,7 +563,9 @@ Yuka.Effect.after (fun () ->
 `Yuka.Browser.now ()` gives the time on the same clock, in milliseconds.
 
 A `State.deferred` changes later than the rest: after the next paint, in
-its own batch. See [Deferred State](#deferred-state).
+its own batch. See [Deferred State](#deferred-state). The effects in a
+`<Yuka.Deferred>` run again in that batch too. See
+[Deferred part of the page](#deferred-part-of-the-page).
 
 `Yuka.view_transition body` runs `body` in a batch inside
 `document.startViewTransition`, so the browser animates from the old page

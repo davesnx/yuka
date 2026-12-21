@@ -432,6 +432,8 @@ let rec sort = function
       let a, b = split [] [] l in
       merge [] (sort a) (sort b)
 
+let park : (node -> bool [@u]) ref = ref (fun [@u] _ -> false)
+
 let flush () =
   depth () := 1;
   let error = ref None and rounds = ref 0 in
@@ -465,11 +467,12 @@ let flush () =
           let rec run_all = function
             | [] -> ()
             | n :: rest ->
-                (try settle 100 n
-                 with e -> (
-                   match n.owner with
-                   | Some o -> ( try catch o e with e -> fail e)
-                   | None -> fail e));
+                if not ((!park) n [@u]) then (
+                  try settle 100 n
+                  with e -> (
+                    match n.owner with
+                    | Some o -> ( try catch o e with e -> fail e)
+                    | None -> fail e));
                 run_all rest
           in
           run_all (if sorted q then q else sort q)
