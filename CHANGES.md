@@ -4,6 +4,7 @@
 
 ### yuka
 
+- `Yuka.Event.client_x` and `Yuka.Event.client_y` give the position of the pointer of a mouse or pointer event, in CSS pixels of the viewport (`clientX`, `clientY`), as a `float`. The demo's canvas page uses them to drag cards (@davesnx)
 - `Yuka.Browser.navigating : bool State.read` is `true` while a client navigation is in flight, from the click, `popstate` or `Browser.navigate` (also while the navigation code loads) until the new page is shown or a full page load starts in its place; an island reads it with `State.get`, for example for a progress bar. The keyed benchmark app does not change (@davesnx)
 - `Browser.on_frame handler` calls `handler` before each repaint (`requestAnimationFrame`), in a batch, with the frame time, until the current owner is disposed; `Browser.now ()` is `performance.now ()`; `Browser.count_elements selector` is the number of elements in the document that match the selector. All three are browser only. The demo's insights page uses them for its animation and its performance readout (@davesnx)
 - Breaking: a layout gets the path params of its group and the groups above it, as a page does: `~layout:Layouts.team` on `/team/:team<string>` is called as `Layouts.team ~team ~children ()`. A client navigation already rendered such a layout again when a param changed. To migrate, add the params to the layout, or `~team:_` (@davesnx)
