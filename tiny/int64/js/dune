@@ -1,0 +1,5 @@
+(library
+ (name tiny_int64_js)
+ (modes :standard melange)
+ (preprocess
+  (pps melange.ppx)))

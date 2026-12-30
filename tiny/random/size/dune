@@ -1,0 +1,18 @@
+(melange.emit
+ (target tiny)
+ (modules with_tiny)
+ (alias tiny-random-size)
+ (libraries tiny_random tiny_random_js)
+ (preprocess
+  (pps melange.ppx))
+ (module_systems
+  (es6 js)))
+
+(melange.emit
+ (target stdlib)
+ (modules with_stdlib)
+ (alias tiny-random-size)
+ (preprocess
+  (pps melange.ppx))
+ (module_systems
+  (es6 js)))

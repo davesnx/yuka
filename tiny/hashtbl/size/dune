@@ -1,0 +1,8 @@
+(melange.emit
+ (target out)
+ (alias size)
+ (libraries tiny_hashtbl tiny_hashtbl_js)
+ (preprocess
+  (pps melange.ppx))
+ (module_systems
+  (es6 js)))

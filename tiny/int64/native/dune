@@ -1,0 +1,3 @@
+(library
+ (name tiny_int64_native)
+ (modes :standard melange))

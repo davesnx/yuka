@@ -1,0 +1,4 @@
+(library
+ (name tiny_hashtbl_native)
+ (modes :standard melange)
+ (implements tiny_hashtbl))

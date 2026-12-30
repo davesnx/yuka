@@ -1,0 +1,24 @@
+(library
+ (name tiny_int64_check)
+ (modules check)
+ (modes :standard melange)
+ (libraries tiny_int64))
+
+(test
+ (name test_native)
+ (modules test_native)
+ (libraries tiny_int64_check))
+
+(melange.emit
+ (target js)
+ (alias tiny-int64-js)
+ (modules test_js)
+ (libraries tiny_int64_check)
+ (module_systems commonjs))
+
+(rule
+ (alias runtest)
+ (deps
+  (alias tiny-int64-js))
+ (action
+  (run node %{dep:js/tiny/int64/test/test_js.js})))

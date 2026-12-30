@@ -1,0 +1,15 @@
+(copy_files# ../test.ml)
+
+(melange.emit
+ (target out)
+ (alias tiny_printf_melange_test)
+ (modules test)
+ (libraries tiny_printf)
+ (module_systems commonjs))
+
+(rule
+ (alias runtest)
+ (deps
+  (alias tiny_printf_melange_test))
+ (action
+  (run node out/tiny/printf/test/melange/test.js)))

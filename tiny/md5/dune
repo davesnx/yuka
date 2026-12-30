@@ -1,0 +1,3 @@
+(library
+ (name tiny_md5)
+ (modes :standard melange))

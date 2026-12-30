@@ -1,0 +1,8 @@
+(melange.emit
+ (target out)
+ (alias tiny-md5-size)
+ (libraries tiny_md5)
+ (preprocess
+  (pps melange.ppx))
+ (module_systems
+  (es6 js)))

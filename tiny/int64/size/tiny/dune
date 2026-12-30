@@ -1,0 +1,5 @@
+(melange.emit
+ (target out)
+ (alias tiny-int64-size)
+ (libraries tiny_int64)
+ (module_systems es6))

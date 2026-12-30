@@ -1,0 +1,14 @@
+(copy_files#
+ (files ../test.ml))
+
+(melange.emit
+ (target out)
+ (libraries tiny_hashtbl tiny_hashtbl_js)
+ (module_systems commonjs))
+
+(rule
+ (alias runtest-js)
+ (deps
+  (alias melange))
+ (action
+  (run node out/tiny/hashtbl/test/js/test.js)))

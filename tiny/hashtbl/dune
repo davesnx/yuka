@@ -1,0 +1,4 @@
+(library
+ (name tiny_hashtbl)
+ (modes :standard melange)
+ (virtual_modules hashtbl))

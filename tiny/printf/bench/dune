@@ -1,0 +1,7 @@
+(melange.emit
+ (target out)
+ (alias tiny_printf_bench)
+ (modules stdlib_entry tiny_entry)
+ (libraries tiny_printf)
+ (module_systems
+  (es6 js)))

@@ -1,0 +1,6 @@
+(library
+ (name tiny_hashtbl_js)
+ (implements tiny_hashtbl)
+ (modes melange)
+ (preprocess
+  (pps melange.ppx)))

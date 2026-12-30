@@ -1,0 +1,3 @@
+(library
+ (name tiny_random_native)
+ (implements tiny_random))

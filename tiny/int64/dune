@@ -1,0 +1,10 @@
+(library
+ (name tiny_int64)
+ (modes :standard melange)
+ (libraries tiny_int64_native tiny_int64_js)
+ (ocamlc_flags
+  (:standard -open Tiny_int64_native))
+ (ocamlopt_flags
+  (:standard -open Tiny_int64_native))
+ (melange.compile_flags
+  (:standard -open Tiny_int64_js)))

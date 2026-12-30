@@ -1,0 +1,5 @@
+(library
+ (name tiny_random)
+ (modes :standard melange)
+ (virtual_modules seed)
+ (default_implementation tiny_random_native))
