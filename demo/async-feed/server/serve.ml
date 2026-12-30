@@ -11,7 +11,7 @@ let packages dir =
       Array.to_list names
   | exception Sys_error _ -> []
 
-type t = { config : Yuka.Server.config; handler : Dream.handler }
+type t = { config : Yuka.Server.config; handler : Yuka_server.handler }
 
 let assets ~bundle ~client =
   let js_dir = Filename.concat client "out" in
@@ -37,6 +37,9 @@ let make ?(base = "") ?(bundle = false) ?(dev = false) ~dir ~secret () =
           ~dev ()
       with
       | exception Invalid_argument message -> Error message
-      | config ->
-          Handlers.register ();
-          Ok { config; handler = Dream.set_secret secret @@ Dream.cookie_sessions @@ Yuka_dream.handler config Yuka_routes.app })
+      | config -> (
+          match Yuka_server.sessions ~secret () with
+          | exception Invalid_argument message -> Error message
+          | sessions ->
+              Handlers.register ();
+              Ok { config; handler = Yuka_server.handler ~sessions config Yuka_routes.app }))

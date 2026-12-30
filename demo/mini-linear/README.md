@@ -1,6 +1,6 @@
 # Mini Linear demo
 
-An issue tracker built with Yuka: a Dream server renders and streams the
+An issue tracker built with Yuka: its own HTTP server (`yuka-server`) renders and streams the
 pages, and islands hydrate in the browser.
 
 ## Run
@@ -13,8 +13,8 @@ the build directory):
 `make demo-dev` runs it under `yuka dev`: it rebuilds, restarts the server
 and reloads the browser on change.
 
-Flags: `--port` (default `$PORT`, or 8080), `--interface` (default
-`localhost`), `--js-dir` (Melange output), `--static-dir` (`style.css`),
+Flags: `--port` (default `$PORT`, or 8080), `--interface` (an IP address,
+default `127.0.0.1`), `--js-dir` (Melange output), `--static-dir` (`style.css`),
 `--manifest`, `--metafile`, `--bundle`, `--prerender DIR` (write the
 prerendered pages to `DIR` and exit), `--prerendered DIR` (serve them),
 `--base PREFIX` (serve Mini Linear under `PREFIX`, the Async demo under
@@ -297,7 +297,7 @@ with `` `Lazy `Idle ``, Issue props and New_issue with
 Routes are defined once in `Routes.ml`. `yuka routes` writes the shared
 `Routes` module (in `shared/`, for links such as `Routes.issue ~id ()` in islands) and
 `Yuka_routes` (in `server/`); `server/demo_server.ml` gives
-`Yuka_routes.app` to `Yuka_dream.handler`. `client/main.ml` is
+`Yuka_routes.app` to `Yuka_server.handler`. `client/main.ml` is
 `let () = Yuka.render ~islands ~transitions:true ()`, so links navigate
 without a full page load. The rules
 in `client/dune` generate `yuka_islands.ml` (the list of islands) and

@@ -3,8 +3,7 @@
  (modes native melange)
  (libraries
   yuka
-  yuka-dream
-  dream
+  yuka-server
   lwt
   lwt.unix
   postgresql

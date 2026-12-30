@@ -122,7 +122,7 @@ let today = "Nov 6"
 let after delay compute =
   if delay <= 0. then Yuka.Async.return (compute ())
   else
-    Yuka_dream.to_async (Lwt.map compute (Lwt_unix.sleep delay))
+    Yuka_server.to_async (Lwt.map compute (Lwt_unix.sleep delay))
 
 let first_shown = 3
 let last_shown = 5
@@ -356,7 +356,7 @@ let attempt db what f =
         | text when Issue.contains ~sub:"://" text -> "the connection string is not valid (libpq quotes it, so the message is not shown)"
         | text -> text
       in
-      Dream.error (fun log -> log "store: %s failed: %s" what message);
+      Yuka.Server.Adapter.default_sink `Error (Printf.sprintf "store: %s failed: %s" what message);
       Error message
   | exception other ->
       close db;
@@ -368,7 +368,8 @@ let decode workspace text =
   match Result.bind (Yuka.Json.of_string text) (Yuka.Codec.decode saved_codec) with
   | Ok saved -> saved
   | Error message ->
-      Dream.error (fun log -> log "store: the saved %s state does not decode, using the seed: %s" (Workspace.slug workspace) message);
+      Yuka.Server.Adapter.default_sink `Error
+        (Printf.sprintf "store: the saved %s state does not decode, using the seed: %s" (Workspace.slug workspace) message);
       initial workspace
 
 let expired days = Printf.sprintf "started <= now() - make_interval(days => $%d::int)" days

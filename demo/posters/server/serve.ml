@@ -11,7 +11,7 @@ let packages dir =
       Array.to_list names
   | exception Sys_error _ -> []
 
-type t = { config : Yuka.Server.config; handler : Dream.handler }
+type t = { config : Yuka.Server.config; handler : Yuka_server.handler }
 
 let assets ~bundle ~client =
   let js_dir = Filename.concat client "out" in
@@ -37,4 +37,4 @@ let make ?(base = "") ?(bundle = false) ?(dev = false) ~dir () =
           ~dev ()
       with
       | exception Invalid_argument message -> Error message
-      | config -> Ok { config; handler = Yuka_dream.handler config Yuka_routes.app })
+      | config -> Ok { config; handler = Yuka_server.handler config Yuka_routes.app })

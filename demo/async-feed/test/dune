@@ -1,4 +1,4 @@
 (test
  (name run)
- (package yuka-dream)
- (libraries alcotest async_feed_app async_feed_shared yuka yuka-dream dream lwt))
+ (package yuka-server)
+ (libraries alcotest async_feed_app async_feed_shared yuka yuka-server demo_test_client lwt))

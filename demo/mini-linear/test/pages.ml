@@ -6,7 +6,10 @@ let config =
     ~public:[ ("/static", "static") ]
     ~styles:[ "/static/style.css" ] ~css:Yuka_css.sheets ()
 
-let handler = Dream.set_secret "test" @@ Dream.cookie_sessions @@ Yuka_dream.handler config Yuka_routes.app
+let handler =
+  Yuka_server.handler ~log_requests:false
+    ~sessions:(Yuka_server.sessions ~secret:"a test secret of at least 32 bytes" ())
+    config Yuka_routes.app
 
 let mask text =
   let marker = {|data-yuka-answer="l:csrf">{"ok":"|} in
@@ -69,7 +72,7 @@ let mask_node text =
   Buffer.contents buffer
 
 let readable response body =
-  match Dream.header response "yuka-stream" with
+  match Demo_test_client.header response "yuka-stream" with
   | None -> body
   | Some _ ->
       String.split_on_char '\n' body
@@ -85,10 +88,13 @@ let () =
   Handlers.register ();
   List.iter
     (fun (target, headers) ->
-      let response = Dream.test handler (Dream.request ~target ~headers "") in
-      Printf.printf "==== %s %d\n%s\n" target
-        (Dream.status_to_int (Dream.status response))
-        (mask_node (mask (readable response (Lwt_main.run (Dream.body response))))))
+      match Demo_test_client.request ~headers handler target with
+      | Error message ->
+          prerr_endline (target ^ ": " ^ message);
+          exit 1
+      | Ok response ->
+          Printf.printf "==== %s %d\n%s\n" target response.status
+            (mask_node (mask (readable response response.body))))
     [
       ("/", []);
       ("/my", []);
