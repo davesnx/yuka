@@ -542,28 +542,35 @@ and mount_each :
  fun pos owned items key equal render ->
   let start = if owned then Js.null else some (comment pos "[") in
   let source = State.memo ~equal:(fun _ _ -> false) items in
-  let mount_row pos v =
-    let first = ref pos.parent and last = ref pos.parent in
+  let mount_row pos e =
     let (), dispose =
       Base.mount (fun () ->
-          Scheduler.untrack (fun () ->
-              let n = render v in
-              if Template.single_element n then begin
-                mount_node pos (ref false) n;
-                first := before pos;
-                last := !first
-              end
-              else begin
-                first := comment pos "[";
-                mount_node pos (ref false) n;
-                last := comment pos "]"
-              end))
+          Base.run_effect Scheduler.queue (fun () ->
+              let n = render e.value in
+              Scheduler.untrack (fun () ->
+                  let old = e.first in
+                  let pos = if old == pos.parent then pos else { pos with cur = some old; adopt = false } in
+                  if Template.single_element n then begin
+                    mount_node pos (ref false) n;
+                    e.first <- before pos;
+                    if old != pos.parent then remove_range old e.last;
+                    e.last <- e.first
+                  end
+                  else begin
+                    let first = comment pos "[" in
+                    mount_node pos (ref false) n;
+                    let last = comment pos "]" in
+                    if old != pos.parent then remove_range old e.last;
+                    e.first <- first;
+                    e.last <- last
+                  end)))
     in
-    (!first, !last, dispose)
+    e.dispose <- dispose
   in
   let make_entry pos k v =
-    let first, last, dispose = mount_row pos v in
-    { key = k; value = v; first; last; dispose }
+    let e = { key = k; value = v; first = pos.parent; last = pos.parent; dispose = ignore } in
+    mount_row pos e;
+    e
   in
   let entries = ref [||] in
   let dispose_all es =
@@ -637,12 +644,8 @@ and mount_each :
           let e = snd (defined o) in
             if not (equal e.value item) then begin
               e.dispose ();
-              let first, last, dispose = mount_row (fresh (some e.first)) item in
-              remove_range e.first e.last;
-              e.first <- first;
-              e.last <- last;
-              e.dispose <- dispose;
-              e.value <- item
+              e.value <- item;
+              mount_row (fresh (some e.first)) e
             end;
             if not (get keep j) then move_range pos.parent e.first e.last !anchor;
             e

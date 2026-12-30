@@ -389,7 +389,8 @@ val each :
   client element
 (** A keyed list. The array function is tracked as a hole. An item whose key
     stays keeps its DOM nodes; it renders again when [equal] says its value
-    changed. Default [equal]: identity, as in {!State.make}. Of two items
+    changed. In the browser, an item also renders again when a State that
+    its render function read changes. Default [equal]: identity, as in {!State.make}. Of two items
     with the same key, only the first shows, on the server and in the
     browser; in development the browser writes a console error with the key
     on each render that has one. [each] reads the array only

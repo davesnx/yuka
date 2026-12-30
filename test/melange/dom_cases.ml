@@ -289,7 +289,7 @@ let direct_handler () =
   dispatch input (nonbubbling "focus");
   check "removed after dispose" "1" (ints !calls)
 
-let each_item_reads_untracked () =
+let each_item_reads_stay_in_row () =
   let other = State.make 0 in
   let items = State.make [| "a" |] in
   let hole_runs = ref 0 in
@@ -311,7 +311,77 @@ let each_item_reads_untracked () =
   State.set items [| "a"; "b" |];
   State.set other 2;
   check "still not after an update" "1" (ints !hole_runs);
-  check "items render" "a0,b1" (texts c "li");
+  check "items render" "a2,b2" (texts c "li");
+  dispose ()
+
+let each_row_top_read () =
+  let selected = State.make "a" in
+  let items = State.make [| "a"; "b"; "c" |] in
+  let runs = ref [] in
+  let gone = ref [] in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        element "ul" []
+          [
+            each ~key:Fun.id
+              (fun () -> State.get items)
+              (fun id ->
+                runs := id :: !runs;
+                Effect.after ~cleanup:(fun () -> gone := id :: !gone) (fun () -> ());
+                if id = "c" then li id [ text id ]
+                else
+                  let on = State.get selected = id in
+                  li id [ text (if on then id ^ "*" else id) ]);
+          ])
+  in
+  let node k = query c ("[data-key=" ^ k ^ "]") in
+  let joined l = String.concat "," (List.sort String.compare l) in
+  let c_node = node "c" in
+  check "start" "a*,b,c" (texts c "li");
+  State.set selected "b";
+  check "a read at the top of a row updates it" "a,b*,c" (texts c "li");
+  check "only the rows that read it run" "a,a,b,b,c" (joined !runs);
+  check "the old row is disposed" "a,b" (joined !gone);
+  same "a row that did not read it keeps its node" c_node (node "c");
+  check "html" {|<ul><li data-key="a">a</li><li data-key="b">b*</li><li data-key="c">c</li></ul>|} (html c);
+  State.set items [| "c"; "b" |];
+  check "a removed row" "c,b*" (texts c "li");
+  runs := [];
+  State.set selected "a";
+  check "a removed row stops its tracking" "b" (joined !runs);
+  check "order after" "c,b" (texts c "li");
+  dispose ();
+  runs := [];
+  State.set selected "b";
+  check "dispose stops every row" "" (joined !runs)
+
+let each_row_rebuilt_in_place () =
+  let tick = State.make 0 in
+  let items = State.make [| "a"; "b"; "c" |] in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        element "ul" []
+          [
+            each ~key:Fun.id
+              (fun () -> State.get items)
+              (fun id ->
+                if id = "b" then
+                  let n = ints (State.get tick) in
+                  fragment [ li "b1" [ text ("b" ^ n) ]; li "b2" [ text ("b" ^ n) ] ]
+                else li id [ text id ]);
+          ])
+  in
+  State.set tick 1;
+  check "a row of two nodes rebuilt in place" "a,b1,b1,c" (texts c "li");
+  State.set items [| "c"; "b"; "a" |];
+  State.set tick 2;
+  check "rebuilt after a move" "c,b2,b2,a" (texts c "li");
+  State.set items [| "b"; "c" |];
+  State.set tick 3;
+  check "rebuilt at the start" "b3,b3,c" (texts c "li");
+  check "html" {|<ul><!--[--><li data-key="b1">b3</li><li data-key="b2">b3</li><!--]--><li data-key="c">c</li></ul>|} (html c);
   dispose ()
 
 let text_hole_in_place () =
@@ -2052,7 +2122,9 @@ let all =
     ("dom two handlers in order", two_handlers_in_order);
     ("dom old handler removed on hole rerun", old_handler_removed_on_hole_rerun);
     ("dom direct handler", direct_handler);
-    ("dom each item reads are untracked", each_item_reads_untracked);
+    ("dom each item reads stay in the row", each_item_reads_stay_in_row);
+    ("dom each row reads at its top are tracked", each_row_top_read);
+    ("dom each row rebuilt keeps its position", each_row_rebuilt_in_place);
     ("dom text hole in place", text_hole_in_place);
     ("dom hole swaps element", hole_swaps_element);
     ("dom nested hole disposed", nested_hole_disposed);
