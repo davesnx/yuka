@@ -169,7 +169,7 @@ let answers =
         reset ();
         let html = Server.to_string (fun () -> island echo "hi") in
         Alcotest.(check bool) "data in the HTML" true (contains html "<b>ready echo hi</b>");
-        let answer = {|<script type="application/json" data-yuka-answer="r:echo &quot;hi&quot;">{"ok":"echo hi"}</script>|} in
+        let answer = {|<script type="application/json" data-yuka-transport="r:echo &quot;hi&quot;">{"ok":"echo hi"}</script>|} in
         let a = index html answer and close = index html "</yuka-island>" and props = index html "data-yuka-props" in
         Alcotest.(check bool) "between the island and its props" true (close < a && a < props) );
     ( "a failed query writes the error kind without the detail",
@@ -187,7 +187,7 @@ let answers =
               element "b" [] [ text (show (State.get (Remote.state r))) ])
         in
         Alcotest.(check bool) "data" true (contains html "ready echo out");
-        Alcotest.(check bool) "no answer" false (contains html "data-yuka-answer") );
+        Alcotest.(check bool) "no answer" false (contains html "data-yuka-transport") );
     ( "streaming: a pending answer, then the full element",
       fun () ->
         reset ();
@@ -203,13 +203,13 @@ let answers =
         let p = Private.stream ~sleep:never ~write (fun () -> island gated "s") in
         let all () = String.concat "" (List.rev !chunks) in
         Alcotest.(check bool) "pending element" true
-          (contains (all ()) {|data-yuka-answer="r:gated &quot;s&quot;" data-pending></script>|});
+          (contains (all ()) {|data-yuka-transport="r:gated &quot;s&quot;" data-pending></script>|});
         Alcotest.(check bool) "loading shown" true (contains (all ()) "<b>loading</b>");
         settle 0 "S";
         Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
         Alcotest.(check bool) "full element later" true
           (contains (List.nth (List.rev !chunks) (List.length !chunks - 2))
-             {|data-yuka-answer="r:gated &quot;s&quot;">{"ok":"S"}</script>|}) );
+             {|data-yuka-transport="r:gated &quot;s&quot;">{"ok":"S"}</script>|}) );
     ( "streaming timeout writes a network error",
       fun () ->
         reset ();
@@ -241,7 +241,7 @@ let answers =
         match Async.status p with
         | Async.Done html ->
             Alcotest.(check bool) "full answer" true
-              (contains html {|data-yuka-answer="r:gated &quot;n&quot;">{"ok":"N"}</script>|})
+              (contains html {|data-yuka-transport="r:gated &quot;n&quot;">{"ok":"N"}</script>|})
         | _ -> Alcotest.fail "not settled" );
   ]
 
@@ -272,7 +272,7 @@ let fill_and_rollback =
         resolve "f";
         Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
         let all = String.concat "" (List.rev !chunks) in
-        let answer = {|data-yuka-answer="r:echo &quot;f&quot;">{"ok":"echo f"}</script>|} in
+        let answer = {|data-yuka-transport="r:echo &quot;f&quot;">{"ok":"echo f"}</script>|} in
         Alcotest.(check bool) "answer written" true (contains all answer);
         Alcotest.(check bool) "before the fill" true (index all answer < index all "<template data-yuka-fill") );
     ( "an island that raises takes its answers back",
@@ -289,7 +289,7 @@ let fill_and_rollback =
         | exception Failure _ -> ());
         let html = Private.print s (fun () -> Private.node (island echo "r")) in
         Alcotest.(check bool) "answer written by the next island" true
-          (contains html {|data-yuka-answer="r:echo &quot;r&quot;">|}) );
+          (contains html {|data-yuka-transport="r:echo &quot;r&quot;">|}) );
     ( "a Catch around an island that raises takes its answers back",
       fun () ->
         reset ();
@@ -309,7 +309,7 @@ let fill_and_rollback =
         in
         Alcotest.(check bool) "fallback" true (contains html "caught");
         Alcotest.(check bool) "answer written" true
-          (contains html {|data-yuka-answer="r:echo &quot;c&quot;">|}) );
+          (contains html {|data-yuka-transport="r:echo &quot;c&quot;">|}) );
   ]
 
 let edit = Action.mutation ~name:"edit" ~input:Codec.string ~output:Codec.string

@@ -9,7 +9,7 @@ let config =
 let handler = Dream.set_secret "test" @@ Dream.cookie_sessions @@ Yuka_dream.handler config Yuka_routes.app
 
 let mask text =
-  let marker = {|data-yuka-answer="l:csrf">{"ok":"|} in
+  let marker = {|data-yuka-transport="l:csrf">{"ok":"|} in
   let marker_length = String.length marker in
   let buffer = Buffer.create (String.length text) in
   let rec go index =

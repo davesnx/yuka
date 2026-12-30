@@ -836,7 +836,7 @@ let reviewed =
         check_status r 200;
         check_true "the state" (contains r.body "data secret of ann");
         check_true "no token"
-          (contains r.body {|data-yuka-answer="l:csrf">{"error":{"kind":"forbidden"}}</script>|});
+          (contains r.body {|data-yuka-transport="l:csrf">{"error":{"kind":"forbidden"}}</script>|});
         Alcotest.(check (list string)) "one log"
           [ "page with a Live.make: the request has no session; live data needs session middleware" ] !logged );
     ( "a page with live state under a shared cache rule is sent private, no-store",

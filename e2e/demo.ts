@@ -973,8 +973,8 @@ await step("3e. live data is embedded", async () => {
   const res = await pg.goto(base + "/", { waitUntil: "networkidle" });
   const html = (await res?.text()) ?? "";
   await pg.waitForSelector(".row");
-  check("3e.1 the list, its live answer and the token are in the server HTML", html.includes('class="row-title"') && html.includes('data-yuka-answer="l:issues') && html.includes('data-yuka-answer="l:csrf"'), String(html.length));
-  check("3e.2 no labels request at load, the chips are in the server HTML", html.includes('data-yuka-answer="r:demo_shared.Queries.labels') && html.includes('class="chip"') && !posts.some((p) => p.endsWith("/demo_shared.Queries.labels")), posts.join(","));
+  check("3e.1 the list, its live answer and the token are in the server HTML", html.includes('class="row-title"') && html.includes('data-yuka-transport="l:issues') && html.includes('data-yuka-transport="l:csrf"'), String(html.length));
+  check("3e.2 no labels request at load, the chips are in the server HTML", html.includes('data-yuka-transport="r:demo_shared.Queries.labels') && html.includes('class="chip"') && !posts.some((p) => p.endsWith("/demo_shared.Queries.labels")), posts.join(","));
   const all = await pg.locator(".row").count();
   await pg.locator(".chip", { hasText: /^client / }).click();
   const only = await pg.locator(".row").count();
@@ -1935,7 +1935,7 @@ await step("6i. report and canvas", async () => {
   const report = await open("/report");
   const html = await (await report.request.get(base + "/report")).text();
   const charts = (html.match(/data-chart="/g) ?? []).length;
-  check("6i.1 /report has the seven charts in the server HTML, with no island or data for them", charts === 7 && !html.includes("data-yuka-answer") && !html.includes("Demo_shared.Insights") && (await report.locator('[data-chart="scatter"] circle').count()) >= 25, `charts=${charts} bytes=${html.length}`);
+  check("6i.1 /report has the seven charts in the server HTML, with no island or data for them", charts === 7 && !html.includes("data-yuka-transport") && !html.includes("Demo_shared.Insights") && (await report.locator('[data-chart="scatter"] circle').count()) >= 25, `charts=${charts} bytes=${html.length}`);
   check("6i.2 the sidebar marks Report", (await nav(report)) === "/=null /my=null /insights=null /report=page /canvas=null /settings=null", await nav(report));
   await report.close();
   const A = await open("/canvas");

@@ -30,7 +30,7 @@ val make :
     - In a server render it runs the implementation once. If it settles
       during the render, the status is [Ready] or [Failed]; else
       [Loading None]. Inside an island the answer is written in the page
-      ([<script data-yuka-answer>], after the island), and the client
+      ([<script data-yuka-transport>], after the island), and the client
       reads it on the first run instead of sending a request; a pending
       answer is streamed later.
     - Outside the browser and outside a render (tests), it calls the

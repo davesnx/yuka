@@ -499,8 +499,8 @@ let ssr_cases =
         let html = Private.print s (fun () -> Private.node (runtime_island ~name:"Live" ~props:`Null view)) in
         let has part = Astring_like.contains html part in
         Alcotest.(check bool) "data" true (has "3,5");
-        Alcotest.(check bool) "state answer" true (has {|data-yuka-answer="l:count &quot;ssr&quot;">{"ok":[3]}|});
-        Alcotest.(check bool) "token" true (has {|data-yuka-answer="l:csrf">{"ok":"tok"}|});
+        Alcotest.(check bool) "state answer" true (has {|data-yuka-transport="l:count &quot;ssr&quot;">{"ok":[3]}|});
+        Alcotest.(check bool) "token" true (has {|data-yuka-transport="l:csrf">{"ok":"tok"}|});
         Alcotest.(check int) "asked once" 1 !asked );
     ( "a page with no live use asks no token",
       fun () ->
@@ -987,7 +987,7 @@ let patch_cases =
           text (match Yuka.State.get (Yuka.Live.state live) with Status.Ready { data; _ } -> String.concat "," data | _ -> "?")
         in
         let html = Private.print s (fun () -> Private.node (runtime_island ~name:"Live" ~props:`Null view)) in
-        let expected = Printf.sprintf {|data-yuka-answer="l:items &quot;ssr&quot;">{"ok":[["x"],"%s",%d]}|} node seq in
+        let expected = Printf.sprintf {|data-yuka-transport="l:items &quot;ssr&quot;">{"ok":[["x"],"%s",%d]}|} node seq in
         Alcotest.(check bool) expected true (Astring_like.contains html expected);
         hang_up a );
   ]

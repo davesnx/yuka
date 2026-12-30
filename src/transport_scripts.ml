@@ -42,7 +42,7 @@ let of_json text =
   | _ -> None
 
 let mine key elements =
-  List.filter (fun el -> Web.DOM.Element.getAttribute "data-yuka-answer" el = Some key) elements
+  List.filter (fun el -> Web.DOM.Element.getAttribute "data-yuka-transport" el = Some key) elements
 
 let full key elements =
   match List.find_opt (fun el -> Web.DOM.Element.getAttribute "data-pending" el = None) (mine key elements) with
@@ -50,7 +50,7 @@ let full key elements =
   | None -> None
 
 let find key =
-  let elements = Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "script[data-yuka-answer]" Web.DOM.document)) in
+  let elements = Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "script[data-yuka-transport]" Web.DOM.document)) in
   match full key elements with
   | Some r -> Found r
   | None when mine key elements <> [] && Host.ready_state () = "loading" -> Pending
@@ -61,7 +61,7 @@ let find_added key nodes =
     (List.concat_map
        (fun n ->
          (if Web.DOM.Element.localName n = "script" then [ n ] else [])
-         @ Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Element.querySelectorAll "script[data-yuka-answer]" n)))
+         @ Array.to_list (Web.DOM.NodeList.toArray (Web.DOM.Element.querySelectorAll "script[data-yuka-transport]" n)))
        (Array.to_list nodes))
 
 let slot key =

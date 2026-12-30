@@ -235,7 +235,7 @@ const budget: Budget = JSON.parse(readFileSync(resolve(root, options.budget!), "
 const app = keyed.chunks[0]!;
 const remoteOnly = [
   "yuka/remote.js",
-  "yuka/answers.js",
+  "yuka/transport_scripts.js",
   "yuka/optimistic.js",
   "yuka/status.js",
   "yuka/form.js",

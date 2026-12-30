@@ -101,10 +101,10 @@ let island_html ?(shown = "loading") ?answer () =
   ^ {|<script type="application/json" data-yuka-props="i1">null</script>|}
 
 let answer_for value json =
-  {|<script type="application/json" data-yuka-answer="r:q &quot;|} ^ value ^ {|&quot;">|} ^ json ^ "</script>"
+  {|<script type="application/json" data-yuka-transport="r:q &quot;|} ^ value ^ {|&quot;">|} ^ json ^ "</script>"
 
 let pending_for value =
-  {|<script type="application/json" data-yuka-answer="r:q &quot;|} ^ value ^ {|&quot;" data-pending></script>|}
+  {|<script type="application/json" data-yuka-transport="r:q &quot;|} ^ value ^ {|&quot;" data-pending></script>|}
 
 let fresh ?(ignore_abort = false) ?(value = "a") ?shown ?answer ?(attempts = Remote.default_retry) () =
   Yuka.stop ();

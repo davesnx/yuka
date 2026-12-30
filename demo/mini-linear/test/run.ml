@@ -171,7 +171,7 @@ let header_links () =
 let stress_list () =
   let html = get "/w/stress" in
   has html "<title>Issues</title>";
-  has html {|data-yuka-answer="l:issues {&quot;workspace&quot;:&quot;Stress&quot;,&quot;view&quot;:&quot;All&quot;}">|};
+  has html {|data-yuka-transport="l:issues {&quot;workspace&quot;:&quot;Stress&quot;,&quot;view&quot;:&quot;All&quot;}">|};
   Alcotest.(check int) "2000 issues" 2000 (count html {|{"id":"STR-|});
   lacks html "YUK-1\"";
   has html {|<a class="row-title" href="/w/stress/issue/STR-1">|};
@@ -215,7 +215,7 @@ let insights () =
   let html = get "/insights" in
   has html "<title>Insights</title>";
   has html {|<a class="nav-link" href="/insights" aria-current="page">Insights</a>|};
-  has html {|data-yuka-answer="l:issues {&quot;workspace&quot;:&quot;Yuka&quot;,&quot;view&quot;:&quot;All&quot;}">|};
+  has html {|data-yuka-transport="l:issues {&quot;workspace&quot;:&quot;Yuka&quot;,&quot;view&quot;:&quot;All&quot;}">|};
   Alcotest.(check int) "seven charts" 7 (count html "data-chart=");
   Alcotest.(check int) "a point per issue" 25 (count html {| r="2"|});
   has html {|<dd data-metric="points">25</dd>|};
@@ -248,7 +248,7 @@ let report () =
   Alcotest.(check int) "seven charts" 7 (count html "data-chart=");
   Alcotest.(check int) "a point per issue" 25 (count html {| r="2"|});
   lacks html "Demo_shared.Insights";
-  lacks html "data-yuka-answer";
+  lacks html "data-yuka-transport";
   has html {|The server draws these charts and sends them as SVG in the HTML of the page.|};
   let html = get "/w/stress/report" in
   has html {|<a class="nav-link" href="/w/stress/report" aria-current="page">Report</a>|};
@@ -272,7 +272,7 @@ let canvas () =
   has html "<title>Canvas</title>";
   has html {|<a class="nav-link" href="/canvas" aria-current="page">Canvas</a>|};
   has html {|data-name="Demo_shared.Canvas"|};
-  has html {|data-yuka-answer="l:board &quot;Yuka&quot;"|};
+  has html {|data-yuka-transport="l:board &quot;Yuka&quot;"|};
   Alcotest.(check int) "a card per issue" 25 (count html {|<div data-id="YUK-|});
   has html {|href="/issue/YUK-1">Hydration mismatch on nested holes</a>|};
   lacks html "The board shows at most";
@@ -564,11 +564,11 @@ let board_actions () =
 
 let live_answers () =
   let html = get "/" in
-  has html {|data-yuka-answer="l:issues {&quot;workspace&quot;:&quot;Yuka&quot;,&quot;view&quot;:&quot;All&quot;}">{"ok":[[{"id":"YUK-|};
-  has html {|data-yuka-answer="l:csrf">{"ok":"|};
+  has html {|data-yuka-transport="l:issues {&quot;workspace&quot;:&quot;Yuka&quot;,&quot;view&quot;:&quot;All&quot;}">{"ok":[[{"id":"YUK-|};
+  has html {|data-yuka-transport="l:csrf">{"ok":"|};
   has html "<a class=\"row-title\" href=\"/issue/YUK-1\">";
   let html = get "/issue/YUK-2" in
-  has html {|data-yuka-answer="l:issue &quot;YUK-2&quot;">|};
+  has html {|data-yuka-transport="l:issue &quot;YUK-2&quot;">|};
   lacks (get "/about") "l:csrf"
 
 let live_publish () =

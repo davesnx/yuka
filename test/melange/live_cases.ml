@@ -244,7 +244,7 @@ let navigation_keeps_socket () =
 
 let embedded () =
   set_body
-    {|<script type="application/json" data-yuka-answer="l:items &quot;a&quot;">{"ok":[["e"]]}</script><script type="application/json" data-yuka-answer="l:csrf">{"ok":"page-token"}</script>|};
+    {|<script type="application/json" data-yuka-transport="l:items &quot;a&quot;">{"ok":[["e"]]}</script><script type="application/json" data-yuka-transport="l:csrf">{"ok":"page-token"}</script>|};
   let a, stop = use "a" in
   check "ready before open" "ready e" (show a);
   ws_open 0;
@@ -398,7 +398,7 @@ let patches () =
 
 let resume_embedded () =
   set_body
-    {|<script type="application/json" data-yuka-answer="l:items &quot;a&quot;">{"ok":[["e"],"N",7]}</script>|};
+    {|<script type="application/json" data-yuka-transport="l:items &quot;a&quot;">{"ok":[["e"],"N",7]}</script>|};
   let a, stop = use "a" in
   ws_open 0;
   check "the sub names the node and seq of the page"
@@ -456,7 +456,7 @@ let patch_keeps_items () =
   stop ()
 
 let token_error () =
-  set_body {|<script type="application/json" data-yuka-answer="l:csrf">{"error":{"kind":"forbidden"}}</script>|};
+  set_body {|<script type="application/json" data-yuka-transport="l:csrf">{"error":{"kind":"forbidden"}}</script>|};
   let a, stop_a = use "a" in
   let b, stop_b = use "b" in
   check "no socket" "0" (string_of_int (sockets ()));
@@ -557,7 +557,7 @@ let second_forbidden finish =
       ws_open 1;
       ws_close 1 4403;
       let after_second = (show a, fetched (), timers (), string_of_int (sockets ())) in
-      set_body {|<script type="application/json" data-yuka-answer="l:csrf">{"ok":"from-navigation"}</script>|};
+      set_body {|<script type="application/json" data-yuka-transport="l:csrf">{"ok":"from-navigation"}</script>|};
       let b, stop_b = use "b" in
       let reconnected = string_of_int (sockets ()) in
       ws_open 2;

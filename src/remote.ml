@@ -49,8 +49,8 @@ let on_server ~enabled (q : (_, _, _) Action.t) args base =
     match Async.status settled with
     | Async.Done r ->
         State.set base (decode q None r);
-        Answers.record (Answers.key (Action.name q) input) (Some r) settled
-    | _ -> Answers.record (Answers.key (Action.name q) input) None settled
+        Transport_scripts.record (Transport_scripts.key (Action.name q) input) (Some r) settled
+    | _ -> Transport_scripts.record (Transport_scripts.key (Action.name q) input) None settled
 
 let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Query ]) Action.t)
     (args : unit -> 'i) : 'o t =
@@ -94,11 +94,11 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
       State.set base (Status.Loading (Status.data (State.peek base)));
       if not read then attempt g input 1
       else
-        let key = Answers.key (Action.name q) input in
-        match Answers.find key with
-        | Answers.Found r -> embedded g input r
-        | Answers.Absent -> attempt g input 1
-        | Answers.Pending ->
+        let key = Transport_scripts.key (Action.name q) input in
+        match Transport_scripts.find key with
+        | Transport_scripts.Found r -> embedded g input r
+        | Transport_scripts.Absent -> attempt g input 1
+        | Transport_scripts.Pending ->
             let stop_watch = ref ignore and stop_ready = ref ignore in
             let release () =
               !stop_watch ();
@@ -106,7 +106,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
             in
             stop_watch :=
               Host.watch_added (fun nodes ->
-                  match Answers.find_added key nodes with
+                  match Transport_scripts.find_added key nodes with
                   | Some r ->
                       !stop_ready ();
                       embedded g input r;
@@ -116,14 +116,14 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
               Host.on_dom_ready (fun () ->
                   !stop_watch ();
                   if g = !generation then
-                    match Answers.find key with Answers.Found r -> embedded g input r | _ -> attempt g input 1);
+                    match Transport_scripts.find key with Transport_scripts.Found r -> embedded g input r | _ -> attempt g input 1);
             stop := release
     in
     let refetch () = match !current with Some (_, input) -> start input ~read:false | None -> () in
     Base.run_effect Scheduler.queue (fun () ->
         if enabled () then begin
           let input = Codec.encode (Action.input q) (args ()) in
-          let key = Answers.key (Action.name q) input in
+          let key = Transport_scripts.key (Action.name q) input in
           match !current with
           | Some (k, _) when String.equal k key -> ()
           | _ ->

@@ -6,7 +6,6 @@
  (melange.libraries yuka.web)
  (private_modules
   action
-  answers
   async
   async_reader
   base
@@ -43,6 +42,7 @@
   template
   template_build
   topic
+  transport_scripts
   types
   url)
  (melange.preprocess

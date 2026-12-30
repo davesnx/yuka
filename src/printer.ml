@@ -103,11 +103,11 @@ open Base
       invalid = []; invalid_focused = false }
 
   let answer_script key json =
-    "<script type=\"application/json\" data-yuka-answer=\"" ^ escape ~quote:true key ^ "\">"
+    "<script type=\"application/json\" data-yuka-transport=\"" ^ escape ~quote:true key ^ "\">"
     ^ Json.to_string json ^ "</script>"
 
   let pending_answer_script key =
-    "<script type=\"application/json\" data-yuka-answer=\"" ^ escape ~quote:true key
+    "<script type=\"application/json\" data-yuka-transport=\"" ^ escape ~quote:true key
     ^ "\" data-pending></script>"
 
   let answers_html answers =
