@@ -1122,7 +1122,7 @@ let html_select_value () =
   check "no value attribute on the select" "<select><option value=\"a\">A</option></select>"
     (html (element "select" [] [ opt "a" ]));
   check "optgroup, fragment, hole and each"
-    "<select><optgroup label=\"g\"><option value=\"b\" selected=\"\">B</option></optgroup><!--[--><option value=\"b\" selected=\"\">B</option><!--]--><!--[--><option value=\"b\" selected=\"\">B</option><!--]--><option value=\"c\">C</option></select>"
+    "<select><optgroup label=\"g\"><option value=\"b\" selected=\"\">B</option></optgroup><option value=\"b\" selected=\"\">B</option><!--[--><option value=\"b\" selected=\"\">B</option><!--]--><option value=\"c\">C</option></select>"
     (chtml
        (element "select" [ attr "value" "b" ]
           [ element "optgroup" [ attr "label" "g" ] [ fragment [ opt "b" ] ];

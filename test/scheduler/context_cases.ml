@@ -18,7 +18,7 @@ let raises f =
 
 let nearest_wins () =
   check "the nearest provide wins; a sibling outside sees the outer value or None"
-    "<!--[-->none<!--]--><!--[--><!--[-->1<!--]--><!--[--><!--[-->2<!--]--><!--]--><!--[-->1<!--]--><!--]--><!--[-->none<!--]-->"
+    "none<!--[-->1<!--[-->2<!--]-->1<!--]-->none"
     (render (fun () ->
          fragment
            [ later num;
@@ -48,14 +48,14 @@ let get_exn_names () =
 let built_before () =
   let comp () = fragment [ read num; later num ] in
   check "an element built before provide: its function sees the outer value, its hole the inner one"
-    "<!--[-->none<!--[-->4<!--]--><!--]-->"
+    "<!--[-->none<!---->4<!--]-->"
     (render (fun () ->
          let built = comp () in
          Context.provide num 4 (fun () -> built)))
 
 let every_place () =
   check "a component function, a hole, a row, a dynamic attribute and Catch children see the value"
-    "<!--[--><p title=\"5\">5<!--[-->5<!--]--><!--[--><i>a5</i><!--]--><!--[-->5<!--]--></p><!--]-->"
+    "<!--[--><p title=\"5\">5<!---->5<!--[--><i>a5</i><!--]--><!--[-->5<!--]--></p><!--]-->"
     (render (fun () ->
          Context.provide num 5 (fun () ->
              let v = show num in
@@ -68,7 +68,7 @@ let every_place () =
 
 let catch_restores () =
   check "Catch children that raise under provide: the fallback and the next sibling see the outer value"
-    "<!--[--><!--[!-->1<!--]--><!--[-->1<!--]--><!--]-->"
+    "<!--[--><!--[!-->1<!--]-->1<!--]-->"
     (render (fun () ->
          Context.provide num 1 (fun () ->
              fragment
@@ -89,12 +89,12 @@ let island_boundary () =
   in
   let page body = render (fun () -> Context.provide num 1 (fun () -> island body)) in
   check "get in the island render is None" "none" (inside (page (fun () -> read num)));
-  check "a provide inside the island reaches its hole" "<!--[--><!--[-->3<!--]--><!--]-->"
+  check "a provide inside the island reaches its hole" "<!--[-->3<!--]-->"
     (inside (page (fun () -> Context.provide num 3 (fun () -> later num))));
   check "a hole in slot content sees the page value, not the island value"
-    "<!--[--><!--[$--><!--[-->1<!--]--><!--]--><!--]-->"
+    "<!--[--><!--[$-->1<!--]--><!--]-->"
     (inside (page (fun () -> Context.provide num 9 (fun () -> runtime_slot (Some (server_hole num))))));
-  check "a page provide inside slot content reaches its holes" "<!--[$--><!--[--><!--[-->2<!--]--><!--]--><!--]-->"
+  check "a page provide inside slot content reaches its holes" "<!--[$--><!--[-->2<!--]--><!--]-->"
     (inside
        (page (fun () -> runtime_slot (Some (Context.provide num 2 (fun () -> server_hole num))))));
   let m = ref "" in
@@ -149,7 +149,7 @@ let streamed_fill_in_island () =
   | [ (fill, _) ] ->
       resolve ();
       check "a fill in an island: its hole sees the island value, the slot the page value"
-        "<!--[-->2<!--]--><!--[$--><!--[-->1<!--]--><!--]-->" (fill ())
+        "2<!--[$-->1<!--]-->" (fill ())
   | l -> raise (Cases.Failed ("pending awaits: " ^ string_of_int (List.length l)))
 
 let fixed_value () =

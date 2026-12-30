@@ -81,6 +81,12 @@ open Base
     done;
     Buffer.add_substring b text !start (n - !start)
 
+  let probe f =
+    let n = Scheduler.make None Scheduler.never in
+    n.state <- 3;
+    let v = Scheduler.with_listener (Some n) f in
+    (v, n.level > 0)
+
   let raw_text_children tag children =
     let refuse () =
       invalid_arg ("Yuka: <" ^ tag ^ "> takes one text or one hole that gives a text")
@@ -330,10 +336,14 @@ open Base
           add_escaped b ~quote:false t;
           after_text := true
       | Fragment children -> List.iter go children
-      | Hole f ->
-          marker "<!--[-->";
-          go (f ());
-          marker "<!--]-->"
+      | Hole f when hydrating () -> (
+          match probe f with
+          | n, true ->
+              marker "<!--[-->";
+              go n;
+              marker "<!--]-->"
+          | n, false -> go n)
+      | Hole f -> go (f ())
       | Await { async; loading; failed; render } -> (
           let ids = next_id () ^ "-" in
           let in_ids f =
@@ -704,6 +714,8 @@ open Base
           add_attr b ~tag name v);
       value
     and contents = function
+      | [ Hole f ] when hydrating () -> (
+          match probe f with n, true -> go n | n, false -> contents [ unwrap n ])
       | [ Hole f ] -> go (f ())
       | [ Each { items; key; equal = _; render } ] -> rows items key render
       | children -> List.iter go children

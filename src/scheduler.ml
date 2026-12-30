@@ -160,6 +160,7 @@ let track src =
           (match last with Some p -> p.next <- Some l | None -> src.first <- Some l);
           src.last <- Some l;
           append dst l)
+  | Some dst when dst.state = 3 -> dst.level <- 1
   | _ -> ()
 
 let with_listener n f =
@@ -175,6 +176,8 @@ let with_listener n f =
       raise e
 
 let untrack f = with_listener None f
+
+let reads () = match !(listener ()) with Some n -> n.head != None | None -> false
 
 let set_level n =
   let rec go m = function

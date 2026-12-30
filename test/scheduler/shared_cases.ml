@@ -83,7 +83,7 @@ let server_get () =
             island (fun () -> fragment [ text (show theme); hole (fun () -> text (" " ^ show theme)) ])))
   in
   check "an island render reads the page value of a context with a codec" "true"
-    (string_of_bool (Cases.contains html "dark<!--[--> dark<!--]-->"));
+    (string_of_bool (Cases.contains html "dark<!----> dark"));
   check "no provider: None" "none" (show theme);
   check "get_exn names the context" "Yuka.Context.get_exn: no value for theme"
     (match Context.get_exn theme with _ -> "no exception" | exception Invalid_argument m -> m)

@@ -297,14 +297,14 @@ let streamed () =
 
 let fill_runs () =
   let a, shell, (id, chunk) = streamed () in
-  check "shell" "<div>x<!--[s1--><!--[-->wait<!--]--><!--]--><p></p></div>" shell;
+  check "shell" "<div>x<!--[s1-->wait<!--]--><p></p></div>" shell;
   let doc = fresh_doc "outside-only" in
   let body = doc_body doc in
   eval_in doc fill_js;
   Dom_cases.set_html body (shell ^ {|<template data-yuka-fill="|} ^ id ^ {|">|} ^ chunk ^ "</template>");
   eval_in doc ({|window.__yukaFill("|} ^ id ^ {|")|});
   check "filled"
-    "<div>x<!--[s1--><section><!--[-->4<!--]--><!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
+    "<div>x<!--[s1--><section>4<!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
     (Dom_cases.html body);
   ignore a
 
@@ -329,7 +329,7 @@ let fill_script_removed () =
   run_scripts doc
     ({|<template data-yuka-fill="|} ^ id ^ {|">|} ^ chunk ^ {|</template><script>__yukaFill("|} ^ id ^ {|")</script>|});
   check "no template, no script"
-    "<div>x<!--[s1--><section><!--[-->4<!--]--><!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
+    "<div>x<!--[s1--><section>4<!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
     (Dom_cases.html (doc_body doc))
 
 let fill_then_hydrate () =

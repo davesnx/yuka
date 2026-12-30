@@ -397,9 +397,7 @@ let rec mount_node pos last n =
   | Element { tag; attrs; children } ->
       last := false;
       (!element_hook) pos tag attrs children [@u]
-  | Hole f ->
-      last := false;
-      mount_hole pos false f
+  | Hole f -> mount_hole pos last false false f
   | Await { async; loading; failed; render } ->
       last := false;
       !await_hook.run pos async loading failed render [@u]
@@ -434,7 +432,7 @@ and mount_attrs doc svg el adopted = function
       mount_attrs doc svg el adopted rest
 
 and mount_children pos = function
-  | [ Hole f ] -> mount_hole pos true f
+  | [ Hole f ] -> mount_hole pos (ref false) false true f
   | [ Each { items; key; equal; render } ] -> mount_each pos true items key equal render
   | children -> mount_list pos (ref false) children
 
@@ -489,8 +487,8 @@ and mount_attr doc svg el adopted = function
   | Dynamic (name, f) -> Base.run_effect Scheduler.queue (fun () -> set_attr svg el name (f ()))
   | Handler (event, handler) -> add_handler doc el event handler
 
-and mount_hole pos owned f =
-  let start = if owned then Js.null else some (hole_start pos) in
+and mount_hole pos last marked owned f =
+  let start = ref Js.null in
   let stop = ref Js.null in
   let mounted = ref false in
   let text_node = ref Js.null in
@@ -505,15 +503,21 @@ and mount_hole pos owned f =
       let n = f () in
       if not !mounted then begin
         mounted := true;
-        let close () =
-          drop_to_end pos;
-          if not owned then stop := some (comment pos "]")
-        in
-        (try place pos n
-         with e ->
-           close ();
-           raise e);
-        close ()
+        if not (marked || Scheduler.reads ()) then
+          Scheduler.untrack (fun () -> if owned then mount_children pos [ n ] else mount_node pos last n)
+        else begin
+          last := false;
+          if not owned then start := some (hole_start pos);
+          let close () =
+            drop_to_end pos;
+            if not owned then stop := some (comment pos "]")
+          in
+          (try place pos n
+           with e ->
+             close ();
+             raise e);
+          close ()
+        end
       end
       else
         match n with
@@ -521,12 +525,12 @@ and mount_hole pos owned f =
             let t = node_of !text_node in
             if Web.data t <> s then Web.set_data t s
         | _ ->
-            if start == Js.null then begin
+            if !start == Js.null then begin
               Web.clear pos.parent "";
               place { pos with cur = Js.null; adopt = false } n
             end
             else begin
-              remove_between (node_of start) (node_of !stop);
+              remove_between (node_of !start) (node_of !stop);
               place { pos with cur = !stop; adopt = false } n
             end)
 
@@ -695,14 +699,16 @@ let mount_element pos tag attrs children =
 let mount_await pos async loading failed render =
   let status = Async.watch async in
   Types.with_browser_ids (Types.next_id () ^ "-") (fun () ->
-      mount_hole pos false (fun () ->
+      mount_hole pos (ref false) false false (fun () ->
           match State.get status with
           | Async.Pending -> loading
           | Async.Done v -> render v
           | Async.Failed m -> failed m))
 
 let mount_catch pos last client =
-  mount_node pos last (client (if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None))
+  match client (if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None) with
+  | Hole f -> mount_hole pos last true false f
+  | n -> mount_node pos last n
 
 let use_url_check () = url_hook := fun [@u] tag name v -> Url.check ~tag ~log:Types.log name v
 

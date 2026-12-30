@@ -333,7 +333,7 @@ let make (topic : ('k, 's) Topic.t) (args : unit -> 'k) : 's t =
   let base = State.make (Status.Loading None) in
   let changes = State.make Optimistic.empty in
   if !(Base.server_rendering ()) || not Web.in_browser then begin
-    on_server topic (Codec.encode (Topic.key topic) (args ())) base;
+    Scheduler.untrack (fun () -> on_server topic (Codec.encode (Topic.key topic) (args ())) base);
     { base; changes; use = None }
   end
   else begin

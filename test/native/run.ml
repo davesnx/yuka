@@ -229,7 +229,7 @@ let page_cases =
     check string "markers inside an island"
       (island_wrap
          "i1"
-         "<p>a<!---->b<!--[-->h<!--]--><!--[--><!--[-->x<!--]--><!--[-->y<!--]--><!--]--><!--[-->s1<!--]--><!--[-->Ll<!--]--></p>")
+         "<p>a<!---->b<!---->h<!--[--><!--[-->x<!--]--><!--[-->y<!--]--><!--]--><!--[-->s1<!--]--><!--[-->Ll<!--]--></p>")
       (Server.to_string (fun () ->
            Yuka.runtime_island ~name:"Widget" ~props:`Null content))
   in

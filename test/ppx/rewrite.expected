@@ -79,7 +79,7 @@ open
   end
 let hole_child =
   Yuka.runtime_instance __yuka_template_rewrite_6
-    [|(Yuka.runtime_child (Yuka.hole (fun () -> State.get count)))|]
+    [|(Yuka.runtime_child (Yuka.runtime_hole (fun () -> State.get count)))|]
 open
   struct
     let __yuka_template_rewrite_7 =
@@ -88,7 +88,8 @@ open
   end
 let qualified_hole_child =
   Yuka.runtime_instance __yuka_template_rewrite_7
-    [|(Yuka.runtime_child (Yuka.hole (fun () -> Yuka.State.get count)))|]
+    [|(Yuka.runtime_child
+         (Yuka.runtime_hole (fun () -> Yuka.State.get count)))|]
 open
   struct
     let __yuka_template_rewrite_8 =
@@ -133,7 +134,7 @@ let hole_attribute =
       Yuka.runtime_attribute
         (Yuka.runtime_hole_attr "tabindex"
            (fun () -> Some (Stdlib.string_of_int (State.get n : int)))))|]
-let component_plain = Ui.Badge.make ~tone:1 ~label:"x" ()
+let component_plain = Yuka.State.untrack (Ui.Badge.make ~tone:1 ~label:"x")
 open
   struct
     let __yuka_template_rewrite_12 =
@@ -141,8 +142,9 @@ open
         ~walk:[||] ~kids:[||] ~attrs:[||] ~values:[||] ~clones:1
   end
 let component_one_child =
-  Ui.Card.make ~title:"t"
-    ~children:(Yuka.runtime_instance __yuka_template_rewrite_12 [||]) ()
+  Yuka.State.untrack
+    (Ui.Card.make ~title:"t"
+       ~children:(Yuka.runtime_instance __yuka_template_rewrite_12 [||]))
 open
   struct
     let __yuka_template_rewrite_13 =
@@ -150,12 +152,14 @@ open
         [||] ~kids:[||] ~attrs:[||] ~values:[||] ~clones:1
   end
 let component_children =
-  Ui.Card.make ~title:"t"
-    ~children:(Yuka.fragment
-                 [Yuka.text "a";
-                 Yuka.hole (fun () -> State.get s);
-                 Yuka.runtime_instance __yuka_template_rewrite_13 [||]]) ()
-let component_prop_no_hole = Ui.Card.make ~title:(State.get s) ()
+  Yuka.State.untrack
+    (Ui.Card.make ~title:"t"
+       ~children:(Yuka.fragment
+                    [Yuka.text "a";
+                    Yuka.runtime_hole (fun () -> State.get s);
+                    Yuka.runtime_instance __yuka_template_rewrite_13 [||]]))
+let component_prop_no_hole =
+  Yuka.State.untrack (Ui.Card.make ~title:(State.get s))
 open
   struct
     let __yuka_template_rewrite_14 =
@@ -167,7 +171,7 @@ open
   end
 let nested =
   Yuka.runtime_instance __yuka_template_rewrite_14
-    [|(Yuka.runtime_child (Yuka.hole (fun () -> State.get name)))|]
+    [|(Yuka.runtime_child (Yuka.runtime_hole (fun () -> State.get name)))|]
 let lowercase_function = Ui.button ~label:"l" ~children:[Yuka.text "txt"] ()
 open
   struct
@@ -1139,7 +1143,7 @@ module Templates =
     let fixed =
       Yuka.runtime_instance __yuka_template_rewrite_25
         [|(Yuka.runtime_attribute (Yuka.on "click" (fun _ -> ())));(Yuka.runtime_child
-                                                                    (Yuka.hole
+                                                                    (Yuka.runtime_hole
                                                                     (fun ()
                                                                     ->
                                                                     State.get
@@ -1176,7 +1180,7 @@ module Templates =
       end
     let component_child =
       Yuka.runtime_instance __yuka_template_rewrite_28
-        [|(Yuka.runtime_child (Ui.Badge.make ~x:1 ()))|]
+        [|(Yuka.runtime_child (Yuka.State.untrack (Ui.Badge.make ~x:1)))|]
     open
       struct
         let __yuka_template_rewrite_29 =
@@ -1216,7 +1220,7 @@ module Templates =
       end
     let single_with_hole =
       Yuka.runtime_instance __yuka_template_rewrite_32
-        [|(Yuka.runtime_child (Yuka.hole (fun () -> State.get n)))|]
+        [|(Yuka.runtime_child (Yuka.runtime_hole (fun () -> State.get n)))|]
     open
       struct
         let __yuka_template_rewrite_33 =
@@ -1240,12 +1244,8 @@ module Templates =
       end
     let hole_with_fixed_inside =
       Yuka.runtime_instance __yuka_template_rewrite_34
-        [|(Yuka.runtime_child (Yuka.hole (fun () -> State.get n)));(Yuka.runtime_child
-                                                                    (Yuka.hole
-                                                                    (fun ()
-                                                                    ->
-                                                                    State.get
-                                                                    m)))|]
+        [|(Yuka.runtime_child (Yuka.runtime_hole (fun () -> State.get n)));(
+          Yuka.runtime_child (Yuka.runtime_hole (fun () -> State.get m)))|]
     open
       struct
         let __yuka_template_rewrite_35 =
@@ -1261,7 +1261,7 @@ module Templates =
     let template_in_hole =
       Yuka.runtime_instance __yuka_template_rewrite_36
         [|(Yuka.runtime_child
-             (Yuka.hole
+             (Yuka.runtime_hole
                 (fun () ->
                    if State.get ok
                    then Yuka.runtime_instance __yuka_template_rewrite_35 [||]
@@ -1311,7 +1311,8 @@ module Awaiting =
         ~children:(fun items ->
                      Yuka.runtime_instance __yuka_template_rewrite_38
                        [|(Yuka.runtime_child
-                            (Yuka.hole (fun () -> State.get n)))|]) ()
+                            (Yuka.runtime_hole (fun () -> State.get n)))|])
+        ()
     open
       struct
         let __yuka_template_rewrite_40 =
@@ -1362,8 +1363,8 @@ module Awaiting =
                 ~children:(fun v ->
                              Yuka.runtime_instance __yuka_template_rewrite_43
                                [|(Yuka.runtime_child
-                                    (Yuka.hole (fun () -> State.get n)))|])
-                ()))|]
+                                    (Yuka.runtime_hole
+                                       (fun () -> State.get n)))|]) ()))|]
   end
 open
   struct
@@ -1376,7 +1377,7 @@ let caught =
     ~fallback:(fun ~error ~reset:_ ->
                  Yuka.runtime_instance __yuka_template_rewrite_45
                    [|(Yuka.runtime_child (Yuka.text error))|])
-    ~children:(fun () -> Panel.make ()) ()
+    ~children:(fun () -> Yuka.State.untrack Panel.make) ()
 open
   struct
     let __yuka_template_rewrite_46 =
@@ -1387,7 +1388,7 @@ let provided =
   Yuka.Context.provide theme dark
     (fun () ->
        Yuka.fragment
-         [Panel.make ();
+         [Yuka.State.untrack Panel.make;
          Yuka.runtime_instance __yuka_template_rewrite_46 [||]])
 open
   struct
@@ -1471,12 +1472,14 @@ open
         ~values:[||] ~clones:1
   end
 let signup_form_view =
-  Yuka.Form.make ~action:signup_action
-    ~children:(fun form ->
-                 Yuka.runtime_instance __yuka_template_rewrite_48
-                   [|(Yuka.runtime_attribute
-                        (Yuka.runtime_attr "value"
-                           (Yuka.Form.value form `Name : string)))|]) ()
+  Yuka.State.untrack
+    (Yuka.Form.make ~action:signup_action
+       ~children:(fun form ->
+                    Yuka.runtime_instance __yuka_template_rewrite_48
+                      [|(Yuka.runtime_attribute
+                           (Yuka.runtime_hole_attr "value"
+                              (fun () ->
+                                 Some (Yuka.Form.value form `Name : string))))|]))
 open
   struct
     let __yuka_template_rewrite_49 =
@@ -1519,7 +1522,7 @@ let animate_values u =
         ((Yuka.runtime_url_attr "animate") "from" (u : string)))|]
 let style_parts c =
   Yuka.element "style" []
-    [Yuka.hole
+    [Yuka.runtime_hole
        (fun () ->
           Yuka.text (Stdlib.String.concat "" ["a{color:"; State.get c; "}"]))]
 let reparsed c =

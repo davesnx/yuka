@@ -96,7 +96,7 @@ let field_error_view form f view =
 let form_errors_view form view =
   let autofocus =
     !(Base.server_rendering ())
-    && match State.get form.failed with [] -> false | e -> List.for_all (fun (g, _) -> Option.is_none g) e
+    && match State.peek form.failed with [] -> false | e -> List.for_all (fun (g, _) -> Option.is_none g) e
   in
   Element.element "div"
     ([ Static ("role", "alert"); Static ("tabindex", "-1"); Static ("data-yuka-errors", "") ]

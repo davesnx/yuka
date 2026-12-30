@@ -56,7 +56,7 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
   let base = State.make (Status.Loading None) in
   let changes = State.make Optimistic.empty in
   if !(Base.server_rendering ()) then begin
-    on_server ~enabled q args base;
+    Scheduler.untrack (fun () -> on_server ~enabled q args base);
     { base; changes; refetch = ignore }
   end
   else begin

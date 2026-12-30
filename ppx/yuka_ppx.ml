@@ -59,11 +59,6 @@ let within names f =
 
 let own_module name = List.mem name !scope.modules
 
-let is_state_path = function
-  | Lident "State" -> not (own_module "State")
-  | Ldot (Lident "Yuka", "State") -> true
-  | _ -> false
-
 let special_form = function
   | Ldot (Lident (("Await" | "Show" | "Catch" | "Client") as m), "createElement")
     when !scope.opens_yuka && not (own_module m) ->
@@ -77,36 +72,21 @@ let yuka_render = function
   | Lident "render" -> !scope.opens_yuka && not (List.mem "render" !bound)
   | _ -> false
 
-let reads_state e =
-  let found = ref false in
-  let finder =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! expression e =
-        match e.pexp_desc with
-        | Pexp_function _ -> ()
-        | _ when is_jsx e -> ()
-        | Pexp_ident { txt = Ldot (p, "get"); _ } when is_state_path p ->
-            found := true
-        | _ -> super#expression e
-    end
-  in
-  finder#expression e;
-  !found
-
-let issues = "reads must be written State.get so that the ppx can find holes (open Yuka is allowed: State.get still works)"
-
-let lint_error ~loc what =
-  Location.raise_errorf ~loc "[yuka] %s is not allowed: %s." what issues
-
-let is_yuka_state (m : module_expr) =
-  match m.pmod_desc with
-  | Pmod_ident { txt = Ldot (Lident "Yuka", "State"); _ } -> true
+let yuka_value name = function
+  | Ldot (Lident "Yuka", n) -> n = name
+  | Lident n -> n = name && !scope.opens_yuka && not (List.mem n !bound)
   | _ -> false
 
-let check_open ~loc (o : open_declaration) what =
-  if is_yuka_state o.popen_expr then lint_error ~loc what
+let rec constant e =
+  is_jsx e
+  ||
+  match e.pexp_desc with
+  | Pexp_constant _ | Pexp_ident _ | Pexp_function _ | Pexp_construct (_, None) | Pexp_variant (_, None) -> true
+  | Pexp_construct (_, Some e) | Pexp_variant (_, Some e) | Pexp_field (e, _) | Pexp_constraint (e, _) -> constant e
+  | Pexp_apply ({ pexp_desc = Pexp_ident { txt; _ }; _ }, args) ->
+      List.exists (fun name -> yuka_value name txt) [ "text"; "int"; "float"; "hole"; "each" ]
+      && List.for_all (fun (_, arg) -> constant arg) args
+  | _ -> false
 
 let list_expr ~loc xs =
   List.fold_right (fun x acc -> [%expr [%e x] :: [%e acc]]) xs [%expr []]
@@ -302,7 +282,7 @@ let rewrite_attribute ~self ~loc tag (label, value) =
   | Attribute { type_ = kind; name = dom; _ } | Rich_attribute { type_ = kind; name = dom; _ } ->
       if not (Url.valid_name dom) then Location.raise_errorf ~loc:vloc "[yuka] %S is not a valid attribute name." dom;
       let dom_e = estring ~loc dom in
-      let hole = reads_state value in
+      let hole = not (constant value) in
       let value = self#expression value in
       let url = Url.checked ~tag:(String.lowercase_ascii tag) (String.lowercase_ascii dom) in
       let tag_e = estring ~loc tag in
@@ -374,11 +354,8 @@ let rewrite_child ~self child =
   match child.pexp_desc with
   | Pexp_constant (Pconst_string _) when not (is_jsx child) ->
       [%expr Yuka.text [%e child]]
-  | _ when is_jsx child -> self#expression child
-  | _ ->
-      let hole = reads_state child in
-      let child = self#expression child in
-      if hole then [%expr Yuka.hole (fun () -> [%e child])] else child
+  | _ when constant child -> self#expression child
+  | _ -> [%expr Yuka.runtime_hole (fun () -> [%e self#expression child])]
 
 let children_arg ~loc kids =
   match kids with
@@ -416,11 +393,11 @@ let lower_element ~self ~loc ~fnloc tag args =
   let content =
     match parts with
     | [] -> [%expr []]
-    | [ p ] when not (List.exists reads_state children) -> [%expr [ Yuka.text [%e p] ]]
+    | [ p ] when List.for_all constant children -> [%expr [ Yuka.text [%e p] ]]
     | _ ->
         let joined = [%expr Stdlib.String.concat "" [%e list_expr ~loc parts]] in
-        if List.exists reads_state children then [%expr [ Yuka.hole (fun () -> Yuka.text [%e joined]) ]]
-        else [%expr [ Yuka.text [%e joined] ]]
+        if List.for_all constant children then [%expr [ Yuka.text [%e joined] ]]
+        else [%expr [ Yuka.runtime_hole (fun () -> Yuka.text [%e joined]) ]]
   in
   [%expr Yuka.element [%e estring ~loc tag] [%e attrs] [%e content]]
 
@@ -439,7 +416,7 @@ let rec template_element ~self ~parts ~fnloc tag args =
     let value_loc = value.pexp_loc in
     let fixed =
       match label with
-      | Labelled name when not (reads_state value) -> (
+      | Labelled name when constant value -> (
           match find_prop ~loc:value.pexp_loc tag name with
           | Attribute { type_; name = dom; _ } | Rich_attribute { type_; name = dom; _ } ->
               Option.map (Option.map (fun v -> (dom, v))) (literal_value type_ value)
@@ -693,9 +670,9 @@ let rewrite_jsx self e =
       | Ldot (path, "createElement") ->
           let props = List.map (fun (l, v) -> (l, self#expression v)) props in
           let kids = List.map (rewrite_child ~self) children in
-          pexp_apply ~loc
-            (pexp_ident ~loc:fnloc { txt = Ldot (path, "make"); loc = fnloc })
-            (props @ children_arg ~loc kids @ [ (Nolabel, [%expr ()]) ])
+          let make = pexp_ident ~loc:fnloc { txt = Ldot (path, "make"); loc = fnloc } in
+          let make = match props @ children_arg ~loc kids with [] -> make | args -> pexp_apply ~loc make args in
+          [%expr Yuka.State.untrack [%e make]]
       | _ ->
           let props = List.map (fun (l, v) -> (l, self#expression v)) props in
           let kids = List.map (rewrite_child ~self) children in
@@ -718,9 +695,6 @@ let mapper =
       if is_jsx e then rewrite_jsx self e
       else
         match e.pexp_desc with
-        | Pexp_open (o, _) ->
-            check_open ~loc:e.pexp_loc o "a local open of Yuka.State";
-            super#expression e
         | Pexp_apply
             (({ pexp_desc = Pexp_ident { txt = render; _ }; _ } as f), args)
           when yuka_render render ->
@@ -732,8 +706,6 @@ let mapper =
                 args
             in
             { e with pexp_desc = Pexp_apply (f, args) }
-        | Pexp_letmodule (n, m, _) when n.txt <> Some "State" && is_yuka_state m ->
-            lint_error ~loc:e.pexp_loc "a local alias of Yuka.State"
         | Pexp_let (rf, vbs, body) ->
             let names = binding_vars vbs in
             let vbs = within (if rf = Recursive then names else []) (fun () -> List.map self#value_binding vbs) in
@@ -775,24 +747,6 @@ let mapper =
                       (open_infos ~loc ~override:Fresh ~expr:(pmod_structure ~loc [ pstr_value ~loc Nonrecursive found ]));
                     mapped ])
             items)
-
-    method! structure_item i =
-      (match i.pstr_desc with
-       | Pstr_open o -> check_open ~loc:i.pstr_loc o "open Yuka.State"
-       | Pstr_include { pincl_mod; _ } when is_yuka_state pincl_mod ->
-           lint_error ~loc:i.pstr_loc "include Yuka.State"
-       | Pstr_module { pmb_name = { txt = Some n; _ }; pmb_expr; _ }
-         when n <> "State" && is_yuka_state pmb_expr ->
-           lint_error ~loc:i.pstr_loc "a module alias of Yuka.State"
-       | _ -> ());
-      super#structure_item i
-
-    method! signature_item i =
-      (match i.psig_desc with
-       | Psig_open { popen_expr = { txt = Ldot (Lident "Yuka", "State"); _ }; _ } ->
-           lint_error ~loc:i.psig_loc "open Yuka.State"
-       | _ -> ());
-      super#signature_item i
   end
 
 let () =
@@ -805,6 +759,3 @@ let () =
       depth := 0;
       bound := [];
       mapper#structure (Css_ppx.attach s))
-    ~intf:(fun s ->
-      scope := empty_scope;
-      mapper#signature s)

@@ -97,9 +97,13 @@ let count, dispatch = Yuka.State.reducer reduce initial in
 
 ## Holes
 
-In an `.mlx` file, a child or an attribute value that contains `State.get`
-becomes a hole. A hole is the only part of the markup that changes after
-the first render.
+In an `.mlx` file, each child and each attribute value of an HTML tag is a
+hole, except a constant. A hole is the only part of the markup that changes
+after the first render.
+
+A constant is a literal, a name (`label`, `item.title`), a constructor such
+as `Some name`, a JSX tag, a function (an event handler), or `Yuka.text`,
+`Yuka.int`, `Yuka.float`, `Yuka.each` or `Yuka.hole` applied to constants.
 
 ```ocaml
 <p class_=(if Yuka.State.get active then "on" else "off")>
@@ -111,9 +115,32 @@ This paragraph has two holes. A write to `active` sets the `class`
 attribute. A write to `name` sets the text. Each write touches one place
 in the DOM.
 
-The ppx looks for `State.get` in the expression itself. It does not see a
-read inside another function that the expression calls. Wrap such a call:
-`(Yuka.hole (fun () -> label ()))`.
+A read inside a function that the hole calls counts too. Here the text
+updates when `name` changes:
+
+```ocaml
+let label () = Yuka.text (Yuka.State.get name) in
+<p>"Name: " (label ())</p>
+```
+
+A hole runs one time when it is mounted. When that run reads no State, the
+hole is static: it keeps nothing in the scheduler, and the server prints no
+markers for it. When it reads a State, it runs again after each change of
+that State. The first run decides, on the server and in the browser, so
+both see the same reads.
+
+A component tag and a plain call are different in a hole:
+
+- A component tag, `<View />`, runs its body untracked. A hole around the
+  tag does not run the body again when a State that the body reads
+  changes, so a State that the body makes stays. The props are read by the
+  hole around the tag.
+- A plain call, `(view ())`, belongs to the hole that contains it. When the
+  call reads a State, a change runs `view` again, and a State that `view`
+  makes is made again. Use a tag for a part that makes a State.
+
+`Yuka.hole (fun () -> ...)` makes a hole by hand, for example in code
+without mlx.
 
 A hole that returns elements, not text, removes its old elements and
 creates new ones each time it runs. Keep such a hole small, or read the
