@@ -1,0 +1,67 @@
+diff --git a/src/printer.ml b/src/printer.ml
+index 63af65b..645f718 100644
+--- a/src/printer.ml
++++ b/src/printer.ml
+@@ -32,10 +32,35 @@ open Base
+       log_message `Warn ("printed " ^ Url.blocked ^ " for an unsafe URL in " ^ name ^ ": " ^ String.escaped value)
+     end
+ 
+-  let add_attr b ?(literal = false) ~tag name value =
++  (* The attribute names printed last, checked once: most names come back on
++     every element. [plain] means that Url.check gives back the value
++     unchanged whatever the tag. *)
++  type known = { name : string; lname : string; plain : bool }
++
++  let known = Array.make 16 { name = String.make 1 '\000'; lname = ""; plain = false }
++  let known_slot name = (String.length name + Char.code (String.unsafe_get name 0)) land 15
++
++  let learn name =
+     if not (Url.valid_name name) then invalid_arg ("Yuka: refused attribute name " ^ String.escaped name);
+-    let tag = Host.lowercase tag and lname = Host.lowercase name in
+-    let value = if literal && Url.html_sink ~tag lname then value else Url.check ~tag ~log:log_blocked lname value in
++    let lname = Host.lowercase name in
++    let k = { name; lname; plain = not (Url.url_name lname || lname = "srcdoc" || Url.animation_name lname) } in
++    Array.unsafe_set known (known_slot name) k;
++    k
++
++  let lookup name =
++    if String.length name = 0 then learn name
++    else
++      let k = Array.unsafe_get known (known_slot name) in
++      if String.equal k.name name then k else learn name
++
++  let add_attr b ?(literal = false) ~tag name value =
++    let k = lookup name in
++    let value =
++      if k.plain then value
++      else
++        let tag = Host.lowercase tag in
++        if literal && Url.html_sink ~tag k.lname then value else Url.check ~tag ~log:log_blocked k.lname value
++    in
+     Buffer.add_char b ' ';
+     Buffer.add_string b name;
+     Buffer.add_string b "=\"";
+@@ -279,9 +304,11 @@ open Base
+     in
+     let field_attrs ~tag each add =
+       let field =
+-        match (s.invalid, Host.lowercase tag) with
+-        | [], _ -> None
+-        | invalid, ("input" | "select" | "textarea") ->
++        match s.invalid with
++        | [] -> None
++        | invalid -> (
++        match Host.lowercase tag with
++        | "input" | "select" | "textarea" ->
+             let name = ref None and hidden = ref false in
+             each (fun _ n v ->
+                 if n = "name" && Option.is_none !name then name := Some v
+@@ -289,7 +316,7 @@ open Base
+             (match !name with
+             | Some n -> ( match List.assoc_opt n invalid with Some id -> Some (id, !hidden) | None -> None)
+             | None -> None)
+-        | _ -> None
++        | _ -> None)
+       in
+       match field with
+       | None -> each add

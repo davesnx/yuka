@@ -1,0 +1,115 @@
+diff --git a/src/cycle.ml b/src/cycle.ml
+index ecca13a..bdb66f3 100644
+--- a/src/cycle.ml
++++ b/src/cycle.ml
+@@ -488,9 +488,9 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
+   let build = routed (nest layers page.body) in
+   let timeout = env.config.timeout and current = env.current in
+   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
+-  let respond ?id_prefix ?route_printed ?entry build =
++  let respond ?id_prefix ?route_printed ?entry ?frame build =
+     Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?route_printed ?form:env.form ?csrf:env.csrf
+-      ~context:env.context ~current ~timeout ~sleep:env.sleep build
++      ~context:env.context ~current ?frame ~timeout ~sleep:env.sleep build
+   in
+   let streamed first piece last rest write =
+     let ( >>= ) = Async.bind in
+@@ -552,13 +552,19 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
+       let close islands =
+         (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"
+       in
++      let framed = ref false in
++      let frame ~islands =
++        framed := true;
++        (head "", close islands)
++      in
+       Async.map
+         (function
++          | Server.Settled { body; _ } when !framed -> { status; headers; body = String body }
+           | Server.Settled { body; islands } -> { status; headers; body = String (String.concat "" [ head ""; body; close islands ]) }
+           | Server.Streamed { shell; fills; rest } ->
+               let piece = function Server.Fill (id, html) -> Server.fill_chunk id html | Server.Value html -> html in
+               { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script else "") ^ shell) piece close rest) })
+-        (respond ?entry build)
++        (respond ?entry ~frame build)
+ 
+ let internal_error () = plain 500 "Internal Server Error" []
+ 
+diff --git a/src/printer.ml b/src/printer.ml
+index 63af65b..143d7ec 100644
+--- a/src/printer.ml
++++ b/src/printer.ml
+@@ -243,7 +243,7 @@ open Base
+   let kept_buffer = 1_048_576
+   let rendering = Host.local (fun () -> Atomic.make 0)
+ 
+-  let rec print ?env s build =
++  let rec print ?env ?frame s build =
+     let owner = new_owner () in
+     Option.iter (fun e -> owner.env <- e) env;
+     let scoped e f =
+@@ -798,7 +798,18 @@ open Base
+       s.queued <- s.held @ s.queued;
+       s.held <- []
+     end;
+-    let html = Buffer.contents b in
++    let framed = match frame with Some f -> ( try f s with e -> release (); raise e) | None -> None in
++    let html =
++      match framed with
++      | None -> Buffer.contents b
++      | Some (before, after) ->
++          let n = Buffer.length b and k = String.length before in
++          let out = Bytes.create (k + n + String.length after) in
++          Bytes.blit_string before 0 out 0 k;
++          Buffer.blit b 0 out k n;
++          Bytes.blit_string after 0 out (k + n) (String.length after);
++          Bytes.unsafe_to_string out
++    in
+     release ();
+     html
+ 
+diff --git a/src/server.ml b/src/server.ml
+index 1e1a266..019738c 100644
+--- a/src/server.ml
++++ b/src/server.ml
+@@ -83,7 +83,7 @@ let broken session items =
+          | Types.Pending_async _ | Types.Pending_answer _ -> None)
+        items)
+ 
+-let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready
++let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready ?frame
+     ?(shown = false) ~timeout ~sleep build ~on_shell ~on_fill ~on_value =
+   let session = Printer.session ~streaming:true ~islands_only:true in
+   session.context <- context;
+@@ -95,7 +95,12 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?f
+   session.id_prefix <- id_prefix;
+   session.route_printed <- route_printed;
+   session.id_scope <- id_prefix ^ "p-";
+-  let shell = Printer.print session (fun () -> build ()) in
++  let frame =
++    match frame with
++    | Some f -> Some (fun (s : Types.session) -> if s.pending = [] then Some (f ~islands:(s.islands > 0)) else None)
++    | None -> None
++  in
++  let shell = Printer.print ?frame session (fun () -> build ()) in
+   let fills = List.exists is_await session.pending in
+   let result, resolve, fail = Async.make () in
+   let shown = ref shown in
+@@ -297,7 +302,7 @@ type page =
+ let line (json : Json.t) = Json.to_string json ^ "\n"
+ let part id html = line (`List [ `String id; `String html ])
+ 
+-let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ~sleep build =
++let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ~sleep build =
+   let document = ref "" and values = Buffer.create 64 and streaming = ref false in
+   let early = ref [] in
+   let writer = ref (fun piece ->
+@@ -326,7 +331,7 @@ let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix
+         resolve (Streamed { shell = !document ^ Buffer.contents values ^ failed; fills; rest }))
+   in
+   let driven_result =
+-    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ~timeout ~sleep
++    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ~timeout ~sleep
+       ?on_ready:(if stream then Some (fun ~fills ~failed -> if !driven then send_shell ~fills ~failed else ready := Some (fills, failed)) else None)
+       (fun () -> build ())
+       ~on_shell:(fun ~fills:_ ~failed:_ shell ->

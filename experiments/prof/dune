@@ -1,0 +1,4 @@
+(executables
+ (names prof memprof)
+ (ocamlopt_flags (:standard -g))
+ (libraries ssr_data ssr_view yuka yuka-dream dream lwt lwt.unix unix))

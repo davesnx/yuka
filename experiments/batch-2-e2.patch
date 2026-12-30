@@ -1,0 +1,41 @@
+diff --git a/dream/yuka_dream.ml b/dream/yuka_dream.ml
+index 8be5ecf..de01787 100644
+--- a/dream/yuka_dream.ml
++++ b/dream/yuka_dream.ml
+@@ -28,7 +28,17 @@ module Adapter = struct
+     | `Method m -> `Other m
+ 
+   let target = Dream.target
+-  let header = Dream.header
++  let same_name a b =
++    let n = String.length a in
++    n = String.length b
++    &&
++    let rec from i = i = n || (Char.lowercase_ascii (String.unsafe_get a i) = Char.lowercase_ascii (String.unsafe_get b i) && from (i + 1)) in
++    from 0
++
++  (* Dream.header lowercases the name and every header of the request. *)
++  let header request name =
++    let rec find = function [] -> None | (n, v) :: rest -> if same_name n name then Some v else find rest in
++    find (Dream.all_headers request)
+   let body request ~limit =
+     let stream = Dream.body_stream request in
+     let refuse () = Lwt.map (fun () -> None) (Dream.close stream) in
+diff --git a/src/cycle.ml b/src/cycle.ml
+index bdb66f3..d8ca834 100644
+--- a/src/cycle.ml
++++ b/src/cycle.ml
+@@ -32,7 +32,12 @@ let public ?s_max_age ~max_age () =
+ 
+ let immutable = "public, max-age=31536000, immutable"
+ 
+-let same_name a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
++let same_name a b =
++  let n = String.length a in
++  n = String.length b
++  &&
++  let rec from i = i = n || (Char.lowercase_ascii (String.unsafe_get a i) = Char.lowercase_ascii (String.unsafe_get b i) && from (i + 1)) in
++  from 0
+ 
+ let has_header name headers = List.exists (fun (n, _) -> same_name n name) headers
+ 

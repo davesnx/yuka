@@ -1,0 +1,57 @@
+diff --git a/dream/yuka_dream.ml b/dream/yuka_dream.ml
+index 8be5ecf..cea1ade 100644
+--- a/dream/yuka_dream.ml
++++ b/dream/yuka_dream.ml
+@@ -56,9 +56,52 @@ module Adapter = struct
+   let verify_csrf request token =
+     to_async (Lwt.map (function `Ok -> true | _ -> false) (Dream.verify_csrf_token request token))
+ 
++  (* Dream copies a string body into a new C buffer of its size for each
++     response. A large body is copied into a reused buffer instead. *)
++  let large = 4096
++  let buffers = ref []
++  let buffers_lock = Mutex.create ()
++
++  let take_buffer n =
++    Mutex.protect buffers_lock (fun () ->
++        match List.partition (fun b -> Bigarray.Array1.dim b >= n) !buffers with
++        | b :: fits, rest ->
++            buffers := fits @ rest;
++            b
++        | [], _ ->
++            let size = ref 65536 in
++            while !size < n do size := 2 * !size done;
++            Bigarray.Array1.create Bigarray.char Bigarray.c_layout !size)
++
++  let give_buffer b = Mutex.protect buffers_lock (fun () -> buffers := b :: !buffers)
++
++  let has_length headers =
++    List.exists
++      (fun (name, _) ->
++        let name = String.lowercase_ascii name in
++        name = "content-length" || name = "transfer-encoding")
++      headers
++
++  let write_whole text stream =
++    let finished, wake = Lwt.wait () in
++    let n = String.length text in
++    let b = take_buffer n in
++    Lwt_bytes.blit_from_string text 0 b 0 n;
++    Dream.write_stream stream b 0 n false false
++      ~close:(fun _ -> Lwt.wakeup wake ())
++      ~exn:(fun e -> Lwt.wakeup_exn wake e)
++      (fun () ->
++        give_buffer b;
++        Lwt.wakeup wake ());
++    finished
++
+   let respond ({ status; headers; body } : Yuka.Server.response) =
+     to_async
+       (match body with
++      | Yuka.Server.String text when String.length text > large && not (has_length headers) ->
++          Dream.stream ~code:status
++            ~headers:(headers @ [ ("Content-Length", string_of_int (String.length text)) ])
++            (write_whole text)
+       | Yuka.Server.String text -> Dream.respond ~code:status ~headers text
+       | Yuka.Server.Stream f ->
+           Dream.stream ~code:status ~headers (fun stream ->

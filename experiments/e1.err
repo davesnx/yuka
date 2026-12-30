@@ -1,0 +1,10 @@
+candidate bin: /home/me/workplace/davesnx/yuka/.workplace/ssr-autoresearch-bins/44850b0-c56e87c8
+yuka-stream: 10731, 9210, 11373, 10225, 10241 req/s
+yuka-stream-baseline: 10922, 10653, 10073, 11404, 11142 req/s
+100 rows, wrk -t4 -c32 -d10s, 5 rounds interleaved, median; load average 1 min per round in the JSON; cpu AMD EPYC 9755 128-Core Processor x512
+
+candidate                   bytes      req/s        min        max     p50 ms     p99 ms   vs floor rps spread
+yuka-stream                 36173      10241       9210      11373       2.99       5.45                   21%
+yuka-stream-baseline        36173      10922      10073      11404       2.86       5.36                   12%
+wrote /tmp/ssr-ar-bRgU.json
+result json: /tmp/ssr-ar-bRgU.json

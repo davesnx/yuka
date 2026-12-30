@@ -1,0 +1,63 @@
+diff --git a/dream/yuka_dream.ml b/dream/yuka_dream.ml
+index 8be5ecf..f8806b5 100644
+--- a/dream/yuka_dream.ml
++++ b/dream/yuka_dream.ml
+@@ -56,9 +56,58 @@ module Adapter = struct
+   let verify_csrf request token =
+     to_async (Lwt.map (function `Ok -> true | _ -> false) (Dream.verify_csrf_token request token))
+ 
++  (* httpun copies a response body into a 4 KB buffer of the connection, and
++     grows a new buffer for a larger write; Dream first copies a string body
++     into a new buffer of its size. A body larger than 4 KB is written 4 KB at
++     a time from a reused buffer instead, so neither copy allocates. *)
++  let chunk = 4096
++  let chunks = ref []
++  let chunks_lock = Mutex.create ()
++
++  let take_chunk () =
++    Mutex.protect chunks_lock (fun () ->
++        match !chunks with
++        | b :: rest ->
++            chunks := rest;
++            b
++        | [] -> Bigarray.Array1.create Bigarray.char Bigarray.c_layout chunk)
++
++  let give_chunk b = Mutex.protect chunks_lock (fun () -> chunks := b :: !chunks)
++
++  let has_length headers =
++    List.exists
++      (fun (name, _) ->
++        let name = String.lowercase_ascii name in
++        name = "content-length" || name = "transfer-encoding")
++      headers
++
++  let write_chunks text stream =
++    let finished, wake = Lwt.wait () in
++    let b = take_chunk () and n = String.length text in
++    let rec next offset =
++      if offset >= n then begin
++        give_chunk b;
++        Lwt.wakeup wake ()
++      end
++      else begin
++        let length = min chunk (n - offset) in
++        Lwt_bytes.blit_from_string text offset b 0 length;
++        Dream.write_stream stream b 0 length false false
++          ~close:(fun _ -> Lwt.wakeup wake ())
++          ~exn:(fun e -> Lwt.wakeup_exn wake e)
++          (fun () -> next (offset + length))
++      end
++    in
++    next 0;
++    finished
++
+   let respond ({ status; headers; body } : Yuka.Server.response) =
+     to_async
+       (match body with
++      | Yuka.Server.String text when String.length text > chunk && not (has_length headers) ->
++          Dream.stream ~code:status
++            ~headers:(headers @ [ ("Content-Length", string_of_int (String.length text)) ])
++            (write_chunks text)
+       | Yuka.Server.String text -> Dream.respond ~code:status ~headers text
+       | Yuka.Server.Stream f ->
+           Dream.stream ~code:status ~headers (fun stream ->
