@@ -1,0 +1,7 @@
+(melange.emit
+ (target out)
+ (alias contrarian)
+ (preprocess
+  (pps melange.ppx))
+ (module_systems
+  (es6 js)))

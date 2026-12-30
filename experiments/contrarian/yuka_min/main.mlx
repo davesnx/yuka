@@ -1,0 +1,10 @@
+open Yuka
+
+external get_element_by_id : string -> Client.container = "getElementById"
+[@@mel.scope "document"]
+
+let app () =
+  let count = State.make 0 in
+  <button on_click=(fun _ -> State.update count (fun n -> n + 1))>(Yuka.int (State.get count))</button>
+
+let () = render ~root:(get_element_by_id "main", app) ()
