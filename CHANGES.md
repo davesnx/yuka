@@ -11,5 +11,6 @@
 - Codecs with `[@@deriving codec]` for props and action data (@davesnx)
 - Actions: declare once, call from the client, run on the server (@davesnx)
 - Router: typed paths shared by the server and the client (`Yuka.Router`) (@davesnx)
+- `Routes.mlx` and the `yuka-routes` generator: one route tree gives a shared `Routes` module with the route type, a typed `href` and the matcher `find`; overlapping routes fail the build with a location in `Routes.mlx` (@davesnx)
 - No web server dependency: `Yuka.Server.respond` writes through functions that your server gives, with a Dream example in the demo (@davesnx)
 - Small client bundles: an app contains only the features it uses, templates are compiled to HTML and paths by the ppx, and `make size` checks the keyed benchmark app against a budget (@davesnx)
