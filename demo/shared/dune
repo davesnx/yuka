@@ -3,11 +3,15 @@
  (modes native melange)
  (libraries yuka)
  (preprocess
-  (pps yuka.ppx)))
+  (pps yuka.ppx))
+ (preprocessor_deps
+  (glob_files *.css)))
 
 (rule
  (targets routes.ml)
  (action
   (with-stdout-to
    routes.ml
-   (run %{bin:yuka-routes} --shared %{dep:../routes.ast}))))
+   (with-stdin-from
+    %{dep:../Routes.ml}
+    (run %{bin:yuka-routes} --shared --source %{dep:../Routes.ml})))))

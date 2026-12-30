@@ -3,13 +3,83 @@ open Base
 
   let escape = Template_build.escape
 
+  let add_escaped = Template_build.add_escaped
+
+  let blocked_logged = ref false
+
+  let log_blocked name value =
+    if not !blocked_logged then begin
+      blocked_logged := true;
+      !log_error ("yuka: printed " ^ Url.blocked ^ " for an unsafe URL in " ^ name ^ ": " ^ String.escaped value)
+    end
+
+  let add_attr b ?(literal = false) ~tag name value =
+    if not (Url.valid_name name) then invalid_arg ("Yuka: refused attribute name " ^ String.escaped name);
+    let tag = String.lowercase_ascii tag and lname = String.lowercase_ascii name in
+    let value = if literal && Url.html_sink ~tag lname then value else Url.check ~tag ~log:log_blocked lname value in
+    Buffer.add_char b ' ';
+    Buffer.add_string b name;
+    Buffer.add_string b "=\"";
+    add_escaped b ~quote:true value;
+    Buffer.add_char b '"'
+
+  let open_tag b tag =
+    if not (Url.valid_tag tag) then invalid_arg ("Yuka: refused tag name " ^ String.escaped tag);
+    Buffer.add_char b '<';
+    Buffer.add_string b tag
+
+  let javascript_type = function
+    | None -> true
+    | Some t -> (
+        match String.lowercase_ascii (String.trim t) with
+        | "" | "module" | "application/ecmascript" | "application/javascript" | "application/x-ecmascript"
+        | "application/x-javascript" | "text/ecmascript" | "text/javascript" | "text/javascript1.0"
+        | "text/javascript1.1" | "text/javascript1.2" | "text/javascript1.3" | "text/javascript1.4"
+        | "text/javascript1.5" | "text/jscript" | "text/livescript" | "text/x-ecmascript" | "text/x-javascript" ->
+            true
+        | _ -> false)
+
+  let add_raw b ~tag ~type_ text =
+    let n = String.length text in
+    let at i part =
+      let k = String.length part in
+      i + k <= n && String.lowercase_ascii (String.sub text i k) = part
+    in
+    let data_block = tag = "script" && not (javascript_type type_) in
+    let start = ref 0 in
+    for i = 0 to n - 1 do
+      if text.[i] = '<' then
+        if data_block then begin
+          Buffer.add_substring b text !start (i - !start);
+          Buffer.add_string b "\\u003c";
+          start := i + 1
+        end
+        else if at i "</" || (tag = "script" && at i "<!--") then begin
+          Buffer.add_substring b text !start (i - !start);
+          Buffer.add_string b "<\\";
+          start := i + 1
+        end
+    done;
+    Buffer.add_substring b text !start (n - !start)
+
+  let raw_text_children tag children =
+    let refuse () =
+      invalid_arg ("Yuka: <" ^ tag ^ "> takes one text or one hole that gives a text")
+    in
+    match children with
+    | [] -> ""
+    | [ Text t ] -> t
+    | [ Hole f ] -> ( match f () with Text t -> t | Fragment [] -> "" | _ -> refuse ())
+    | _ -> refuse ()
+
   let fill_script =
     "<script>window.__yukaFill=function(id){var t=document.querySelector('template[data-yuka-fill=\"'+id+'\"]'),w=document.createTreeWalker(document,128),c;while(c=w.nextNode())if(c.data==='['+id)break;if(!t||!c)return;var d=1,n=c.nextSibling,x;while(n){if(n.nodeType===8){if(n.data.charAt(0)==='[')d++;else if(n.data===']'&&--d===0)break}x=n.nextSibling;n.parentNode.removeChild(n);n=x}n.parentNode.insertBefore(t.content,n);t.remove();if(document.currentScript)document.currentScript.remove()};</script>"
 
   let session ~streaming ~islands_only =
     { streaming; islands_only; islands = 0; asyncs = 0; awaits = 0; pending = []; preload = None;
       preloaded = []; depth = 0; queued = []; id_prefix = ""; entry = None;
-      current = None; in_fill = false; answers = []; answered = []; select_value = None }
+      current = None; in_fill = false; answers = []; answered = []; select_value = None; form = None;
+      csrf = None; sheets = []; held = [] }
 
   let answer_script key json =
     "<script type=\"application/json\" data-yuka-answer=\"" ^ escape ~quote:true key ^ "\">"
@@ -35,24 +105,127 @@ open Base
     s.pending <- [];
     p
 
+  let sheet_link href =
+    "<link rel=\"stylesheet\" href=\"" ^ escape ~quote:true href ^ "\" data-yuka-css>"
+
+  let sheet_of = function
+    | Fragment
+        [ Element { tag = "link"; attrs = [ _; Static ("href", href); Static ("data-yuka-css", _) ]; _ }; body ] ->
+        Some (href, body)
+    | _ -> None
+
+  let take_held s =
+    let l = String.concat "" (List.rev s.held) in
+    s.held <- [];
+    l
+
   let take_links s =
     let l = String.concat "" (List.rev s.queued) in
     s.queued <- [];
     l
 
+  let needs_special tag =
+    match String.lowercase_ascii tag with "select" | "textarea" | "option" | "a" -> true | _ -> false
+
+  type namespace = Html | Svg | Math | Select
+
+  let enter ns tag =
+    match (ns, tag) with Html, "svg" -> Svg | Html, "math" -> Math | Html, "select" -> Select | Svg, "foreignobject" -> Html | ns, _ -> ns
+
+  let compile shape =
+    let ops = ref [] and raw = Buffer.create 64 in
+    let flush () =
+      if Buffer.length raw > 0 then begin
+        ops := Raw (Buffer.contents raw) :: !ops;
+        Buffer.clear raw
+      end
+    in
+    let emit op =
+      flush ();
+      ops := op :: !ops
+    in
+    let rec go ~only = function
+      | Fixed_text "" -> ()
+      | Fixed_text t -> emit (Static_text (escape ~quote:false t))
+      | Part i -> emit (if only then Only_part i else Child_part i)
+      | Fixed_element { tag; attrs; children } as e -> (
+          if not (Url.valid_tag tag) then invalid_arg ("Yuka: refused tag name " ^ String.escaped tag);
+          match String.lowercase_ascii tag with
+          | "script" | "style" -> emit (Subtree e)
+          | ("svg" | "math" | "foreignobject") as lt -> go_element ~only tag attrs children ~context:(Some lt)
+          | "a" -> go_element ~only tag attrs children ~context:None
+          | _ when needs_special tag -> emit (Subtree e)
+          | _ -> go_element ~only tag attrs children ~context:None)
+    and go_element ~only:_ tag attrs children ~context =
+      let fixed = List.filter_map (function Fixed (n, v) -> Some (n, v) | Part_attr _ -> None) attrs in
+      if (not (needs_special tag)) && List.length fixed = List.length attrs then begin
+        Buffer.add_char raw '<';
+        Buffer.add_string raw tag;
+        List.iter (fun (n, v) -> add_attr raw ~literal:true ~tag n v) fixed;
+        Buffer.add_char raw '>'
+      end
+      else emit (Open (tag, attrs));
+      if not (Template_build.is_void (String.lowercase_ascii tag)) then begin
+        Option.iter (fun lt -> emit (Enter lt)) context;
+        (match children with [ c ] -> go ~only:true c | cs -> List.iter (go ~only:false) cs);
+        if context <> None then emit Leave;
+        Buffer.add_string raw "</";
+        Buffer.add_string raw tag;
+        Buffer.add_char raw '>'
+      end
+    in
+    go ~only:false shape;
+    flush ();
+    Array.of_list (List.rev !ops)
+
+  let ops (t : template) =
+    if Array.length t.ops = 0 then t.ops <- compile t.shape;
+    t.ops
+
+  let kept_buffer = 262_144
+
   let rec print s build =
-    let b = Buffer.create 256 in
+    let b = match Web.take_buffer () with Some b -> b | None -> Buffer.create 4096 in
+    let peak = ref 0 in
+    let cut n =
+      peak := max !peak (Buffer.length b);
+      Buffer.truncate b n
+    in
+    let release () =
+      if max !peak (Buffer.length b) <= kept_buffer then begin
+        Buffer.clear b;
+        Web.give_buffer b
+      end
+    in
     let after_text = ref false in
     let hydrating () = (not s.islands_only) || s.depth > 0 in
+    let foreign = ref [] in
+    let namespace () = match !foreign with ns :: _ -> ns | [] -> Html in
     let marker m =
       if hydrating () then Buffer.add_string b m;
       after_text := false
     in
-    let rec go = function
+    let holding = ref 0 in
+    let use_sheet href =
+      if s.islands_only && not (List.mem href s.sheets) then begin
+        s.sheets <- href :: s.sheets;
+        if hydrating () || !holding > 0 then s.held <- sheet_link href :: s.held
+        else Buffer.add_string b (sheet_link href)
+      end
+    in
+    let rec unwrap n =
+      match sheet_of n with
+      | Some (href, body) ->
+          use_sheet href;
+          unwrap body
+      | None -> n
+    in
+    let rec go n =
+      match unwrap n with
       | Text "" -> ()
       | Text t ->
           if !after_text && hydrating () then Buffer.add_string b "<!---->";
-          Buffer.add_string b (escape ~quote:false t);
+          add_escaped b ~quote:false t;
           after_text := true
       | Fragment children -> List.iter go children
       | Hole f ->
@@ -99,25 +272,75 @@ open Base
                     inside_island = inside;
                   }
                 :: s.pending;
+              let start = Buffer.length b and outer_held = s.held in
+              s.held <- [];
+              incr holding;
               Buffer.add_string b ("<!--[" ^ id ^ "-->");
               after_text := false;
-              go loading;
+              (match go loading with
+              | () -> decr holding
+              | exception e ->
+                  decr holding;
+                  s.held <- outer_held;
+                  raise e);
               Buffer.add_string b "<!--]-->";
-              after_text := false
+              after_text := false;
+              let mine = s.held in
+              s.held <- outer_held;
+              if mine <> [] then
+                if hydrating () || !holding > 0 then s.held <- mine @ outer_held
+                else begin
+                  let region = Buffer.sub b start (Buffer.length b - start) in
+                  cut start;
+                  Buffer.add_string b (String.concat "" (List.rev mine));
+                  Buffer.add_string b region
+                end
           | _ ->
               marker "<!--[-->";
               go (body ());
               marker "<!--]-->")
-      | Template { template; parts } -> go (Template.expand template parts)
+      | Template { template; parts } ->
+          Array.iter
+            (function
+              | Raw r ->
+                  Buffer.add_string b r;
+                  after_text := false
+              | Static_text t ->
+                  if !after_text && hydrating () then Buffer.add_string b "<!---->";
+                  Buffer.add_string b t;
+                  after_text := true
+              | Child_part i -> ( match parts.(i) with Child n -> go n | Attribute _ | No_attribute -> ())
+              | Only_part i -> ( match parts.(i) with Child n -> contents [ n ] | Attribute _ | No_attribute -> ())
+              | Open (tag, attrs) ->
+                  Buffer.add_char b '<';
+                  Buffer.add_string b tag;
+                  (if needs_special tag then ignore (special tag (Template.expand_attrs parts attrs))
+                   else
+                     List.iter
+                       (function
+                         | Fixed (n, v) -> add_attr b ~literal:true ~tag n v
+                         | Part_attr i -> (
+                             match parts.(i) with
+                             | Attribute (Static (n, v)) -> add_attr b ~tag n v
+                             | Attribute (Dynamic (n, f)) -> Option.iter (add_attr b ~tag n) (f ())
+                             | Attribute (Handler _) | Child _ | No_attribute -> ()))
+                       attrs);
+                  Buffer.add_char b '>';
+                  after_text := false
+              | Subtree shape -> go (Template.expand_shape parts shape)
+              | Enter lt -> foreign := enter (namespace ()) lt :: !foreign
+              | Leave -> foreign := List.tl !foreign)
+            (ops template)
       | Catch { children; fallback; _ } -> (
-          let length = Buffer.length b and text = !after_text and saved = snapshot s in
+          let length = Buffer.length b and text = !after_text and saved = snapshot s and context = !foreign in
           try
             marker "<!--[-->";
             go (children ());
             marker "<!--]-->"
           with e ->
-            Buffer.truncate b length;
+            cut length;
             after_text := text;
+            foreign := context;
             restore s saved;
             !log_error ("Yuka.Catch: " ^ Web.exn_to_string e);
             marker "<!--[!-->";
@@ -154,6 +377,7 @@ open Base
           | Some l when direct -> Buffer.add_string b l
           | Some l -> s.queued <- l :: s.queued
           | None -> ());
+          let outermost = s.depth = 0 and start = Buffer.length b in
           Buffer.add_string b
             ("<yuka-island data-name=\"" ^ escape ~quote:true name
            ^ "\" data-id=\"" ^ id ^ "\" style=\"display:contents\""
@@ -180,6 +404,12 @@ open Base
                 raise e
           in
           Buffer.add_string b "</yuka-island>";
+          if outermost && s.held <> [] then begin
+            let island = Buffer.sub b start (Buffer.length b - start) in
+            cut start;
+            Buffer.add_string b (take_held s);
+            Buffer.add_string b island
+          end;
           Buffer.add_string b (answers_html mine);
           Buffer.add_string b
             ("<script type=\"application/json\" data-yuka-props=\"" ^ id ^ "\">"
@@ -193,65 +423,108 @@ open Base
           marker "<!--[-->";
           rows items render;
           marker "<!--]-->"
-      | Element { tag; attrs; children } ->
-          let resolved =
-            List.filter_map
+      | Element { tag; attrs; children }
+        when (match String.lowercase_ascii tag with "script" | "style" -> true | _ -> false) ->
+          let lt = String.lowercase_ascii tag in
+          let text = raw_text_children lt children in
+          let type_ =
+            List.find_map
               (function
-                | Static (name, value) -> Some (name, value)
-                | Dynamic (name, f) -> Option.map (fun v -> (name, v)) (f ())
-                | Handler _ -> None)
+                | Static (n, v) when String.lowercase_ascii n = "type" -> Some (Some v)
+                | Dynamic (n, f) when String.lowercase_ascii n = "type" -> Some (f ())
+                | _ -> None)
               attrs
           in
-          let value = List.assoc_opt "value" resolved in
-          let resolved =
-            if tag = "select" || tag = "textarea" then
-              List.filter (fun (name, _) -> name <> "value") resolved
-            else if
-              tag = "option" && value <> None && s.select_value = value
-              && not (List.mem_assoc "selected" resolved)
-            then resolved @ [ ("selected", "") ]
-            else resolved
-          in
-          let resolved =
-            match (tag, s.current) with
-            | "a", Some path
-              when (not (hydrating ()))
-                   && (match List.assoc_opt "href" resolved with
-                   | Some href -> String.equal href path
-                   | None -> false)
-                   && not (List.mem_assoc "aria-current" resolved) ->
-                resolved @ [ ("aria-current", "page") ]
-            | _ -> resolved
-          in
-          Buffer.add_char b '<';
-          Buffer.add_string b tag;
+          open_tag b tag;
           List.iter
-            (fun (name, v) ->
-              Buffer.add_char b ' ';
-              Buffer.add_string b name;
-              Buffer.add_string b "=\"";
-              Buffer.add_string b (escape ~quote:true v);
-              Buffer.add_char b '"')
-            resolved;
+            (function
+              | Static (name, v) -> add_attr b ~tag name v
+              | Dynamic (name, f) -> Option.iter (add_attr b ~tag name) (f ())
+              | Handler _ -> ())
+            attrs;
+          Buffer.add_char b '>';
+          if namespace () = Html then add_raw b ~tag:lt ~type_:(Option.join type_) text
+          else add_escaped b ~quote:false text;
+          Buffer.add_string b "</";
+          Buffer.add_string b tag;
+          Buffer.add_char b '>';
+          after_text := false
+      | Element { tag; attrs; children } ->
+          open_tag b tag;
+          let value =
+            if needs_special tag then special tag attrs
+            else begin
+                List.iter
+                  (function
+                    | Static (name, v) -> add_attr b ~tag name v
+                    | Dynamic (name, f) -> Option.iter (add_attr b ~tag name) (f ())
+                    | Handler _ -> ())
+                  attrs;
+                None
+            end
+          in
           Buffer.add_char b '>';
           after_text := false;
-          if not (Template_build.is_void tag) then begin
-            (match (tag, value) with
+          let lt = String.lowercase_ascii tag in
+          if not (Template_build.is_void lt) then begin
+            (match (lt, value) with
             | "textarea", Some v ->
                 if String.length v > 0 && v.[0] = '\n' then
                   Buffer.add_char b '\n';
-                Buffer.add_string b (escape ~quote:false v)
+                add_escaped b ~quote:false v
             | "select", _ ->
                 let outer = s.select_value in
                 s.select_value <- value;
-                contents children;
+                foreign := enter (namespace ()) lt :: !foreign;
+                (match contents children with
+                | () -> foreign := List.tl !foreign
+                | exception e ->
+                    foreign := List.tl !foreign;
+                    raise e);
                 s.select_value <- outer
+            | ("svg" | "math" | "foreignobject"), _ ->
+                foreign := enter (namespace ()) lt :: !foreign;
+                (match contents children with
+                | () -> foreign := List.tl !foreign
+                | exception e ->
+                    foreign := List.tl !foreign;
+                    raise e)
             | _ -> contents children);
             Buffer.add_string b "</";
             Buffer.add_string b tag;
             Buffer.add_char b '>';
             after_text := false
           end
+    and special tag attrs =
+      let lt = String.lowercase_ascii tag in
+      let resolved =
+        List.filter_map
+          (function
+            | Static (name, value) -> Some (name, value)
+            | Dynamic (name, f) -> Option.map (fun v -> (name, v)) (f ())
+            | Handler _ -> None)
+          attrs
+      in
+      let value = List.assoc_opt "value" resolved in
+      let resolved =
+        if lt = "select" || lt = "textarea" then List.filter (fun (name, _) -> name <> "value") resolved
+        else if lt = "option" && value <> None && s.select_value = value && not (List.mem_assoc "selected" resolved)
+        then resolved @ [ ("selected", "") ]
+        else resolved
+      in
+      let resolved =
+        match (lt, s.current) with
+        | "a", Some path
+          when (not (hydrating ()))
+               && (match List.assoc_opt "href" resolved with
+                  | Some href -> String.equal href path
+                  | None -> false)
+               && not (List.mem_assoc "aria-current" resolved) ->
+            resolved @ [ ("aria-current", "page") ]
+        | _ -> resolved
+      in
+      List.iter (fun (name, v) -> add_attr b ~tag name v) resolved;
+      value
     and contents = function
       | [ Hole f ] -> go (f ())
       | [ Each { items; key = _; equal = _; render } ] -> rows items render
@@ -260,7 +533,7 @@ open Base
      fun items render ->
       List.iter
         (fun item ->
-          let n = render item in
+          let n = unwrap (render item) in
           if Template.single_element n then go n
           else begin
             marker "<!--[-->";
@@ -281,8 +554,15 @@ open Base
     | () -> restore ()
     | exception e ->
         restore ();
+        release ();
         raise e);
-    Buffer.contents b
+    if s.held <> [] then begin
+      s.queued <- s.held @ s.queued;
+      s.held <- []
+    end;
+    let html = Buffer.contents b in
+    release ();
+    html
 
   let render_html build = print (session ~streaming:false ~islands_only:false) build
 

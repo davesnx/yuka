@@ -6,7 +6,7 @@ let setup () : unit =
   [%mel.raw
     {|(function () {
   const { JSDOM } = require("jsdom");
-  const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only" });
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "outside-only", url: "http://localhost/" });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
 })()|}]
@@ -551,7 +551,7 @@ let await_fails () =
   dispose2 ()
 
 let await_hydrates_settled () =
-  let a = Async.resolved 3 in
+  let a = Async.return 3 in
   let c = container (server (await_tree a)) in
   check "server html" "<div>a<!--[--><b>3</b><!--]-->b</div>" (html c);
   let root = first_child c in
@@ -1199,8 +1199,364 @@ let mismatch_log () =
     {|yuka: hydration mismatch in island T.Island at section > div > p:2: expected "z", found "y"|}
     logged
 
+let head_sheets : unit -> string =
+  [%mel.raw
+    {|function () {
+  return Array.from(document.head.querySelectorAll("link[data-yuka-css]")).map(function (l) { return l.getAttribute("href") }).join(",")
+}|}]
+
+let clear_sheets : unit -> unit =
+  [%mel.raw {|function () { delete document.__yukaSheets; document.querySelectorAll("link[data-yuka-css]").forEach(function (l) { l.remove() }) }|}]
+
+let css_render () =
+  clear_sheets ();
+  let x = stylesheet "/_yuka/css/x.css" in
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div [] [ use_css x (span [ text "a" ]); use_css x (span [ text "b" ]) ])
+  in
+  check "one link in the head" "/_yuka/css/x.css" (head_sheets ());
+  check "no link in the tree" "<div><span>a</span><span>b</span></div>" (html c);
+  dispose ()
+
+let count_sheets : string -> int =
+  [%mel.raw {|function (href) { return Array.from(document.querySelectorAll("link[data-yuka-css]")).filter(function (l) { return l.getAttribute("href") === href }).length }|}]
+
+let css_present () =
+  clear_sheets ();
+  let x = stylesheet "/_yuka/css/x.css" and y = stylesheet "/_yuka/css/y.css" in
+  let c = container {|<link rel="stylesheet" href="/_yuka/css/x.css" data-yuka-css><div id="t"></div>|} in
+  let dispose =
+    Yuka.Client.render (as_element (query c "#t")) (fun () -> div [] [ use_css x (span [ text "a" ]); use_css y (span [ text "b" ]) ])
+  in
+  check "x: the link of the server is the only one" "1" (ints (count_sheets "/_yuka/css/x.css"));
+  check "y: added to the head" "/_yuka/css/y.css" (head_sheets ());
+  dispose ()
+
+let count_queries : (unit -> unit) -> int =
+  [%mel.raw
+    {|function (f) {
+  var d = document, saved = d.querySelectorAll, n = 0;
+  d.querySelectorAll = function (s) { n++; return saved.call(d, s); };
+  try { f(); } finally { d.querySelectorAll = saved; }
+  return n;
+}|}]
+
+let css_no_scan () =
+  clear_sheets ();
+  let x = stylesheet "/_yuka/css/x.css" in
+  let c = container "" in
+  let n =
+    count_queries (fun () ->
+        let dispose =
+          Yuka.Client.render (as_element c) (fun () ->
+              div [] (List.init 20 (fun i -> use_css x (span [ text (ints i) ]))))
+        in
+        dispose ())
+  in
+  check "the document is scanned once, not on each use" "1" (ints n)
+
+let apply_stream : string -> string -> string -> unit =
+  [%mel.raw
+    {|function (fill_script, shell, chunk) {
+  var code = fill_script.replace(/^<script>/, "").replace(/<\/script>$/, "");
+  new Function(code)();
+  document.__yukaFill = window.__yukaFill;
+  var host = document.createElement("div");
+  host.id = "stream";
+  host.innerHTML = shell;
+  document.body.appendChild(host);
+  var at = chunk.indexOf("<script>");
+  var t = document.createElement("div");
+  t.innerHTML = chunk.slice(0, at);
+  while (t.firstChild) document.body.appendChild(t.firstChild);
+  var id = /__yukaFill\("([^"]*)"\)/.exec(chunk)[1];
+  window.__yukaFill(id);
+}|}]
+
+let css_loading_fill () =
+  clear_sheets ();
+  let x = stylesheet "/_yuka/css/x.css" in
+  let a, resolve, _ = Async.make () in
+  let chunks = ref [] in
+  let write c =
+    chunks := !chunks @ [ c ];
+    Async.return ()
+  in
+  let never _ =
+    let p, _, _ = Async.make () in
+    p
+  in
+  ignore
+    (Private.stream ~sleep:never ~write (fun () ->
+         div []
+           [ Await.make ~async:a ~loading:(use_css x (span [ text "L" ]))
+               ~children:(fun n -> use_css x (span [ text (ints n) ]))
+               () ]));
+  resolve 1;
+  let shell = List.nth !chunks 1 and fill = List.nth !chunks 2 in
+  apply_stream Private.fill_script shell fill;
+  check "filled" "1" (text_content (query (body ()) "#stream"));
+  check "the link survives the fill" "1" (ints (count_sheets "/_yuka/css/x.css"));
+  set_html (query (body ()) "#stream") ""
+
+let css_hydrate_rows () =
+  clear_sheets ();
+  let x = stylesheet "/_yuka/css/x.css" in
+  let tree () =
+    lower "ul" [] [ each ~key:Fun.id (fun () -> [ "a"; "b" ]) (fun k -> use_css x (li k [ text k ])) ]
+  in
+  let c = container (Private.render_html (fun () -> Private.node (tree ()))) in
+  let server_html = html c in
+  let a = query c "[data-key=a]" in
+  let dispose = Yuka.Client.hydrate (as_element c) tree in
+  check "rows adopted as printed" server_html (html c);
+  same "row a" a (query c "[data-key=a]");
+  check "the client adds the link" "/_yuka/css/x.css" (head_sheets ());
+  dispose ()
+
+let client_urls () =
+  let url = State.make "/ok" in
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div []
+          [
+            lower "a" [ hole_attr "href" (fun () -> Some (State.get url)) ] [ text "a" ];
+            lower "iframe" [ attr "src" "java\tscript:alert(1)" ] [];
+            lower "a" [ attr "title" "javascript:x" ] [ text "b" ];
+          ])
+  in
+  let first = html c in
+  State.set url " JaVaScRiPt:alert(1)";
+  let second = html c in
+  State.set url "\000javascript:alert(1)";
+  let third = html c in
+  State.set url "https://example.com/";
+  let fourth = html c in
+  check "safe first" {|<div><a href="/ok">a</a><iframe src="about:blank#blocked"></iframe><a title="javascript:x">b</a></div>|} first;
+  check "blocked in a hole" {|<div><a href="about:blank#blocked">a</a><iframe src="about:blank#blocked"></iframe><a title="javascript:x">b</a></div>|} second;
+  check "control character" {|<div><a href="about:blank#blocked">a</a><iframe src="about:blank#blocked"></iframe><a title="javascript:x">b</a></div>|} third;
+  check "safe again" {|<div><a href="https://example.com/">a</a><iframe src="about:blank#blocked"></iframe><a title="javascript:x">b</a></div>|} fourth;
+  dispose ()
+
+let style_hole_hydrates () =
+  let c = State.make "red" in
+  let tree () = div [] [ lower "style" [] [ hole (fun () -> text ("a{color:" ^ State.get c ^ "}</style>")) ] ] in
+  let box = container (server (tree ())) in
+  let before = html box in
+  let text_node = (child_nodes (query box "style")).(0) in
+  capture_warnings ();
+  let dispose = Yuka.Client.hydrate (as_element box) tree in
+  check "no hydration mismatch" "" (warnings ());
+  same "text node kept" text_node (child_nodes (query box "style")).(0);
+  State.set c "blue";
+  check "server html" {|<div><style>a{color:red}<\/style></style></div>|} before;
+  check "one text node" "1" (ints (Array.length (child_nodes (query box "style"))));
+  check "updated" "a{color:blue}</style>" (text_content (query box "style"));
+  dispose ()
+
+let client_script_children () =
+  let box = container "" in
+  match Yuka.Client.render (as_element box) (fun () -> lower "script" [] [ text "a"; text "b" ]) with
+  | dispose ->
+      dispose ();
+      raise (Cases.Failed "two texts in a script were accepted")
+  | exception Invalid_argument _ -> ()
+
+let client_url_case () =
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div []
+          [
+            lower "a" [ attr "HREF" "javascript:alert(1)" ] [];
+            lower "img" [ attr "Src" "data:image/png;base64,iVBORw0KGgo=" ] [];
+            lower "iframe" [ url_attr "iframe" "SRC" "data:text/html,x" ] [];
+          ])
+  in
+  check "case and data" {|<div><a href="about:blank#blocked"></a><img src="data:image/png;base64,iVBORw0KGgo="><iframe src="about:blank#blocked"></iframe></div>|} (html c);
+  dispose ();
+  match attr_unchecked "FormAction" "/x" with
+  | _ -> raise (Cases.Failed "attr_unchecked took a URL name")
+  | exception Js.Exn.Error _ -> ()
+
+let client_raw_text () =
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () -> lower "style" [] [ text "a > b { color: red }" ])
+  in
+  check "style text node is raw" "a > b { color: red }" (text_content (query c "style"));
+  dispose ()
+
+let refused name f =
+  match f () with
+  | _ -> raise (Cases.Failed (name ^ ": accepted"))
+  | exception Invalid_argument _ -> ()
+  | exception Js.Exn.Error _ -> ()
+
+let client_attribute_names () =
+  List.iter
+    (fun name ->
+      refused ("attr " ^ name) (fun () -> attr name "x");
+      refused ("url_attr " ^ name) (fun () -> url_attr "a" name "x");
+      refused ("hole_attr " ^ name) (fun () -> hole_attr name (fun () -> None));
+      refused ("attr_unchecked " ^ name) (fun () -> attr_unchecked name "x");
+      refused ("hole_attr_unchecked " ^ name) (fun () -> hole_attr_unchecked name (fun () -> None)))
+    [ "href\t"; "href "; "x onclick=alert(1)"; ""; "a\"b"; "a/b"; "a=b"; "a<b"; "a>b"; "a'b"; "a\x01b"; "a\x7fb" ]
+
+let client_srcdoc () =
+  let v = State.make "<script>alert(1)</script>" in
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div []
+          [
+            lower "iframe" [ attr "srcdoc" "<script>alert(1)</script>" ] [];
+            lower "IFRAME" [ hole_attr "SrcDoc" (fun () -> Some (State.get v)) ] [];
+          ])
+  in
+  check "srcdoc is empty" {|<div><iframe srcdoc=""></iframe><iframe srcdoc=""></iframe></div>|} (html c);
+  State.set v "<b>";
+  check "still empty" {|<div><iframe srcdoc=""></iframe><iframe srcdoc=""></iframe></div>|} (html c);
+  dispose ();
+  refused "srcdoc unchecked" (fun () -> attr_unchecked "srcdoc" "x")
+
+let client_script_src () =
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div []
+          [
+            lower "script" [ url_attr "script" "src" "data:text/javascript,alert(1)" ] [];
+            lower "svg" []
+              [
+                lower "script" [ url_attr "script" "href" "data:text/javascript,alert(1)" ] [];
+                lower "script" [ url_attr "script" "xlink:href" "javascript:alert(1)" ] [];
+              ];
+          ])
+  in
+  check "script sources" {|<div><script src="about:blank#blocked"></script><svg><script href="about:blank#blocked"></script><script xlink:href="about:blank#blocked"></script></svg></div>|} (html c);
+  dispose ()
+
+let client_animation_names () =
+  let matrix = "0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0 0 0 1 0" in
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        lower "svg" []
+          [
+            lower "feColorMatrix" [ attr_unchecked "values" matrix ] [];
+            lower "feColorMatrix" [ attr "values" matrix ] [];
+            lower "p" [ hole_attr_unchecked "to" (fun () -> Some "a") ] [];
+            lower "animate" [ url_attr "animate" "values" "javascript:alert(1)" ] [];
+            lower "set" [ attr "to" "javascript:alert(1)" ] [];
+          ])
+  in
+  check "values outside animations"
+    (Printf.sprintf {|<svg><feColorMatrix values="%s"></feColorMatrix><feColorMatrix values="%s"></feColorMatrix><p to="a"></p><animate values="about:blank#blocked"></animate><set to="about:blank#blocked"></set></svg>|} matrix matrix)
+    (html c);
+  dispose ()
+
+let client_hand_written_template () =
+  let t = template_of_shape Template.(element "a" [ fixed "href" "javascript:alert(1)"; fixed "title" "javascript:x" ] []) in
+  check "client-only render" {|<a href="about:blank#blocked" title="javascript:x"></a>|}
+    (render_html (fun () -> Template.instance t [||]));
+  let t = template_of_shape Template.(element "iframe" [ fixed "SRCDOC" "<script>alert(1)</script>" ] []) in
+  check "srcdoc" {|<iframe srcdoc=""></iframe>|} (render_html (fun () -> Template.instance t [||]));
+  refused "a bad name" (fun () -> template_of_shape Template.(element "a" [ fixed "x onclick=alert(1)" "" ] []))
+
+let client_tag_names () =
+  List.iter
+    (fun tag ->
+      refused ("render " ^ tag) (fun () -> render_html (fun () -> lower tag [] []));
+      refused ("render in svg " ^ tag) (fun () -> render_html (fun () -> lower "svg" [] [ lower tag [] [] ]));
+      refused ("template_of_shape " ^ tag) (fun () -> template_of_shape Template.(element "div" [] [ element tag [] [] ])))
+    [ "img src=x onerror=alert(1)"; "x><script>alert(1)</script"; "svg\x0c"; "" ];
+  check "valid tags" {|<my-widget-2></my-widget-2>|} (render_html (fun () -> lower "my-widget-2" [] []))
+
+let client_event_names () =
+  List.iter
+    (fun name ->
+      refused ("attr " ^ name) (fun () -> attr name "alert(1)");
+      refused ("url_attr " ^ name) (fun () -> url_attr "img" name "alert(1)");
+      refused ("hole_attr " ^ name) (fun () -> hole_attr name (fun () -> None));
+      refused ("url_hole_attr " ^ name) (fun () -> url_hole_attr "img" name (fun () -> None));
+      refused ("attr_unchecked " ^ name) (fun () -> attr_unchecked name "alert(1)");
+      refused ("hole_attr_unchecked " ^ name) (fun () -> hole_attr_unchecked name (fun () -> None)))
+    [ "onfocus"; "onerror"; "ONCLICK"; "onbegin" ]
+
+let client_base_href () =
+  let v = State.make "https://evil.example/" in
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div []
+          [
+            lower "base" [ url_attr "base" "href" "https://evil.example/" ] [];
+            lower "base" [ url_hole_attr "base" "HREF" (fun () -> Some (State.get v)) ] [];
+          ])
+  in
+  check "base href is empty" {|<div><base href=""><base href=""></div>|} (html c);
+  State.set v "/x/";
+  check "still empty" {|<div><base href=""><base href=""></div>|} (html c);
+  dispose ();
+  check "a hand-written template" {|<base href="">|}
+    (render_html (fun () -> Template.instance (template_of_shape Template.(element "base" [ fixed "href" "/app/" ] [])) [||]))
+
+let client_sink_urls () =
+  let v = State.make "https://evil.example/" in
+  let t = template_of_shape Template.(element "iframe" [ part_attr 0 ] []) in
+  let c = container "" in
+  let dispose =
+    Yuka.Client.render (as_element c) (fun () ->
+        div []
+          [
+            lower "base" [ hole_attr "href" (fun () -> Some (State.get v)) ] [];
+            lower "iframe" [ attr "src" "data:text/html,<script>alert(1)</script>" ] [];
+            lower "script" [ attr "src" "data:text/javascript,alert(1)" ] [];
+            lower "img" [ attr "src" "data:image/png;base64,iVBORw0KGgo=" ] [];
+            lower "a" [ attr "href" "data:text/html,x" ] [];
+            Template.instance t [| Template.attribute (attr "src" "data:text/html,x") |];
+          ])
+  in
+  let expected =
+    {|<div><base href=""><iframe src="about:blank#blocked"></iframe><script src="about:blank#blocked"></script><img src="data:image/png;base64,iVBORw0KGgo="><a href="about:blank#blocked"></a><iframe src="about:blank#blocked"></iframe></div>|}
+  in
+  check "the element decides" expected (html c);
+  State.set v "/x/";
+  check "base href stays empty" expected (html c);
+  dispose ()
+
+let client_raw_text_namespaces () =
+  List.iter
+    (fun (name, tree) ->
+      refused name (fun () -> render_html tree);
+      refused ("server: " ^ name) (fun () -> server (tree ())))
+    [
+      ("two texts in svg > style", fun () -> lower "svg" [] [ lower "style" [] [ text "a"; text "b" ] ]);
+      ("an element in math > script", fun () -> lower "math" [] [ lower "script" [] [ lower "b" [] [] ] ]);
+      ("two texts in SCRIPT", fun () -> lower "SCRIPT" [] [ text "a"; text "b" ]);
+    ]
+
 let all =
   [
+    ("client: attribute names are refused", client_attribute_names);
+    ("client: srcdoc is empty", client_srcdoc);
+    ("client: script src and href", client_script_src);
+    ("client: values, to, from and by outside animations", client_animation_names);
+    ("client: hand-written templates are checked", client_hand_written_template);
+    ("client: script and style take one text in every namespace", client_raw_text_namespaces);
+    ("client: tag names are refused", client_tag_names);
+    ("client: event handler names are refused", client_event_names);
+    ("client: base href is empty", client_base_href);
+    ("client: URL checks with the element known at the sink", client_sink_urls);
+    ("client: URL attributes are checked", client_urls);
+    ("client: style text", client_raw_text);
+    ("client: URL names in any case; data: kept on images", client_url_case);
+    ("client: a style hole hydrates as one text node and updates", style_hole_hydrates);
+    ("client: script takes one text or one hole", client_script_children);
     ("dom hydration mismatch log", mismatch_log);
     ("dom template select value", template_select_value);
     ("dom template parser changes", parser_changes);
@@ -1223,6 +1579,11 @@ let all =
     ("dom keyed list shuffle", keyed_list_shuffle);
     ("dom adjacent and empty texts hydrate", adjacent_texts_hydrate);
     ("dom hydrate server output", hydrate_server_output);
+    ("css: two uses add one link", css_render);
+    ("css: a link already in the document is kept", css_present);
+    ("css: hydrate rows that use a sheet", css_hydrate_rows);
+    ("css: a link of a loading part survives the fill", css_loading_fill);
+    ("css: uses do not scan the document", css_no_scan);
     ("dom await swaps", await_swaps);
     ("dom await fails", await_fails);
     ("dom await hydrates settled", await_hydrates_settled);

@@ -125,7 +125,7 @@ module Async : sig
   (** A pending value and its resolve and fail functions. It settles once;
       later calls are ignored. *)
 
-  val resolved : 'a -> 'a t
+  val return : 'a -> 'a t
   (** A value that is already [Done]. *)
 
   val failed : string -> 'a t
@@ -273,11 +273,54 @@ val fragment : 'kind element list -> 'kind element
 
 val lower : string -> 'kind attribute list -> 'kind element list -> 'kind element
 (** [lower tag attributes children]: an HTML element. The ppx makes it from
-    [<tag ...>]. *)
+    [<tag ...>]. [tag] is a letter followed by letters, digits and [-],
+    else [Invalid_argument] when the server prints it (the DOM refuses it in
+    the browser). A [script] or [style] element (any case) takes no child,
+    one {!text} or one {!hole} that gives a text, else [Invalid_argument]
+    (server and client); the ppx joins the texts of [<script>] and
+    [<style>] into one. In HTML the server prints that text as written (no
+    HTML escaping), with every [</] printed as [<\/] and, in a JavaScript
+    [script], [<!--] as [<\!--]; in a [script] of another [type] (JSON,
+    import map, template), every [<] is printed as [\u003c]. Inside [svg]
+    and [math] (but not in the [foreignObject] of an [svg]), and inside
+    [select], the text is escaped. *)
 
 val attr : string -> string -> 'kind attribute
 (** [attr name value]: an attribute with a fixed value. The server escapes
-    the value. *)
+    the value. URL check, for every attribute the server prints and the
+    browser sets, with the element: the value of a URL attribute ([href], [src], [action],
+    [formaction], [xlink:href], [poster], [cite], [data], [background],
+    [longdesc], [manifest], [codebase], [icon], any case; [values], [to],
+    [from], [by] of SVG animations) is read as the browser does (leading
+    spaces and control characters dropped, tabs and newlines dropped, any
+    case). A [javascript:] or [vbscript:] URL becomes
+    ["about:blank#blocked"]; so does a [data:] URL where it would load or
+    open a document ([href] of [a], [area] and [use], [action],
+    [formaction], [xlink:href], [src] of [iframe], [frame], [embed] and
+    [object], [data] of [object]). A [data:] image or media URL stays. The server logs the
+    first block with {!Server.log_error}; a dev build logs the first one in
+    the console. [data:] is also blocked on [src] of [script] and [href] of
+    [script]. [srcdoc] of [iframe] and [href] of
+    [base] become [""] and are logged the same way; only a literal one in
+    [.mlx] is kept. A [name] that is empty, starts with [on] (any case:
+    use {!on}), or has a space, a control character, a quote, [<], [>], [/]
+    or [=] raises [Invalid_argument] (in the browser here, on the server
+    when printed). *)
+
+(**/**)
+
+val attr_unchecked : string -> string -> 'kind attribute
+val hole_attr_unchecked : string -> (unit -> string option) -> client attribute
+(** For the ppx, for names it proved are not URL attributes. They raise on a
+    URL attribute name, [srcdoc], or a name that {!attr} refuses (an [on]
+    name too). *)
+
+val url_attr : string -> string -> string -> 'kind attribute
+val url_hole_attr : string -> string -> (unit -> string option) -> client attribute
+(** For the ppx: [url_attr tag name value] is {!attr} that knows the
+    element. *)
+
+(**/**)
 
 val hole : (unit -> client element) -> client element
 (** A part that changes after the first render. The function runs once; it
@@ -286,7 +329,8 @@ val hole : (unit -> client element) -> client element
 
 val hole_attr : string -> (unit -> string option) -> client attribute
 (** An attribute whose value changes. [None] removes the attribute. On the
-    client, [value], [checked] and [selected] are set as properties. *)
+    client, [value], [checked] and [selected] are set as properties. A URL
+    attribute gets the check of {!attr} on each value. *)
 
 val slot : slot -> client element
 (** Puts a slot where the content goes. *)
@@ -312,11 +356,14 @@ module Template : sig
   (** The child at this place is part [i], made with [child]. *)
 
   val fixed : string -> string -> attr
-  (** [fixed name value]: an attribute with a fixed value. *)
+  (** [fixed name value]: an attribute with a fixed value, checked by
+      {!Yuka.template_of_shape}. *)
 
   val part_attr : int -> attr
   (** The attribute at this place is part [i], made with [attribute] or
       [attribute_option]. *)
+
+  (**/**)
 
   val make :
     shape ->
@@ -326,10 +373,13 @@ module Template : sig
     attrs:int array ->
     values:(int * string) array ->
     t
-  (** [make shape ~html ~walk ~kids ~attrs ~values]: the ppx computes all
-      arguments but [shape] from [shape] at build time. [html] is the HTML of
-      the shape without its parts; the other arguments are the paths from the
-      template root to its parts. The ppx writes this call. *)
+  (** [make shape ~html ~walk ~kids ~attrs ~values]: for the ppx only, which
+      computes all arguments but [shape] from [shape] at build time and
+      checks the fixed attributes. The browser puts [html] in the page as
+      given and the server prints a fixed [srcdoc] or [base] [href] as
+      given, so a template written by hand uses {!Yuka.template_of_shape}. *)
+
+  (**/**)
 
   val child : 'kind element -> 'kind part
   (** The value of a {!val-part}. *)
@@ -342,10 +392,15 @@ module Template : sig
 
   val instance : t -> 'kind part array -> 'kind element
   (** The tree of [t] with its parts filled in. It prints and hydrates as the
-      same tree made with [lower]. Fresh client creation parses [html] of
-      [make] once, clones it and goes to each part with the paths of
-      [make]. *)
+      same tree made with [lower]. Fresh client creation parses the HTML of
+      the template once, clones it and goes to each part with its paths. *)
 end
+
+val template_of_shape : Template.shape -> Template.t
+(** A template written by hand: checks the tag names and the fixed
+    attributes (names, and URLs, [srcdoc] and [base] [href] as {!attr} does,
+    with the element known) and computes its HTML and the paths to its
+    parts. Raises [Invalid_argument] on a bad tag or attribute name. *)
 
 module Slot : sig
   val make : server element -> slot
@@ -365,6 +420,17 @@ module Await : sig
       a hole over [Async.watch]. On the server it is printed as a hole; see
       DESIGN.md. *)
 end
+
+val suspend :
+  loading:server element ->
+  ?failed:(string -> server element) ->
+  server element Async.t ->
+  server element
+(** Shows [loading] until the element is settled, then the element, or
+    [failed message] (default: nothing). It streams as [<Yuka.Await>] does.
+    Build the argument with [Async.map (fun data -> <View data />) fetch].
+    Server only: in an island, use [<Yuka.Await>], which builds the element
+    in the island's owner. *)
 
 module Catch : sig
   val make :
@@ -458,6 +524,23 @@ val each :
 (** A keyed list. The list function is tracked as a hole. An item whose key
     stays keeps its DOM nodes; it renders again when [equal] says its value
     changed. Default [equal]: identity, as in {!State.make}. *)
+
+type stylesheet
+(** A CSS file of a module, made by [module Css = [%yuka.css "file.css"]].
+    The ppx gives [Css.stylesheet] and one [string] per class of the file,
+    [Css.row] for [.row], with a name scoped to the file. *)
+
+val stylesheet : string -> stylesheet
+(** For generated code: the sheet served at this URL. A top-level value, so
+    that a client bundle does not keep {!Private}. *)
+
+val use_css : stylesheet -> 'k element -> 'k element
+(** [use_css sheet element] is [element] with [sheet] in the page. On the
+    server, the page gets [<link rel="stylesheet">] once, before the first
+    element that uses it; the sheets of an island are printed before its
+    [<yuka-island>]. In the browser, a [link] is added to [<head>] if the
+    document has none for this sheet. The ppx calls it in every function
+    named [make] that comes after [[%yuka.css]] in the same file. *)
 
 module Client : sig
   type entry
@@ -620,6 +703,180 @@ module Remote : sig
       gets the change on top. The result is the [Async] of [run ()]. *)
 end
 
+module Topic : sig
+  (** A kind of live state ({!Live}): a name, the codec of its key and the
+      codec of its state. One topic has one state per key. *)
+
+  type ('k, 's) t
+
+  val declare : name:string -> key:'k Codec.t -> state:'s Codec.t -> ('k, 's) t
+  (** The server and the client must declare it with the same name and
+      codecs. *)
+
+  val name : (_, _) t -> string
+end
+
+module Live : sig
+  (** Server state that the server pushes to the page over one WebSocket
+      ([GET /_yuka/live]) when it changes. Each message is the full state of
+      one key. The server side is {!Server.Live}. *)
+
+  type 's t
+
+  val use : ('k, 's) Topic.t -> (unit -> 'k) -> 's t
+  (** Subscribes to the state of the key that the function returns, and
+      again when a State that the function reads changes the key. Call it
+      in a component body; the subscription ends when its owner is disposed.
+
+      - In a server render it reads the state (the current one, else the
+        topic's loader) and, inside an island, writes it in the page with
+        a CSRF token for the socket; the client starts from it with no
+        wait. A page that has such a use holds a per-session token, so its
+        route must not use a shared cache.
+      - In the browser, one socket serves every use of the page. It opens
+        on the first use and closes 2 s after the last one ends.
+      - The status is [Loading None] until the first state, then [Ready].
+        When the socket closes it is [Ready { stale = true }] (or
+        [Loading None] with no data) while the client reconnects, after
+        250 ms, 500 ms, 1 s, 2 s, 4 s, then every 5 s (half to all of each
+        delay, at random), or when the browser comes back online. Each
+        reconnect gets the full state again.
+      - [Failed]: the server refused the key ([Forbidden], [Not_found],
+        [Rejected] from the loader, [Server]); this use does not subscribe
+        again. An unsupported protocol gives [Protocol] to every use.
+      - Token: the client keeps the newest token it saw (from the page, the
+        server [hello] and each [pong]). When the server refuses it (an
+        expired token), the client gets a fresh one once from
+        [GET /_yuka/csrf] and connects again; if that fails too, every use
+        is [Failed Forbidden] until a new use (after a navigation) connects
+        again with the token of its page. *)
+
+  val status : 's t -> 's Status.t
+  (** Tracked read, with the pending {!mutate} changes applied. *)
+
+  val mutate : 's t -> ('s -> 's) -> (unit -> 'r Async.t) -> 'r Async.t
+  (** [mutate t change run] shows [change] at once and calls [run ()],
+      which should call an action that publishes the new state. When it
+      fails, the change is removed. When it succeeds, the change stays until
+      the server confirms, on the socket, that every state it had for this
+      subscription when the answer arrived was sent: the published state
+      then holds the change, in whatever order the HTTP answer and the
+      socket message arrived. While the socket is down, the confirmation
+      comes after the reconnect. *)
+end
+
+module Form : sig
+  (** Forms that post with no JavaScript and submit through {!Action.call}
+      in an island. [[@@deriving form]] on a record writes the field type,
+      the field names and a [('i, 'f) t]; the same decoder runs on the
+      server and in the browser. *)
+
+  type 'f errors = ('f option * string) list
+  (** [None] is an error for the whole form. *)
+
+  type 'a kind
+  (** How one field reads from the posted strings and writes back. *)
+
+  val string : string kind
+  (** The first value; ["Missing"] when the field is absent. *)
+
+  val int : int kind
+  (** ["Not a whole number"] when it does not parse. *)
+
+  val float : float kind
+  val bool : bool kind
+  (** A checkbox: present is [true], absent is [false]. *)
+
+  val option : 'a kind -> 'a option kind
+  (** Absent or empty is [None]. *)
+
+  val list : 'a kind -> 'a list kind
+  (** Every value of the field, in order. *)
+
+  val custom : (string -> 'a option) -> ('a -> string) -> 'a kind
+  (** ["Not valid"] when [of_string] gives [None]. *)
+
+  type ('i, 'f) t
+  (** The fields of a form: decode, encode and names. *)
+
+  type ('i, 'o, 'f) action = ('i, ('o, 'f errors) result, [ `Mutation ]) Action.t
+
+  type 'f decoding
+
+  val fields :
+    names:('f * string) list ->
+    decode:('f decoding -> ('i, 'f errors) result) ->
+    encode:('i -> (string * string) list) ->
+    ('i, 'f) t
+  (** Used by the code that [[@@deriving form]] writes. *)
+
+  val field : 'f decoding -> 'f -> string -> 'a kind -> 'a option
+  val get : 'a option -> 'a
+  val finish : 'f decoding -> (unit -> 'i) -> ('i, 'f errors) result
+  val put : string -> 'a kind -> 'a -> (string * string) list
+
+  val decode : ('i, 'f) t -> (string * string) list -> ('i, 'f errors) result
+  (** Every field error, in field order. *)
+
+  val encode : ('i, 'f) t -> 'i -> (string * string) list
+  val name : ('i, 'f) t -> 'f -> string
+
+  val action :
+    name:string ->
+    fields:('i, 'f) t ->
+    output:'o Codec.t ->
+    ('i, ('o, 'f errors) result, [ `Mutation ]) Action.t
+  (** An action whose input is a form: {!Action.call} sends the encoded
+      fields; the answer is [Ok o] or the field errors. *)
+
+  type ('o, 'f) form
+  (** What the children of {!make} get. *)
+
+  val value : ('o, 'f) form -> 'f -> string
+  (** The value sent for the field when the page answers a failed post
+      (422), else [""]. *)
+
+  val error : ('o, 'f) form -> 'f -> string option
+  (** Tracked read of the first error of the field. *)
+
+  val error_view : ('o, 'f) form -> 'f -> (string -> 'k element) -> 'k element
+  (** A hole: the view of the field's error, or nothing. *)
+
+  val form_errors : ('o, 'f) form -> string list
+  val form_error_view : ('o, 'f) form -> (string -> 'k element) -> 'k element
+  (** The errors for the whole form. *)
+
+  val pending : ('o, 'f) form -> bool
+  (** Tracked: true while an island submit waits for its answer. Read it in
+      a hole ([Yuka.hole]); read in the children directly, it renders the
+      enclosing component again, with a new form. *)
+
+  val make :
+    action:('i, ('o, 'f errors) result, [ `Mutation ]) Action.t ->
+    ?key:string ->
+    ?run:('i -> ('o, 'f errors) result Async.t) ->
+    ?on_ok:('o -> unit) ->
+    children:(('o, 'f) form -> 'k element) ->
+    unit ->
+    'k element
+  (** [<Yuka.Form action>(fun form -> ...)</Yuka.Form>]: a
+      [<form method="post">] with no [action] attribute (it posts to the
+      page URL) and a hidden [_yuka_action] field, so it works with no
+      JavaScript. Give [key] to tell apart two forms of one action on a
+      page: after a failed post (422) only the form with the posted key
+      shows the sent values and errors. In an island, they stay for the
+      life of that [<form>] element (a new render of the form shows them
+      again) until a submit in the browser. In an island, a submit is handled
+      in the browser: the fields (with the submit button's [name] and
+      [value]) are decoded first (an error shows at once, with no request),
+      then [run input] (default: the action call) runs while [pending] is
+      true; field errors show, and on [Ok o] [on_ok o] runs, or else the page
+      follows the server's [redirect] (with [run], the page URL) with a
+      client navigation, as a post with no JavaScript does. A [redirect] to
+      another origin is not followed: it shows as a form error. Raises
+      [Invalid_argument] when [action] is not from {!val-action}. *)
+end
+
 module Browser : sig
   val on_window : string -> (Event.t -> unit) -> unit
   (** Listens on [window] until the current owner is disposed. Browser only:
@@ -628,7 +885,9 @@ module Browser : sig
   val navigate : string -> unit
   (** Loads the URL. After [mount] with navigation (the default), it is a
       client navigation, as a click on a link; see {!mount}. Otherwise it
-      does [location.assign url]. *)
+      does [location.assign url]. A [javascript:], [vbscript:] or [data:]
+      URL (read as {!attr} reads a URL) does nothing; a dev build logs the
+      first one. *)
 
   val focus : string -> unit
   (** Focuses the element with this id. *)
@@ -705,6 +964,15 @@ module Private : sig
   (** The [walk], [kids], [attrs] and [values] given to [Template.make]. *)
 
   val node : 'kind element -> node
+
+  val dev_events :
+    state:(unit -> string) -> sleep:(float -> unit Async.t) -> (string -> unit Async.t) -> unit Async.t
+  (** The body of [/_yuka/dev] for a state function (tests). *)
+
+  val dev_script : string -> string
+  (** The script that a page gets with [YUKA_DEV=1], for the state JSON
+      given (tests). *)
+
   val element : node -> 'kind element
 
   val owned : (unit -> 'a) -> 'a * (unit -> unit)
@@ -839,6 +1107,14 @@ module Private : sig
 
   val import_map : url:string -> string list -> (string * string) list
 
+  val set_csrf : session -> (unit -> string) -> unit
+  val reset_live : unit -> unit
+
+  val set_form :
+    session -> string * string * (string * string) list * (string option * string) list -> unit
+  (** The form state of a failed post: action name, form key, sent fields,
+      errors by field name. *)
+
   val query : string -> (string * string) list
   (** The decoded query pairs of a request target, as the cycle reads them
       ([+] is a space). *)
@@ -847,12 +1123,7 @@ module Private : sig
     manifest:string -> base:string -> ?metafile:string -> unit -> string -> string option
 
   val handle_action :
-    name:string ->
-    content_type:string option ->
-    origin:string option ->
-    host:string option ->
-    body:string ->
-    (int * string) Async.t
+    name:string -> header:(string -> string option) -> body:string -> (int * string) Async.t
 end
 
 (**/**)
@@ -860,7 +1131,7 @@ end
 module Router : sig
   (** The members that the code generated by [yuka-routes] calls: the
       shared [Routes] module (route type, [href], [find]) is written from
-      [Routes.mlx]. See "Routes" in the README. *)
+      [Routes.ml]. See "Routes" in the README. *)
 
   type meth =
     [ `GET | `HEAD | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `Other of string ]
@@ -1063,6 +1334,138 @@ module Server : sig
     (** Like [reject], for use after a wait (in an [Async] chain). *)
   end
 
+  module Live : sig
+    (** The server side of {!Yuka.Live}. One process: a publish reaches the
+        sockets of this process only. Sessions and the secret must be the
+        same on every node and across restarts (Dream: [cookie_sessions] or
+        SQL sessions, and [Dream.set_secret]); with memory sessions or a
+        random secret, every [hello] after a restart, or on another node,
+        is refused and the page needs a reload. *)
+
+    type peer = { session : string; header : string -> string option }
+    (** Who subscribes: the session id and the headers of the upgrade
+        request. *)
+
+    val serve : ?allow:(peer -> 'k -> bool) -> ('k, 's) Topic.t -> ('k -> 's Async.t) -> unit
+    (** Registers the loader of a topic: the full state of a key, run when
+        a key that has no current state gets a subscriber, and by a server
+        render. [allow] (default: always) runs on each subscribe; false
+        refuses it ([Forbidden]). A loader that raises or fails with
+        {!Action.reject} gives [Rejected]; any other failure gives [Server]
+        and a {!log_error} message. Raises [Invalid_argument] when the topic
+        is already served. *)
+
+    val publish : ('k, 's) Topic.t -> 'k -> 's -> unit
+    (** The new full state of a key, sent to each subscriber of the key. It
+        does nothing when the key has no subscriber. A publish while the
+        loader runs wins over the loaded state. [allow] decides at subscribe
+        time: a subscriber gets every publish of its key until it
+        unsubscribes, its socket reconnects (each connection checks [allow]
+        again), or {!revoke} closes it. *)
+
+    val revoke : (peer -> bool) -> unit
+    (** Closes, with code 4401, every live socket whose peer matches. The
+        page reconnects, and [allow] decides again for each key. Call it on
+        logout ([revoke (fun p -> p.session = id)]) and after a permission
+        change. *)
+
+    val set_limits : ?per_session:int -> ?total:int -> unit -> unit
+    (** The most open live sockets per session (default 16) and in this
+        process (default 10,000). A socket over a limit is closed with 1013
+        before its [hello]; the page tries again later. *)
+
+    type connection = {
+      send : string -> unit Async.t;
+      receive : unit -> string option Async.t;  (** [None]: closed. *)
+      close : int -> unit Async.t;  (** Close with this code. *)
+    }
+    (** One open WebSocket, text frames. *)
+
+    val run :
+      sleep:(float -> unit Async.t) ->
+      peer ->
+      verify_csrf:(string -> bool Async.t) ->
+      token:(unit -> string) ->
+      connection ->
+      unit Async.t
+    (** Runs the live protocol on one socket until it closes:
+
+        - The first message is [{"t":"hello","v":1,"csrf":T}]; another
+          version closes with 4426, a token that [verify_csrf] refuses with
+          4403, any other first message with 4400. The answer
+          [{"t":"hello","v":1,"csrf":T'}] carries [token ()] for the next
+          [hello] of the page.
+        - [sub] ([id], [topic], [key]), [unsub] ([id]), [sync] ([id],
+          [ref]) and [ping]. A subscription gets [state] messages ([id],
+          [seq], [state]), or one [error] ([id], [code]: [unknown_topic],
+          [bad_key], [forbidden], [rejected] with [message], [server],
+          [limit]). [sync] is answered by [synced] after the latest state
+          of the subscription.
+        - On a slow socket, a newer state replaces a state that still waits
+          to be sent.
+        - Limits: a message over 64 KiB closes with 1009; more than 64
+          subscriptions gives [limit]; a message out over 1 MiB is sent and
+          logged; more than 256 replies waiting on a slow socket close it
+          with 1008. No [hello] within 10 s, or no message for 60 to 120 s
+          after it, closes with 4408. A [pong] carries a fresh token too.
+        - [synced] with [ref] [R] answers every [sync] of the subscription
+          with a [ref] up to [R].
+        - The function closes the socket once, when it ends the protocol
+          itself (a limit, a failed send or receive, {!revoke}); it does
+          not close a socket that the client closed. *)
+
+    module type SOCKET = sig
+      type request
+      type response
+
+      val header : request -> string -> string option
+      val session : request -> string
+      val csrf_token : request -> string
+      val verify_csrf : request -> string -> bool Async.t
+      val refuse : status:int -> string -> response Async.t
+      val upgrade : request -> (connection -> unit Async.t) -> response Async.t
+      (** Answers 101 and runs the function on the open socket. The
+          function closes the socket when it ends the protocol; when the
+          client closed it, nothing closes it again. *)
+
+      val sleep : float -> unit Async.t
+    end
+    (** What a server gives for [GET /_yuka/live]. *)
+
+    module Handle (S : SOCKET) : sig
+      val live : S.request -> S.response Async.t
+      (** The origin rule of the action call ({!handle}), else
+          [refuse ~status:403]; then [upgrade] with {!run}. *)
+    end
+  end
+
+  module Form : sig
+    val implement :
+      ('i, 'o, 'f) Form.action ->
+      ?redirect:('o -> string) ->
+      ('i -> ('o, 'f Form.errors) result Async.t) ->
+      unit
+    (** Registers a form action (see {!Yuka.Form}). It answers the island
+        path ([POST /_yuka/action/<name>], JSON) like {!Action.implement},
+        with [redirect o] in the answer (checked as for the 303 below: a
+        bad one answers 500 [action failed] and is logged), and the form
+        post of a page. The
+        request cycle checks the origin as for {!handle} (403), runs the
+        page's guards (a
+        refusal answers as for [GET] and the function does not run), reads
+        at most 1 MiB of body (413), decodes the posted fields, calls the
+        function, and answers 303 to [redirect o] (default: the page URL)
+        on [Ok o], or renders the page again with status 422 and the sent
+        values and errors on [Error], a decode error or {!Action.reject}.
+        The 303, 403 and 413 carry the page's rule headers. A [redirect o]
+        that is not a path ([/x], not [//x]) or an [http:] or [https:] URL
+        of the request [Host] (the island answer too), or that holds a control character (below space, or DEL; a browser
+        drops TAB from a URL, so [/\t/x] would go to [//x]), gives the 500
+        page and a
+        {!log_error} message instead of a 303. Raises
+        [Invalid_argument] when the action is not from {!Yuka.Form.val-action}. *)
+  end
+
   (** {2 Request cycle}
 
       The types and functions that the code generated by [yuka-routes
@@ -1084,8 +1487,9 @@ module Server : sig
   (** What a page function returns: a title, extra head HTML and the body. *)
 
   val page : ?title:string -> ?head:string -> (unit -> server element) -> page
-  (** [page ~title body]. The cycle calls [body] only when it renders: never
-      for [HEAD]. [head] is raw HTML added to the document head. *)
+  (** [page ~title body]. The cycle calls [body] when it renders, for
+      [HEAD] too (to send the length of the [GET] answer). [head] is raw
+      HTML added to the document head. *)
 
   type layer = { key : string; data : bool; wrap : server element -> server element }
   (** A layout on the path of a route. [key] names its outlet; [data] is
@@ -1139,10 +1543,10 @@ module Server : sig
       ([error] gets the status), inside [layers]. *)
 
   val default_not_found : string -> page
-  (** An [<h1>Not Found</h1>] page, for a [Routes.mlx] without [not_found]. *)
+  (** An [<h1>Not Found</h1>] page, for a [Routes.ml] without [not_found]. *)
 
   val default_error : int -> page
-  (** An [<h1>Internal Server Error</h1>] page, for a [Routes.mlx] without
+  (** An [<h1>Internal Server Error</h1>] page, for a [Routes.ml] without
       [error]. *)
 
   (** What a matched route runs. *)
@@ -1155,7 +1559,7 @@ module Server : sig
       }
     | Handler of {
         rules : rules;
-        same_origin : bool;  (** True for an [Action]: 403 for a foreign [Origin]. *)
+        same_origin : bool;  (** True for an [Action]: 403 when the origin check of {!handle} fails. *)
         guards : (unit -> (unit, stop) result Async.t) list;
         run : unit -> response Async.t;
       }
@@ -1212,6 +1616,7 @@ module Server : sig
     ?public:(string * string) list ->
     ?prerendered:string ->
     ?styles:string list ->
+    ?css:(string * string) list ->
     ?head:string ->
     ?timeout:float ->
     unit ->
@@ -1224,7 +1629,15 @@ module Server : sig
       without [Yuka-Navigate], is answered with its file there when the file
       exists ({!prerender_file}), after the guards and instead of the
       loaders. [styles] are stylesheet URLs and [head] raw HTML for the head
-      of every page. [timeout] (default 10 seconds) bounds a streamed
+      of every page. [css] lists the sheets of [[%yuka.css]], as file name
+      and text; the generator [yuka-css] writes it ([Yuka_css.sheets]). The
+      cycle serves each at [/_yuka/css/FILE] with [Immutable] (the name has
+      a hash of the text); another path under [/_yuka/css/] is a 404 with
+      [no-store]. With the environment variable [YUKA_DEV=1] (set by
+      [yuka dev]), read here, the cycle answers [GET /_yuka/dev] with
+      Server-Sent Events of the state file in [YUKA_DEV_FILE], and full
+      pages get the reload script in their head; without it, [/_yuka/dev]
+      is a 404 and pages have no script. [timeout] (default 10 seconds) bounds a streamed
       render. *)
 
   val build_id : config -> 'req app -> string
@@ -1233,6 +1646,14 @@ module Server : sig
       document has [<meta name="yuka-build" content="ID">], and a response to
       [Yuka-Navigate] has the header [Yuka-Build: ID]; the client loads the
       page in full when the two differ. *)
+
+  val prerender_config : config -> config
+  (** [config] with [YUKA_DEV] ignored. A prerender uses it, so a static
+      page never gets the dev script. *)
+
+  val css_files : config -> (string * string) list
+  (** The sheets of [css] as paths relative to the site root
+      ([_yuka/css/FILE]) and text. A prerender writes them. *)
 
   val served_dirs : config -> (string * string) list
   (** The URL prefixes and directories that the cycle serves files from:
@@ -1243,7 +1664,11 @@ module Server : sig
     meth : Router.meth;
     target : string;  (** Path and query, as sent. *)
     header : string -> string option;  (** Case-insensitive. *)
-    body : unit -> string Async.t;
+    body : limit:int -> string option Async.t;  (** [None] over [limit] bytes. *)
+    csrf_token : unit -> string;
+        (** A token for the live [hello] ({!Yuka.Live}); called once by the
+            first {!Yuka.Live.use} of a render and by [GET /_yuka/csrf],
+            never otherwise. *)
   }
   (** What the cycle reads from a request. *)
 
@@ -1266,7 +1691,17 @@ module Server : sig
       ({!ADAPTER.exists}). Steps, in this order:
 
       + [/_yuka/action/<name>]: the action call ([POST] with a JSON body;
-        answers as described for {!Action.reject}), else 405.
+        answers as described for {!Action.reject}), else 405. From the
+        headers first: the origin (403), the action name (404) and the
+        content type (415); then at most 1 MiB of body (413). The origin
+        check passes when [Origin] has the authority of [Host], or when
+        there is no [Origin] and [Sec-Fetch-Site] is [same-origin]; a
+        request with neither (an old browser, a client that is not a
+        browser) is refused.
+        [/_yuka/csrf]: for [GET] and [HEAD] with the same origin rule,
+        [{"csrf":TOKEN}] from {!request.csrf_token} with [no-store] (the
+        live client renews an expired token with it); 403 for another
+        origin, 405 for another method.
         [/_yuka/<file>]: the file of [assets] for [GET] and [HEAD], else
         405; a [.] or [..] segment, or no [assets], gives a plain 404 with
         [no-store]. A path under a [public] prefix: the file of its
@@ -1279,13 +1714,14 @@ module Server : sig
         [allow] (the methods, [HEAD] after [GET], then [OPTIONS]); for
         [OPTIONS], 204 with the same [allow].
       + Guards, one after another. A {!stop} skips the rest.
-      + A handler with [same_origin]: 403 when [Origin] differs from [Host].
+      + A handler with [same_origin]: 403 when the origin check of the
+        action call fails.
       + A handler: its response, after the rule headers (the handler's win)
         and the rule [cache-control] unless it set one. [HEAD]: no body.
       + A page: the prerendered file when [config] has [prerendered] and
         it applies; else [load], then status 200 with the rule headers,
         [content-type], [vary: Yuka-Navigate] and the rule
-        [cache-control]. [HEAD] stops here, with no body.
+        [cache-control].
       + The document, streamed. Each layer's children are inside
         [<yuka-outlet data-k="KEY" style="display:contents">]. The entry
         module script is written once, before the first island, and
@@ -1308,7 +1744,9 @@ module Server : sig
       and the [Stream] function's [Async] succeeds once the writes already
       started have finished, so the adapter ends the response normally.
       When the error page itself fails, the answer is a plain-text 500.
-      Every answer to [HEAD] has an empty body: for a file, the cycle
+      Every answer to [HEAD] has an empty body. A [HEAD] on a page renders
+      it as for [GET]: when the [GET] answer is one string, [HEAD] has its
+      [content-length]; when [GET] streams, so does [HEAD], with no body. For a file, the cycle
       answers 200 with the headers it knows (no [content-type] for a client
       or public file) when [exists] says so, else the plain 404.
 
@@ -1335,8 +1773,17 @@ module Server : sig
     val header : request -> string -> string option
     (** Case-insensitive. *)
 
-    val body : request -> string Async.t
-    (** The whole request body. *)
+    val body : request -> limit:int -> string option Async.t
+    (** The request body, or [None] when it is longer than [limit] bytes.
+        Give [None] with no read when a [Content-Length] is over [limit];
+        else stop reading past [limit + 1] bytes. With [None], close the
+        request body so the server drops the rest. *)
+
+    val csrf_token : request -> string
+    (** A CSRF token bound to the session of the request (Dream:
+        [Dream.csrf_token]). It is written in a page only when the page
+        has a {!Yuka.Live.use}, and answers [GET /_yuka/csrf]; raise when
+        the request has no session. *)
 
     val respond : http_response -> response io
     (** Sends the status, the headers and the body; a [Stream] body is

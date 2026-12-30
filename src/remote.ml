@@ -15,14 +15,12 @@ let server_send :
       k (Error (Status.Network "no action transport"));
       ignore)
 
-let field = Client.field
-
 let of_response status body : (Json.t, Status.error) result =
   let fields = match Json.of_string body with Ok (`Assoc f) -> Some f | _ -> None in
   let message () =
-    match Option.bind fields (field "error") with Some (`String m) -> m | _ -> "HTTP " ^ string_of_int status
+    match Option.bind fields (List.assoc_opt "error") with Some (`String m) -> m | _ -> "HTTP " ^ string_of_int status
   in
-  match (status, Option.bind fields (field "ok")) with
+  match (status, Option.bind fields (List.assoc_opt "ok")) with
   | 200, Some v -> Ok v
   | 400, _ -> Error (Status.Rejected (message ()))
   | 403, _ -> Error Status.Forbidden

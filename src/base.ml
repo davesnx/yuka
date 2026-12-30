@@ -87,14 +87,17 @@ module Effect = struct
       dispose_owner child;
       match !last with
       | None -> ()
-      | Some result ->
+      | Some finish ->
           last := None;
-          Option.iter (fun cleanup -> cleanup result) cleanup
+          finish ()
     in
     let node =
       Scheduler.make true (fun () ->
           teardown ();
-          last := Some (with_owner child body);
+          let result = with_owner child body in
+          (match cleanup with
+          | Some cleanup -> last := Some (fun () -> cleanup result)
+          | None -> ());
           false)
     in
     let stop () =
@@ -102,13 +105,24 @@ module Effect = struct
       teardown ()
     in
     node.owner <- Some child;
-    (match Scheduler.start node with
-    | () -> ()
-    | exception e when Option.is_some child.catch -> fail child e
-    | exception e ->
-        stop ();
-        raise e);
-    own stop
+    let first = ref None in
+    let later =
+      match Scheduler.batch (fun () -> try Scheduler.run node with e -> first := Some e) with
+      | () -> None
+      | exception e -> Some e
+    in
+    match !first with
+    | Some e -> (
+        match child.catch with
+        | Some _ ->
+            fail child e;
+            own stop
+        | None ->
+            stop ();
+            raise e)
+    | None -> (
+        own stop;
+        match later with Some e -> raise e | None -> ())
 
   let on_change ?equal state f =
     let prev = ref (Signal.peek state) in

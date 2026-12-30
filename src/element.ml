@@ -16,7 +16,25 @@ let list children = Fragment children
 let array children = Fragment (Array.to_list children)
 let fragment children = Fragment children
 let lower tag attrs children = Element { tag; attrs; children }
-let attr name value = Static (name, value)
+let warned = ref false
+
+let log name value =
+  if Dev.on && not !warned then begin
+    warned := true;
+    Web.console_error ("yuka: blocked an unsafe URL in " ^ name ^ ": " ^ value)
+  end
+
+let valid name =
+  if Web.in_browser && not (Url.valid_name name) then invalid_arg ("Yuka: refused attribute name " ^ name)
+
+let url_attr _tag name value =
+  valid name;
+  Static (name, value)
+let attr name value = url_attr "" name value
+
+let attr_unchecked name value =
+  Web.refuse_url_name name;
+  Static (name, value)
 let hole f = Hole f
 let slot s = Slot s
 
@@ -24,7 +42,31 @@ module Slot = struct
   let make content = { content = Some content; dom = ref [] }
 end
 
-let hole_attr name f = Dynamic (name, f)
+type stylesheet = string
+
+let stylesheet href = href
+
+let use_css href body =
+  if !Base.server_rendering then
+    Fragment
+      [ Element
+          { tag = "link";
+            attrs = [ Static ("rel", "stylesheet"); Static ("href", href); Static ("data-yuka-css", "") ];
+            children = [] };
+        body ]
+  else begin
+    if Web.in_browser then Web.add_stylesheet href;
+    body
+  end
+
+let url_hole_attr _tag name f =
+  valid name;
+  Dynamic (name, f)
+
+let hole_attr name f = url_hole_attr "" name f
+let hole_attr_unchecked name f =
+  Web.refuse_url_name name;
+  Dynamic (name, f)
 let on name handler = Handler (name, handler)
 
 let each ?(equal = Signal.same) ~key items render =
@@ -34,6 +76,9 @@ module Await = struct
   let make ~async ~loading ?(failed = fun _ -> Fragment []) ~children () =
     Await { async; loading; failed; render = children }
 end
+
+let suspend ~loading ?failed async =
+  Await.make ~async ~loading ?failed ~children:(fun e -> e) ()
 
 module Catch = struct
   let make ~fallback ~children () =

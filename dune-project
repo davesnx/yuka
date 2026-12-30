@@ -33,7 +33,10 @@
    (>= 7.0.1-54))
   (ppxlib
    (>= 0.38.0))
-  (mlx :with-test)
+  (mlx
+   (and
+    :with-test
+    (>= 0.12)))
   (alcotest :with-test)
   (odoc :with-doc)))
 
@@ -41,7 +44,7 @@
  (name yuka-dream)
  (synopsis "Run a Yuka app on the Dream web server")
  (description
-  "The request cycle of Yuka on Dream: one handler that serves the routes of Routes.mlx, the client JavaScript and public files, and a prerender that writes the pages marked prerender=true to a directory.")
+  "The request cycle of Yuka on Dream: one handler that serves the routes of Routes.ml, the client JavaScript and public files, and a prerender that writes the pages marked ~prerender:true to a directory.")
  (depends
   (ocaml
    (>= 5.4))
@@ -50,6 +53,9 @@
   (dream
    (>= 1.0.0~alpha8))
   lwt
-  (mlx :with-test)
+  (mlx
+   (and
+    :with-test
+    (>= 0.12)))
   (alcotest :with-test)
   (odoc :with-doc)))

@@ -73,9 +73,11 @@ let pending_id = function
   | Types.Pending_await { id; _ } | Types.Pending_async { id; _ } -> id
   | Types.Pending_answer { key; _ } -> "answer:" ^ key
 
-let drive ?preload ?entry ?current ?(id_prefix = "") ~timeout ~sleep build ~on_shell
+let drive ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ~timeout ~sleep build ~on_shell
     ~on_fill ~on_value =
   let session = Printer.session ~streaming:true ~islands_only:true in
+  session.form <- form;
+  session.csrf <- csrf;
   session.preload <- preload;
   session.entry <- entry;
   session.current <- current;
@@ -248,23 +250,23 @@ let fill_marker doc id ~inside html =
       String.sub doc 0 start ^ opening ^ html
       ^ String.sub doc (stop + closing) (String.length doc - stop - closing)
 
-let settled ?(timeout = 10.) ?preload ?entry ?current ?id_prefix ~sleep build =
+let settled ?(timeout = 10.) ?preload ?entry ?current ?id_prefix ?form ?csrf ~sleep build =
   let document = ref "" in
   let values = Buffer.create 64 in
   Async.map
     (fun () -> !document ^ Buffer.contents values)
-    (drive ?preload ?entry ?current ?id_prefix ~timeout ~sleep
+    (drive ?preload ?entry ?current ?id_prefix ?form ?csrf ~timeout ~sleep
        (fun () -> build ())
        ~on_shell:(fun ~fills:_ shell ->
          document := shell;
-         Async.resolved ())
+         Async.return ())
        ~on_fill:(fun id inside links html ->
          document := fill_marker !document id ~inside html;
          Buffer.add_string values links;
-         Async.resolved ())
+         Async.return ())
        ~on_value:(fun html ->
          Buffer.add_string values html;
-         Async.resolved ()))
+         Async.return ()))
 
 let normalize path =
   let rec go p =
@@ -331,8 +333,11 @@ exception Rejected of string
 
 let reject message = raise (Rejected message)
 let rejected message = Async.failed (reject_prefix ^ message)
+let guarded f x = Async.guard (fun x -> match f x with a -> a | exception Rejected m -> rejected m) x
 
-type answer = Output of Json.t | Bad_input of string
+type answer = Output of Json.t | Redirect of Json.t * string | Bad_input of string
+
+let with_redirect j location = match j with `Assoc fields -> `Assoc (fields @ [ ("redirect", `String location) ]) | j -> j
 
 let registry : (string * (Json.t -> answer Async.t)) list ref = ref []
 
@@ -353,6 +358,7 @@ let run name input k =
           if !live then
             match st with
             | Async.Done (Output j) -> k (Ok j)
+            | Async.Done (Redirect (j, location)) -> k (Ok (with_redirect j location))
             | Async.Done (Bad_input m) -> k (Error (Bad m))
             | Async.Failed m -> (
                 match rejection m with
@@ -383,85 +389,130 @@ let send name input k =
             !log_error ("action " ^ name ^ " failed: " ^ m);
             Error Status.Server))
 
-let implement action f =
+let register action f encode =
   let name = Action.name action in
   if Option.is_some (find_action name) then
     invalid_arg ("Yuka.Server.Action.implement: already implemented: " ^ name);
-  let input = action.Action.input
-  and output = action.Action.output in
+  let input = action.Action.input in
   registry :=
     ( name,
       fun json ->
         match Codec.decode input json with
-        | Error m -> Async.resolved (Bad_input m)
+        | Error m -> Async.return (Bad_input m)
         | Ok v ->
-            let run =
-              match f v with
-              | async -> async
-              | exception Rejected m -> rejected m
-              | exception exn -> Async.failed (Web.exn_to_string exn)
-            in
-            Async.map (fun o -> Output (Codec.encode output o)) run )
+            Async.map encode (guarded f v) )
     :: !registry;
   Action.transport := transport;
   Remote.server_send := send
 
+let implement action f = register action f (fun o -> Output (Codec.encode action.Action.output o))
+
+type form_outcome = Saved of string option | Unprocessable of (string option * string) list
+
+let forms : (string * ((string * string) list -> form_outcome Async.t)) list ref = ref []
+let find_form name = List.assoc_opt name !forms
+
+let implement_form (type i o f) (action : (i, (o, f Form_core.errors) result, _) Action.t) ?redirect
+    (f : i -> (o, f Form_core.errors) result Async.t) =
+  let t : (i, f) Form_core.t =
+    match action.Action.form with
+    | Some (Action.Form (t, _)) -> t
+    | None -> invalid_arg ("Yuka.Server.Form.implement: " ^ Action.name action ^ " is not a form action")
+  in
+  let output = action.Action.output in
+  let encode result =
+    match (result, redirect) with
+    | Ok o, Some r -> Redirect (Codec.encode output result, r o)
+    | _ -> Output (Codec.encode output result)
+  in
+  register action f encode;
+  let run values =
+    match Form_core.decode t values with
+    | Error e -> Async.return (Unprocessable (Form_core.named t e))
+    | Ok input ->
+        Async.map
+          (function
+            | Ok o -> Saved (Option.map (fun r -> r o) redirect)
+            | Error e -> Unprocessable (Form_core.named t e))
+          (guarded f input)
+  in
+  forms := (Action.name action, run) :: !forms
+
 let max_body = 1_048_576
 
-let same_origin ~origin ~host =
-  match origin with
-  | None -> true
-  | Some origin -> (
-      let origin_host =
-        match String.index_opt origin ':' with
-        | Some i when i + 3 <= String.length origin ->
-            String.sub origin (i + 3) (String.length origin - i - 3)
-        | _ -> origin
+let authority url =
+  match String.index_opt url ':' with
+  | Some i when i + 3 <= String.length url && String.sub url (i + 1) 2 = "//" ->
+      let rest = String.sub url (i + 3) (String.length url - i - 3) in
+      let stop =
+        Option.value ~default:(String.length rest)
+          (String.index_opt (String.map (function '?' | '#' -> '/' | c -> c) rest) '/')
       in
-      match host with
-      | Some h ->
-          String.equal (String.lowercase_ascii h)
-            (String.lowercase_ascii origin_host)
-      | None -> false)
+      Some (String.sub rest 0 stop)
+  | _ -> None
 
-let is_json = function
-  | None -> false
-  | Some ct ->
-      let media = List.hd (String.split_on_char ';' ct) in
-      String.equal
-        (String.lowercase_ascii (String.trim media))
-        "application/json"
+let same_origin ~origin ~host =
+  match (authority origin, host) with
+  | Some a, Some h -> String.equal (String.lowercase_ascii a) (String.lowercase_ascii h)
+  | _ -> false
 
-let handle_action ~name ~content_type ~origin ~host ~body =
-  let error_body message =
-    Json.to_string (`Assoc [ ("error", `String message) ])
-  in
-  let error status message = Async.resolved (status, error_body message) in
-  if not (same_origin ~origin ~host) then error 403 "origin mismatch"
+let trusted_origin header =
+  match header "origin" with
+  | Some origin -> same_origin ~origin ~host:(header "host")
+  | None -> header "sec-fetch-site" = Some "same-origin"
+
+let local_location ~host location =
+  (not (String.exists (fun c -> c < ' ' || c = '\127') location))
+  &&
+  match location with
+  | "" -> false
+  | l when l.[0] = '/' -> not (String.length l > 1 && (l.[1] = '/' || l.[1] = '\\'))
+  | l ->
+      let n = String.length l in
+      (Url.has_scheme l ~from:0 ~until:n "http:" || Url.has_scheme l ~from:0 ~until:n "https:")
+      && same_origin ~origin:l ~host
+
+let media_type = function
+  | None -> None
+  | Some ct -> Some (String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' ct))))
+
+let is_json ct = media_type ct = Some "application/json"
+let action_error status message = (status, Json.to_string (`Assoc [ ("error", `String message) ]))
+
+let accept_action ~name header =
+  if not (trusted_origin header) then Error (action_error 403 "origin mismatch")
   else
     match find_action name with
-    | None -> error 404 ("unknown action " ^ name)
+    | None -> Error (action_error 404 ("unknown action " ^ name))
     | Some handler ->
-        if not (is_json content_type) then
-          error 415 "content type must be application/json"
-        else if String.length body > max_body then
-          error 413 "request too large"
-        else (
-          match Json.of_string body with
-          | Error m -> error 400 ("invalid JSON: " ^ m)
-          | Ok json ->
-              let result, resolve, _ = Async.make () in
-              Async.on_settled (handler json) (function
-                | Async.Done (Bad_input m) ->
-                    resolve (400, error_body ("invalid input: " ^ m))
-                | Async.Done (Output j) ->
-                    resolve (200, Json.to_string (`Assoc [ ("ok", j) ]))
-                | Async.Failed m -> (
-                    match rejection m with
-                    | Some message -> resolve (400, error_body message)
-                    | None ->
-                        !log_error
-                          ("action " ^ name ^ " failed: " ^ m);
-                        resolve (500, error_body "action failed"))
-                | Async.Pending -> ());
-              result)
+        if is_json (header "content-type") then Ok handler
+        else Error (action_error 415 "content type must be application/json")
+
+let answer_action ~name ~host handler body =
+  match Json.of_string body with
+  | Error m -> Async.return (action_error 400 ("invalid JSON: " ^ m))
+  | Ok json ->
+      let result, resolve, _ = Async.make () in
+      Async.on_settled (handler json) (function
+        | Async.Done (Bad_input m) -> resolve (action_error 400 ("invalid input: " ^ m))
+        | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc [ ("ok", j) ]))
+        | Async.Done (Redirect (j, location)) ->
+            if local_location ~host location then
+              resolve (200, Json.to_string (`Assoc [ ("ok", with_redirect j location) ]))
+            else begin
+              !log_error ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
+              resolve (action_error 500 "action failed")
+            end
+        | Async.Failed m -> (
+            match rejection m with
+            | Some message -> resolve (action_error 400 message)
+            | None ->
+                !log_error ("action " ^ name ^ " failed: " ^ m);
+                resolve (action_error 500 "action failed"))
+        | Async.Pending -> ());
+      result
+
+let handle_action ~name ~header ~body =
+  match accept_action ~name header with
+  | Error e -> Async.return e
+  | Ok handler -> answer_action ~name ~host:(header "host") handler body

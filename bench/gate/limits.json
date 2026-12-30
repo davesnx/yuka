@@ -1,0 +1,9 @@
+{
+  "keyed": { "max_yuka_solid_ratio": 1.15 },
+  "ssr": {
+    "candidate": "yuka-stream",
+    "max_drop": 0.3,
+    "baseline": { "solid-node": 0.541, "server-reason-react": 0.653 }
+  },
+  "pages": { "max_tbt_ms": 0, "max_lcp_over_plain_ms": 250, "max_lcp_over_plain_ratio": 2 }
+}

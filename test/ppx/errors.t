@@ -164,9 +164,9 @@ Slots:
   > let%client make ~(children : int) () = <p />
   > X
   $ run h3
-  File "h3.mlx", line 1, characters 18-32:
+  File "h3.mlx", line 1, characters 16-33:
   1 | let%client make ~(children : int) () = <p />
-                        ^^^^^^^^^^^^^^
+                      ^^^^^^^^^^^^^^^^^
   Error: [yuka] ~children must be written ~(children : Yuka.slot)
   [1]
 
@@ -176,9 +176,9 @@ Missing annotation:
   > let%client make ~a () = <p />
   > X
   $ run h4
-  File "h4.mlx", line 1, characters 17-18:
+  File "h4.mlx", line 1, characters 16-18:
   1 | let%client make ~a () = <p />
-                       ^
+                      ^^
   Error: [yuka] the argument 'a' needs a type annotation
   [1]
 
@@ -188,9 +188,9 @@ Last parameter:
   > let%client make ~(a : int) = <p />
   > X
   $ run h5
-  File "h5.mlx", line 1, characters 18-25:
+  File "h5.mlx", line 1, characters 16-26:
   1 | let%client make ~(a : int) = <p />
-                        ^^^^^^^
+                      ^^^^^^^^^^
   Error: [yuka] the last parameter must be ()
   [1]
 
@@ -248,22 +248,82 @@ let%client with a reserved argument:
   > let%client make ~(loading : int) () = <p />
   > X
   $ run h10
-  File "h10.mlx", line 1, characters 18-31:
+  File "h10.mlx", line 1, characters 16-32:
   1 | let%client make ~(loading : int) () = <p />
-                        ^^^^^^^^^^^^^
+                      ^^^^^^^^^^^^^^^^
   Error: [yuka] the argument 'loading' is reserved for the start strategy
   [1]
 
 SVG attribute on a tag that is not SVG:
 
   $ cat > h11.mlx <<'X'
-  > let x = <div strokeDasharray="1" />
+  > let x = <div stroke_dasharray="1" />
   > X
   $ run h11
-  File "h11.mlx", line 1, characters 29-32:
-  1 | let x = <div strokeDasharray="1" />
-                                   ^^^
-  Error: [yuka] The attribute 'strokeDasharray' is not valid on a 'div' element.
+  File "h11.mlx", line 1, characters 30-33:
+  1 | let x = <div stroke_dasharray="1" />
+                                    ^^^
+  Error: [yuka] The attribute 'stroke_dasharray' is not valid on a 'div' element.
+  [1]
+
+camelCase event on a DOM element:
+
+  $ cat > p0.mlx <<'X'
+  > let x = <button onClick=(fun _ -> ()) />
+  > X
+  $ run p0
+  File "p0.mlx", line 1, characters 24-37:
+  1 | let x = <button onClick=(fun _ -> ()) />
+                              ^^^^^^^^^^^^^
+  Error: [yuka] Write 'onClick' as 'on_click'.
+  [1]
+
+camelCase attribute on a DOM element:
+
+  $ cat > p1.mlx <<'X'
+  > let x = <svg viewBox="0 0 1 1" />
+  > X
+  $ run p1
+  File "p1.mlx", line 1, characters 21-30:
+  1 | let x = <svg viewBox="0 0 1 1" />
+                           ^^^^^^^^^
+  Error: [yuka] Write 'viewBox' as 'view_box'.
+  [1]
+
+Event without the underscore:
+
+  $ cat > p2.mlx <<'X'
+  > let x = <button onclick=(fun _ -> ()) />
+  > X
+  $ run p2
+  File "p2.mlx", line 1, characters 24-37:
+  1 | let x = <button onclick=(fun _ -> ()) />
+                              ^^^^^^^^^^^^^
+  Error: [yuka] The attribute 'onclick' is not valid on a 'button' element. Maybe you mean 'on_click'?
+  [1]
+
+Suggestion in snake case:
+
+  $ cat > p3.mlx <<'X'
+  > let x = <svg view_bx="0 0 1 1" />
+  > X
+  $ run p3
+  File "p3.mlx", line 1, characters 21-30:
+  1 | let x = <svg view_bx="0 0 1 1" />
+                           ^^^^^^^^^
+  Error: [yuka] The attribute 'view_bx' is not valid on a 'svg' element. Maybe you mean 'view_box'?
+  [1]
+
+Optional camelCase prop:
+
+  $ cat > p4.mlx <<'X'
+  > let x = <div ?onMouseDown />
+  > X
+  $ run p4
+  File "p4.mlx", line 1, characters 14-25:
+  1 | let x = <div ?onMouseDown />
+                    ^^^^^^^^^^^
+  Error: [yuka] Write 'onMouseDown' as 'on_mousedown'.
   [1]
 
 Templates are values at the top of the module; their names carry the module name, not the directory:
@@ -480,3 +540,187 @@ Unknown yuka attribute on the binding:
                                             ^^^^^^^^^^^^^^
   Error: [yuka] unknown attribute [@yuka.other] on a let%client binding
   [1]
+
+deriving form needs a record:
+
+  $ cat > form1.mlx <<'X'
+  > type t = A | B [@@deriving form]
+  > X
+  $ run form1
+  File "form1.mlx", line 1, characters 0-32:
+  1 | type t = A | B [@@deriving form]
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Error: [yuka] [@@deriving form] needs a record type
+  [1]
+
+deriving form refuses a field type it cannot read:
+
+  $ cat > form2.mlx <<'X'
+  > type t = { at : int * int } [@@deriving form]
+  > X
+  $ run form2
+  File "form2.mlx", line 1, characters 16-25:
+  1 | type t = { at : int * int } [@@deriving form]
+                      ^^^^^^^^^
+  Error: [yuka] a form field must be string, int, float, bool, an option or list of those, or M.t with M.of_string and M.to_string
+  [1]
+
+deriving form refuses type parameters and labels that start with an underscore:
+
+  $ cat > form3.mlx <<'X'
+  > type 'a t = { x : string } [@@deriving form]
+  > X
+  $ run form3
+  File "form3.mlx", line 1, characters 5-7:
+  1 | type 'a t = { x : string } [@@deriving form]
+           ^^
+  Error: [yuka] [@@deriving form] needs a type with no parameter
+  [1]
+
+  $ cat > form4.mlx <<'X'
+  > type t = { _hidden : string } [@@deriving form]
+  > X
+  $ run form4
+  File "form4.mlx", line 1, characters 11-18:
+  1 | type t = { _hidden : string } [@@deriving form]
+                 ^^^^^^^
+  Error: [yuka] a form field name cannot start with '_' (the form uses _yuka_ fields)
+  [1]
+
+String.t, Int.t, Float.t and Bool.t are the base kinds, not custom modules:
+
+  $ cat > form5.mlx <<'X'
+  > type t = { a : String.t; b : Int.t; c : Float.t; d : Bool.t } [@@deriving form]
+  > X
+  $ run form5 | grep -o 'Yuka.Form.[a-z]*' | sort -u
+  Yuka.Form.bool
+  Yuka.Form.field
+  Yuka.Form.fields
+  Yuka.Form.finish
+  Yuka.Form.float
+  Yuka.Form.get
+  Yuka.Form.int
+  Yuka.Form.put
+  Yuka.Form.string
+  Yuka.Form.t
+
+A literal script URL in a URL attribute is refused at build time:
+
+  $ cat > url1.mlx <<'X'
+  > let x = <a href=" JavaScript:alert(1)">"x"</a>
+  > X
+  $ run url1
+  File "url1.mlx", line 1, characters 16-38:
+  1 | let x = <a href=" JavaScript:alert(1)">"x"</a>
+                      ^^^^^^^^^^^^^^^^^^^^^^
+  Error: [yuka] href=" JavaScript:alert(1)" has a script URL; Yuka would print about:blank#blocked instead. Use an event handler.
+  [1]
+  $ cat > url2.mlx <<'X'
+  > let x = <a href="https://example.com" title="javascript:x">"x"</a>
+  > X
+  $ run url2 | grep -c 'about:blank'
+  0
+  [1]
+
+Attribute names are read in any case, and data: is refused only where it loads a document:
+
+  $ cat > url3.mlx <<'X'
+  > let x = <a href="data:text/html,x">"x"</a>
+  > X
+  $ run url3 2>&1 | grep -o 'has a script URL'
+  has a script URL
+  $ cat > url4.mlx <<'X'
+  > let x = <img src="data:image/png;base64,iVBORw0KGgo=" />
+  > X
+  $ run url4 | grep -c 'about:blank'
+  0
+  [1]
+
+<script> and <style> take only text:
+
+  $ cat > raw1.mlx <<'X'
+  > let x = <style>"a{}"<b>"x"</b></style>
+  > X
+  $ run raw1
+  File "raw1.mlx", line 1, characters 20-30:
+  1 | let x = <style>"a{}"<b>"x"</b></style>
+                          ^^^^^^^^^^
+  Error: [yuka] <style> takes only text: a string or (Yuka.text e), not an element, a component or an island.
+  [1]
+  $ cat > raw2.mlx <<'X'
+  > let x = <script>(Yuka.text "a")(Comp.make ())</script>
+  > X
+  $ run raw2
+  File "raw2.mlx", line 1, characters 31-45:
+  1 | let x = <script>(Yuka.text "a")(Comp.make ())</script>
+                                     ^^^^^^^^^^^^^^
+  Error: [yuka] <script> takes only text: a string or (Yuka.text e), not an element, a component or an island.
+  [1]
+
+An attribute name that is not valid HTML is refused at build time:
+
+  $ cat > name1.mlx <<'Y'
+  > let x = <div data_x'="y" />
+  > Y
+  $ run name1
+  File "name1.mlx", line 1, characters 21-24:
+  1 | let x = <div data_x'="y" />
+                           ^^^
+  Error: [yuka] "data-x'" is not a valid attribute name.
+  [1]
+  $ cat > name2.mlx <<'Y'
+  > let v = "y"
+  > let x = <div data_x'=v />
+  > Y
+  $ run name2
+  File "name2.mlx", line 2, characters 21-22:
+  2 | let x = <div data_x'=v />
+                           ^
+  Error: [yuka] "data-x'" is not a valid attribute name.
+  [1]
+
+A literal srcdoc is kept:
+
+  $ cat > srcdoc1.mlx <<'Y'
+  > let x = <iframe srcdoc="<b>hi</b>" />
+  > Y
+  $ run srcdoc1 | grep -o 'srcdoc=[^ ]*'
+  srcdoc=\"&lt;b>hi&lt;/b>\"></iframe>"
+
+An event handler takes a function, not a string; only names the ppx knows are tags:
+
+  $ cat > event1.mlx <<'Y'
+  > let x = <button on_click="alert(1)">"x"</button>
+  > Y
+  $ run event1
+  File "event1.mlx", line 1, characters 25-35:
+  1 | let x = <button on_click="alert(1)">"x"</button>
+                               ^^^^^^^^^^
+  Error: [yuka] on_click takes a function, not a string: write on_click=(fun event -> ...).
+  [1]
+  $ cat > event2.mlx <<'Y'
+  > let x = <button onclick="alert(1)">"x"</button>
+  > Y
+  $ run event2
+  File "event2.mlx", line 1, characters 24-34:
+  1 | let x = <button onclick="alert(1)">"x"</button>
+                              ^^^^^^^^^^
+  Error: [yuka] The attribute 'onclick' is not valid on a 'button' element. Maybe you mean 'on_click'?
+  [1]
+  $ cat > tag1.mlx <<'Y'
+  > let x = <img_x />
+  > Y
+  $ run tag1
+  File "tag1.mlx", line 1, characters 8-14:
+  1 | let x = <img_x />
+              ^^^^^^
+  Error: [yuka] HTML tag 'img_x' does not exist.
+  [1]
+
+A literal base href is kept:
+
+  $ cat > base1.mlx <<'Y'
+  > let x = <base href="/app/" />
+  > Y
+  $ run base1 | grep -o 'href=[^ ]*'
+  href=\"/app/\">"

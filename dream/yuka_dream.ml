@@ -30,7 +30,22 @@ module Adapter = struct
 
   let target = Dream.target
   let header = Dream.header
-  let body request = to_async (Dream.body request)
+  let body request ~limit =
+    let stream = Dream.body_stream request in
+    let refuse () = Lwt.map (fun () -> None) (Dream.close stream) in
+    let buffer = Buffer.create 1024 in
+    let rec read () =
+      Lwt.bind (Dream.read stream) (function
+        | None -> Lwt.return_some (Buffer.contents buffer)
+        | Some chunk ->
+            Buffer.add_string buffer chunk;
+            if Buffer.length buffer > limit then refuse () else read ())
+    in
+    match Option.bind (Dream.header request "Content-Length") int_of_string_opt with
+    | Some n when n > limit -> to_async (refuse ())
+    | _ -> to_async (read ())
+
+  let csrf_token request = Dream.csrf_token request
 
   let respond ({ status; headers; body } : Yuka.Server.http_response) =
     match body with
@@ -80,9 +95,49 @@ let tree_digest dir =
 let log_to_dream () =
   Yuka.Server.log_error := fun message -> Dream.error (fun log -> log "%s" message)
 
+module Socket = struct
+  type request = Dream.request
+  type response = Dream.response
+
+  let header = Dream.header
+  let session = Dream.session_id
+  let csrf_token request = Dream.csrf_token request
+
+  let verify_csrf request token =
+    to_async (Lwt.map (function `Ok -> true | _ -> false) (Dream.verify_csrf_token request token))
+
+  let refuse ~status message = to_async (Dream.respond ~code:status message)
+
+  let upgrade _request run =
+    (* Calling Dream.close_websocket after the connection is gone spins at
+       100% CPU: https://github.com/camlworks/dream/issues/467. [run] closes
+       only a live connection: never after [receive] gave [None], and not
+       after a timeout (4408) or a failed send or receive (1011), when the
+       client is likely gone. *)
+    to_async
+      (Dream.websocket ~close:false (fun ws ->
+           to_lwt
+             (run
+                {
+                  Yuka.Server.Live.send = (fun text -> to_async (Dream.send ws text));
+                  receive = (fun () -> to_async (Dream.receive ws));
+                  close =
+                    (fun code ->
+                      if code = 4408 || code = 1011 then Yuka.Async.return ()
+                      else to_async (Dream.close_websocket ~code ws));
+                })))
+
+  let sleep = Adapter.sleep
+end
+
+module Sockets = Yuka.Server.Live.Handle (Socket)
+
 let handler config app =
   log_to_dream ();
-  Live.handler config app
+  fun request ->
+    match String.split_on_char '?' (Dream.target request) with
+    | "/_yuka/live" :: _ -> to_lwt (Sockets.live request)
+    | _ -> Live.handler config app request
 
 let rec make_dirs dir =
   if not (Sys.file_exists dir) then begin
@@ -108,14 +163,14 @@ let is_html response =
 
 let drain (r : Yuka.Server.http_response) =
   match r.body with
-  | Yuka.Server.String text -> Yuka.Async.resolved text
+  | Yuka.Server.String text -> Yuka.Async.return text
   | Yuka.Server.Stream f ->
       let b = Buffer.create 4096 in
       Yuka.Async.map
         (fun () -> Buffer.contents b)
         (f (fun text ->
              Buffer.add_string b text;
-             Yuka.Async.resolved ()))
+             Yuka.Async.return ()))
 
 let absolute path =
   let path = if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path in
@@ -145,6 +200,7 @@ let check_out out config =
     (Yuka.Server.served_dirs config)
 
 let prerender ~out config app =
+  let config = Yuka.Server.prerender_config config in
   check_out out config;
   let ( let* ) = Lwt.bind in
   let request path = Dream.request ~method_:`GET ~target:path "" in
@@ -187,6 +243,7 @@ let prerender ~out config app =
   let* page = to_lwt (Yuka.Server.missing_page config app ~sleep:Adapter.sleep) in
   let* text = to_lwt (drain page) in
   write_file (Filename.concat out "404.html") text;
+  List.iter (fun (path, css) -> write_file (Filename.concat out path) css) (Yuka.Server.css_files config);
   List.iter
     (fun (prefix, dir) -> copy dir (Filename.concat out (String.sub prefix 1 (String.length prefix - 1))))
     (Yuka.Server.served_dirs config);

@@ -1,6 +1,7 @@
-SWITCH ?=
+SWITCH ?= $(shell d="$(CURDIR)"; while [ "$$d" != / ]; do [ -d "$$d/_opam" ] && { echo "$$d"; break; }; d=$$(dirname "$$d"); done)
 BUILD_DIR ?= _build
 PORT ?= 8080
+OCAML_VERSION ?= 5.4.1
 
 DUNE = opam exec $(if $(SWITCH),--switch=$(SWITCH)) -- dune
 export DUNE_BUILD_DIR = $(BUILD_DIR)
@@ -69,6 +70,14 @@ demo-bundle: demo-build ## Bundle the demo client with esbuild
 demo-serve: demo-build ## Serve the demo on PORT
 	$(BUILD_DIR)/default/demo/server/demo_server.exe --port $(PORT)
 
+.PHONY: demo-dev
+demo-dev: ## Run the demo under yuka dev: rebuild, restart and reload the browser on change (PORT)
+	$(DUNE) build --profile=dev ./gen/yuka_cli.exe
+	opam exec $(if $(SWITCH),--switch=$(SWITCH)) -- $(BUILD_DIR)/default/gen/yuka_cli.exe dev \
+	  --build @demo/all --state $(BUILD_DIR)/.yuka-dev \
+	  --assets $(BUILD_DIR)/default/demo/static --assets $(BUILD_DIR)/default/demo/client/out \
+	  -- $(BUILD_DIR)/default/demo/server/demo_server.exe --port $(PORT)
+
 .PHONY: demo-test
 demo-test: ## Run the demo tests
 	$(DUNE) build @demo/runtest --force
@@ -116,23 +125,54 @@ PAGES_THROTTLE ?= 4
 measure-pages: demo-bundle ## Measure JS bytes, TBT and LCP of each demo page, and LCP as plain HTML (PAGES_RUNS, PAGES_THROTTLE, CHROME_PATH)
 	node bench/pages/measure.ts --build-dir $(BUILD_DIR) --runs $(PAGES_RUNS) --throttle $(PAGES_THROTTLE)
 
+BENCH_LIMITS ?= bench/gate/limits.json
+
+.PHONY: bench-check
+bench-check: ## Check the last keyed, SSR and page results against BENCH_LIMITS (bench/gate/limits.json)
+	node bench/gate/gate.ts --build-dir $(BUILD_DIR) --limits $(BENCH_LIMITS)
+
+.PHONY: bench-gate
+bench-gate: bench-keyed bench-ssr measure-pages ## Run bench-keyed, bench-ssr and measure-pages, then bench-check (the CI benchmark gate)
+	$(MAKE) bench-check
+
 .PHONY: install-npm
 install-npm: ## Install npm dependencies (esbuild, jsdom)
 	npm install
 
+.PHONY: system-deps
+system-deps: ## Install system packages: libpq for the Postgres live bus (sudo apt-get on Debian/Ubuntu, brew on macOS)
+	@if [ "$$(uname)" = Darwin ]; then \
+		brew install libpq pkg-config; \
+	else \
+		sudo apt-get install -y libpq-dev pkg-config; \
+	fi
+
+.PHONY: create-switch
+create-switch: ## Create a local opam switch in _opam (OCAML_VERSION)
+	opam switch create . ocaml-base-compiler.$(OCAML_VERSION) --no-install -y
+
+pin install: export OPAMSWITCH = $(CURDIR)
+
 .PHONY: init
-init: install-npm ## Set up the dev environment
+init: system-deps create-switch pin install install-npm ## Set up the dev environment: system packages, local switch, opam and npm dependencies
 
 .PHONY: install
-install: ## Install the opam dependencies
+install: ## Install the opam dependencies, the dev packages and ocaml-lsp-server
 	opam update
 	opam install . --deps-only --with-test --with-doc -y
+	opam install -y $$($(MAKE) -s dev-packages) ocaml-lsp-server
+
+.PHONY: dev-packages
+dev-packages: ## List opam packages the benchmarks need that are not in the opam files
+	@echo "server-reason-react"
 
 .PHONY: pin-list
-pin-list: ## List pinned dependencies, one "<name> <url>" per line
+pin-list: ## List pinned dependencies, one "<name> <target>" per line
+	@echo "server-reason-react git+https://github.com/ml-in-barcelona/server-reason-react.git#5be562689712124c1f7344c09f9de4ea9582d13a"
+	@echo "quickjs 0.4.2"
 
 .PHONY: pin
 pin: ## Pin dependencies
-	@$(MAKE) -s pin-list | while read -r name url; do \
-		opam pin add "$$name" "$$url" --yes --no-action || exit 1; \
+	@$(MAKE) -s pin-list | while read -r name target; do \
+		opam pin add "$$name" "$$target" --yes --no-action || exit 1; \
 	done

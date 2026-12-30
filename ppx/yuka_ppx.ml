@@ -125,21 +125,67 @@ let svg_presentation =
     "stroke-opacity"; "stroke-width"; "text-anchor"; "text-decoration"; "text-rendering";
     "transform-origin"; "unicode-bidi"; "vector-effect"; "word-spacing"; "writing-mode" ]
 
-let camel_of_kebab k =
-  let b = Buffer.create (String.length k) in
-  let up = ref false in
+let snake_of_camel s =
+  let b = Buffer.create (String.length s + 4) in
   String.iter
     (fun c ->
-      if c = '-' then up := true
+      if c >= 'A' && c <= 'Z' then (
+        Buffer.add_char b '_';
+        Buffer.add_char b (Char.lowercase_ascii c))
+      else Buffer.add_char b c)
+    s;
+  Buffer.contents b
+
+let camel_of_snake s =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let up = ref false in
+  String.iteri
+    (fun i c ->
+      if c = '_' && i > 0 && i < n - 1 then up := true
       else (
         Buffer.add_char b (if !up then Char.uppercase_ascii c else c);
         up := false))
-    k;
+    s;
   Buffer.contents b
 
+let event_name jsx = String.sub jsx 2 (String.length jsx - 2)
+
+let label_of_prop = function
+  | Html_attributes.Event { jsxName; _ } -> "on_" ^ event_name jsxName
+  | p -> snake_of_camel (Html.getJSXName p)
+
+let has_upper s = String.exists (fun c -> c >= 'A' && c <= 'Z') s
+
+let snake_hint label =
+  if String.length label > 2 && String.sub label 0 2 = "on" && label.[2] >= 'A' && label.[2] <= 'Z'
+  then "on_" ^ String.lowercase_ascii (String.sub label 2 (String.length label - 2))
+  else snake_of_camel label
+
+let table_keys label =
+  if String.starts_with ~prefix:"on_" label then [ "on" ^ String.sub label 3 (String.length label - 3) ]
+  else [ label; camel_of_snake label ]
+
+let lookup tag label =
+  let rec go = function
+    | [] -> Error (`AttributeNotFound None)
+    | key :: rest -> (
+        match Html.findByName tag key with
+        | Ok p when label_of_prop p = label -> Ok p
+        | Error `ElementNotFound -> Error `ElementNotFound
+        | Ok _ | Error (`AttributeNotFound _) -> go rest)
+  in
+  go (table_keys label)
+
+let suggestion tag label =
+  match Hashtbl.find_opt (Lazy.force Html.element_index) tag with
+  | Some (element, _) ->
+      Html.find_closest_name label (List.map label_of_prop element.Html_attributes.attributes)
+  | None -> None
+
 let svg_overrides =
-  ("xlinkHref", "xlink:href")
-  :: List.map (fun k -> (camel_of_kebab k, k)) svg_presentation
+  ("xlink_href", "xlink:href")
+  :: List.map (fun k -> (String.map (fun c -> if c = '-' then '_' else c) k, k)) svg_presentation
 
 let svg_override tag label =
   if not (Html.is_svg_element tag) then None
@@ -147,20 +193,17 @@ let svg_override tag label =
     match List.assoc_opt label svg_overrides with
     | None -> None
     | Some name -> (
-        match Html.findByName tag label with
+        match lookup tag label with
         | Ok (Html_attributes.Attribute { name = n; _ } as p) when n = name -> Some p
         | _ ->
             Some (Html_attributes.Attribute { name; jsxName = label; type_ = String }))
 
 let find_prop ~loc tag label =
+  if has_upper label then
+    Location.raise_errorf ~loc "[yuka] Write '%s' as '%s'." label (snake_hint label);
   match svg_override tag label with
   | Some p -> p
   | None ->
-  let key =
-    if String.length label > 2 && String.sub label 0 2 = "on" then
-      String.lowercase_ascii label
-    else label
-  in
   let generic () =
     let prefixed p = String.starts_with ~prefix:p label in
     if prefixed "aria_" then
@@ -170,7 +213,7 @@ let find_prop ~loc tag label =
              jsxName = label; type_ = String })
     else None
   in
-  match Html.findByName tag key with
+  match lookup tag label with
   | Ok (Html_attributes.Event { jsxName; _ })
     when String.ends_with ~suffix:"capture" jsxName ->
       Location.raise_errorf ~loc
@@ -178,19 +221,17 @@ let find_prop ~loc tag label =
   | Ok p -> p
   | Error `ElementNotFound ->
       Location.raise_errorf ~loc "[yuka] HTML tag '%s' does not exist." tag
-  | Error (`AttributeNotFound suggestion) -> (
+  | Error (`AttributeNotFound _) -> (
       match generic () with
       | Some p -> p
       | None ->
           let hint =
-            match suggestion with
+            match suggestion tag label with
             | Some s -> Printf.sprintf " Maybe you mean '%s'?" s
             | None -> ""
           in
           Location.raise_errorf ~loc
             "[yuka] The attribute '%s' is not valid on a '%s' element.%s" label tag hint)
-
-let event_name jsx = String.sub jsx 2 (String.length jsx - 2)
 
 let rewrite_attribute ~self ~loc tag (label, value) =
   let name, optional =
@@ -203,29 +244,38 @@ let rewrite_attribute ~self ~loc tag (label, value) =
   let prop = find_prop ~loc:vloc tag name in
   match prop with
   | Event { jsxName; _ } ->
+      (match value.pexp_desc with
+      | Pexp_constant (Pconst_string _) ->
+          Location.raise_errorf ~loc:vloc "[yuka] %s takes a function, not a string: write %s=(fun event -> ...)." name name
+      | _ -> ());
       let ev = estring ~loc (event_name jsxName) in
       let value = self#expression value in
       if optional then Maybe [%expr Stdlib.Option.map (Yuka.on [%e ev]) [%e value]]
       else Plain [%expr Yuka.on [%e ev] [%e value]]
   | Attribute { type_ = kind; name = dom; _ } | Rich_attribute { type_ = kind; name = dom; _ } ->
+      if not (Url.valid_name dom) then Location.raise_errorf ~loc:vloc "[yuka] %S is not a valid attribute name." dom;
       let dom_e = estring ~loc dom in
       let hole = reads_state value in
       let value = self#expression value in
+      let url = Url.checked ~tag:(String.lowercase_ascii tag) (String.lowercase_ascii dom) in
+      let tag_e = estring ~loc tag in
+      let attr = if url then [%expr Yuka.url_attr [%e tag_e]] else [%expr Yuka.attr_unchecked] in
+      let hole_attr = if url then [%expr Yuka.url_hole_attr [%e tag_e]] else [%expr Yuka.hole_attr_unchecked] in
       if hole then
         Plain
           [%expr
-            Yuka.hole_attr [%e dom_e]
+            [%e hole_attr] [%e dom_e]
               (fun () -> [%e option_string ~loc ~optional kind value])]
       else if optional || kind = Bool then
         Maybe
           [%expr
-            Stdlib.Option.map (Yuka.attr [%e dom_e])
+            Stdlib.Option.map ([%e attr] [%e dom_e])
               [%e option_string ~loc ~optional kind value]]
       else
         let ty = value_type ~loc kind in
         Plain
           [%expr
-            Yuka.attr [%e dom_e]
+            [%e attr] [%e dom_e]
               [%e to_string ~loc kind [%expr ([%e value] : [%t ty])]]]
 
 let attributes_expr ~loc props =
@@ -294,6 +344,33 @@ let split_args args =
     args;
   (!props, !children)
 
+let raw_text_element = function "script" | "style" -> true | _ -> false
+
+let lower_element ~self ~loc ~fnloc tag args =
+  let props, children = split_args args in
+  let attrs = attributes_expr ~loc (List.map (rewrite_attribute ~self ~loc:fnloc tag) props) in
+  let text c =
+    match c.pexp_desc with
+    | Pexp_constant (Pconst_string _) when not (is_jsx c) -> c
+    | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Ldot (Lident "Yuka", "text") | Lident "text"; _ }; _ }, [ (Nolabel, e) ])
+      when not (is_jsx c) ->
+        self#expression e
+    | _ ->
+        Location.raise_errorf ~loc:c.pexp_loc
+          "[yuka] <%s> takes only text: a string or (Yuka.text e), not an element, a component or an island." tag
+  in
+  let parts = List.map text children in
+  let content =
+    match parts with
+    | [] -> [%expr []]
+    | [ p ] when not (List.exists reads_state children) -> [%expr [ Yuka.text [%e p] ]]
+    | _ ->
+        let joined = [%expr Stdlib.String.concat "" [%e list_expr ~loc parts]] in
+        if List.exists reads_state children then [%expr [ Yuka.hole (fun () -> Yuka.text [%e joined]) ]]
+        else [%expr [ Yuka.text [%e joined] ]]
+  in
+  [%expr Yuka.lower [%e estring ~loc tag] [%e attrs] [%e content]]
+
 let rec template_element ~self ~parts ~loc ~fnloc tag args =
   if not (Html.is_html_element tag || Html.is_svg_element tag) then
     Location.raise_errorf ~loc:fnloc "[yuka] HTML tag '%s' does not exist." tag;
@@ -304,6 +381,7 @@ let rec template_element ~self ~parts ~loc ~fnloc tag args =
     i
   in
   let attr ((label, value) as prop) =
+    let value_loc = value.pexp_loc in
     let fixed =
       match label with
       | Labelled name when not (reads_state value) -> (
@@ -314,6 +392,11 @@ let rec template_element ~self ~parts ~loc ~fnloc tag args =
       | _ -> None
     in
     match fixed with
+    | Some (Some (dom, _)) when not (Url.valid_name dom) ->
+        Location.raise_errorf ~loc:value_loc "[yuka] %S is not a valid attribute name." dom
+    | Some (Some (dom, v)) when Url.unsafe ~tag:(String.lowercase_ascii tag) (String.lowercase_ascii dom) v ->
+        Location.raise_errorf ~loc:value_loc
+          "[yuka] %s=%S has a script URL; Yuka would print %s instead. Use an event handler." dom v Url.blocked
     | Some (Some (dom, v)) ->
         Some
           ( [%expr Yuka.Template.fixed [%e estring ~loc dom] [%e estring ~loc v]],
@@ -334,8 +417,11 @@ let rec template_element ~self ~parts ~loc ~fnloc tag args =
     | Pexp_constant (Pconst_string (s, _, _)) when (not (is_jsx c)) && s <> "" ->
         ([%expr Yuka.Template.text [%e estring ~loc s]], Template_build.Fixed_text s)
     | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident tag; loc = fnloc }; _ }, args)
-      when is_jsx c ->
+      when is_jsx c && not (raw_text_element tag) ->
         template_element ~self ~parts ~loc:c.pexp_loc ~fnloc tag args
+    | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident tag; loc = fnloc }; _ }, args) when is_jsx c ->
+        let i = add_part [%expr Yuka.Template.child [%e lower_element ~self ~loc:c.pexp_loc ~fnloc tag args]] in
+        ([%expr Yuka.Template.part [%e eint ~loc i]], Template_build.Part i)
     | _ ->
         let e = rewrite_child ~self c in
         let i = add_part [%expr Yuka.Template.child [%e e]] in
@@ -387,6 +473,9 @@ let rewrite_jsx self e =
   | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; loc = fnloc }; _ }, args) -> (
       let props, children = split_args args in
       match fn with
+      | Lident tag when raw_text_element tag ->
+          if not (Html.is_html_element tag) then Location.raise_errorf ~loc:fnloc "[yuka] HTML tag '%s' does not exist." tag;
+          lower_element ~self ~loc ~fnloc tag args
       | Lident tag -> template ~self ~loc ~fnloc tag args
       | Ldot (Ldot (Lident "Yuka", ("Await" | "Show" as m)), "createElement") ->
           let first, takes = if m = "Await" then ("async", "async, loading and failed") else ("status", "status, loading and failed") in
@@ -562,7 +651,8 @@ let mapper =
 
 let () =
   Codec_gen.register ();
+  Form_gen.register ();
   Driver.register_transformation "yuka"
     ~preprocess_impl:Island.check_placement
     ~rules:[ Context_free.Rule.extension Island.extension ]
-    ~impl:mapper#structure ~intf:mapper#signature
+    ~impl:(fun s -> mapper#structure (Css_ppx.attach s)) ~intf:mapper#signature

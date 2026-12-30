@@ -7,575 +7,101 @@
 
 <p align="center">Web framework for OCaml. Server-rendered, with islands.</p>
 
-Yuka renders pages on the server and streams slow parts as they become ready.
-The `yuka` library does not depend on a web server; the `yuka-dream` package
-runs an app on Dream, and another server needs one small adapter. Parts that need interaction are islands: small components that
-Melange compiles to JavaScript and that hydrate in the browser. Components are
-written in mlx (JSX for OCaml) and use signals, so a component runs once and
-only the parts that read a signal update.
+Yuka renders pages on the server and streams the slow parts as they become
+ready. The parts that need interaction are islands: small components that
+Melange compiles to JavaScript. A page with no island loads no JavaScript.
 
 ## Features
 
-- Signals: `State.make`, `State.get`, `State.set`, `State.memo`, `Effect`,
-  `Yuka.batch`. A memo is read-only: `State.set` on it does not compile. A write is a change unless the new value is the same as the
-  old one (identity, as JavaScript `===`); pass `~equal:( = )` for structural
-  equality.
-- Render once: no virtual DOM. Only holes and keyed lists update.
-- mlx syntax through a ppx (`yuka.ppx`), with attribute checks.
-- Compiled templates: the ppx turns each JSX tree into one HTML template that
-  the browser parses once and clones for each use.
-- Server rendering and hydration from one element tree, on native and Melange.
-- Streaming with `<Yuka.Await>`: send the page shell first, fill in the rest later.
-- Error boundaries with `<Yuka.Catch>` and loading states with `<Yuka.Show>`.
-- Client navigation with prefetch on hover, a cache that follows each page's
-  `Cache-Control`, and optional view transitions.
-- Islands: `let%client` components with a start strategy (`Load`, `Idle`,
-  `Visible`, `Interaction`) and lazy loading chosen where the island is used.
-- Codecs: `[@@deriving codec]` for props and action data.
-- Actions: declare once, call from the client, run on the server.
-- Remote data: `Remote.use` reads a query as a `Status.t` signal, with
-  retry, abort and `Remote.mutate` for optimistic changes. The server render
-  embeds the answers, so hydration sends no request.
-- Routes: one `Routes.mlx` tree. The `yuka-routes` generator turns it into a
-  `Routes` module shared by server and client (the route type, a typed
-  `href` and the matcher), and a server module that the request cycle runs:
-  assets, redirects, 405 and `OPTIONS`, guards, loaders, route headers and
-  the streamed page.
-- Prerender: pages marked `prerender=true` are written to a directory,
-  following links.
-- Two packages: `yuka` (a Melange entry also lists `yuka.js`, the browser
-  implementation of the DOM bindings) and `yuka-dream`, the Dream adapter.
+- **Signals, no virtual DOM.** A component runs once; only the parts that read a signal update.
+- **mlx syntax.** JSX for OCaml, checked at compile time.
+- **Streaming.** Send the page shell first and fill in the rest when it is ready.
+- **Islands.** Start on load, when idle, when visible or on interaction, and download only when needed.
+- **Typed routes.** One route tree gives typed links on the server and the client, and loaders and guards on the server.
+- **Actions and forms.** Declare once, run on the server, call from the browser. Forms work without JavaScript.
+- **Remote and live data.** Queries with retry and optimistic updates; server state pushed over a WebSocket.
+- **Scoped CSS.** One stylesheet per module, with a compile error for a class that does not exist.
+- **Client navigation.** Prefetch, cache and view transitions.
+- **Prerender** pages to static files, and **`yuka dev`** to rebuild and reload on change.
 
-## Examples
-
-### Counter
-
-A component that runs once. Only the text that reads `n` updates.
+## Example
 
 ```ocaml
 open Yuka
 
 let%client make ~(initial : int) () =
   let n = State.make initial in
-  <button onClick=(fun _ -> State.update n succ)>
+  <button on_click=(fun _ -> State.update n succ)>
     "Clicks: "
     (Yuka.int (State.get n))
   </button>
 ```
 
-### Streaming
+## Install
 
-The server sends the page with the skeleton at once. When the comments are
-ready, it sends them and the browser puts them in place.
-
-```ocaml
-let issue_page (i : Issue.t) : Yuka.server Yuka.element =
-  <main>
-    <h1>(Yuka.text i.title)</h1>
-    <Yuka.Await async=(Store.comments_async i.id)
-      loading=(<p>"Loading comments..."</p>)
-      failed=(fun msg -> <p>(Yuka.text ("Error: " ^ msg))</p>)>
-      (fun comments ->
-        <ul>
-          (Yuka.list (List.map (fun c -> <li>(Yuka.text c)</li>) comments))
-        </ul>)
-    </Yuka.Await>
-  </main>
-```
-
-The request cycle streams the page (see "Routes"). A page with no
-`Await` still pending after the shell and no island loads no JavaScript.
-
-### Island
-
-`let%client` declares a component that runs in the browser. Its props need a
-codec, so the server can send them. `<Yuka.Client>` mounts it in a server page.
-
-```ocaml
-(* greeting.mlx, shared by server and client *)
-module Item = struct
-  type t = { name : string; count : int } [@@deriving codec]
-end
-
-let%client make ~(item : Item.t) () =
-  let n = State.make item.count in
-  <button onClick=(fun _ -> State.update n succ)>
-    (Yuka.text (item.name ^ ": " ^ string_of_int (State.get n)))
-  </button>
-
-(* server page *)
-let page () =
-  <Yuka.Client loading=`Visible>
-    <Greeting item=({ name = "Hello"; count = 0 }) />
-  </Yuka.Client>
-
-(* client entry, main.ml, compiled with Melange *)
-let () = Yuka.mount ()
-```
-
-`Yuka.mount ()` starts the islands and makes links navigate without a full
-page load. It finds the islands through a module that `yuka-islands`
-generates. Add this rule next to the `melange.emit` of the client (here the
-islands are in the library `demo_shared`, in `../shared`):
-
-```
-(melange.emit
- (target out)
- (libraries demo_shared yuka yuka.js)
- (preprocess
-  (pps yuka.ppx melange.ppx))
- (module_systems es6))
-
-(rule
- (targets yuka_islands.ml)
- (deps
-  (source_tree ../shared))
- (action
-  (with-stdout-to
-   yuka_islands.ml
-   (run %{bin:yuka-islands} --library demo_shared ../shared))))
-```
-
-Without the rule, the build fails with `Unbound module Yuka_islands`.
-`let%client` must be at the top level of a `.mlx` file: in any other file
-(`.ml`, `.re`) it is a compile error, and `yuka-islands` scans only `.mlx` files.
-
-To write the manifest that `Yuka.Server.modules` and `Yuka.Server.bundle`
-take, add a second rule that runs
-`yuka-islands --manifest --library demo_shared ../shared` into
-`yuka_islands.json`.
-
-To load pages with a full page load, write `Yuka.mount ~navigation:false ()`.
-
-When the server HTML of an island does not match what the client renders,
-the browser console shows one warning per mismatch, for example
-`yuka: hydration mismatch in island Demo_shared.Counter at div > span:
-expected "1", found "0"`. Your bundler decides: for production, pass
-`--define:__YUKA_DEV__=false` to esbuild (or the same define to another
-bundler), and the log code is not in the bundle. Without the define, for
-example when the browser loads the Melange output with no bundler, the
-warnings are on.
-
-Every island is its own file, loaded with a dynamic `import`. Islands that
-are not on a page are never downloaded. An island loads at page open (`Load`,
-the default) or, with a trigger, starts later but still downloads at page
-open through the `modulepreload` link that the server prints from the
-manifest (without a manifest entry, an island downloads when it starts). To download and start it
-only at the trigger, write
-``<Yuka.Client loading=(`Lazy `Visible)>``. Lazy is chosen where the island is
-used, not in the island.
-
-### Remote data
-
-A query is an action that only reads (`Action.query`). An island reads it
-with `Remote.use`:
-
-```ocaml
-let issues =
-  Yuka.Action.query ~name:"issues" ~input:view_codec ~output:(Yuka.Codec.list Issue.codec)
-
-let%client make ~(view : view) () =
-  let source = Remote.use Queries.issues (fun () -> view) in
-  match Remote.status source with
-  | Status.Ready { data; _ } -> Yuka.int (List.length data)
-  | Status.Loading _ -> Yuka.text "Loading"
-  | Status.Failed { error; _ } -> Yuka.text (Status.error_to_string error)
-  | Status.Idle -> Yuka.empty
-```
-
-The query runs again when a State read by the input function changes; the
-request in flight is aborted. `Network` and `Server` errors are tried two
-more times. The server render runs the implementation and writes its answer
-after the island (`<script data-yuka-answer>`), so the browser starts with
-the same data and sends no request; a slow answer is streamed. After a
-change on the server, `Remote.invalidate query` fetches every mounted use
-again. `Remote.mutate source change run` shows `change` at once, calls
-`run`, keeps the change on success (or applies `~commit` with the result)
-and removes it on failure. An app that does not call `Remote` gets none of
-its code.
-
-### Prefetch, cache and transitions
-
-With navigation on, a link is prefetched 50 ms after the pointer or the
-focus enters it, or at once on pointer down; the click then uses that
-answer. A page whose rule gives `max-age=N` is kept for N seconds (also for
-back and forward); a `no-store` page is used once, from a prefetch less than
-10 s old. A successful action call empties the cache.
-
-```ocaml
-let () = Yuka.mount ~prefetch:`Hover ~transitions:true ()
-```
-
-```ocaml
-<a href=(Routes.href (Issue { id })) data_yuka_prefetch="visible">...</a>
-<a href="/export.csv" data_yuka_prefetch="off">...</a>
-```
-
-`~prefetch:`Visible` prefetches every link when it becomes visible, and
-`~prefetch:`Off` turns prefetch off. With `~transitions:true` each client
-navigation runs in a view transition, and `<html>` has
-`data-yuka-nav="push"`, `"back"` or `"forward"` for CSS. A page with no
-island has no client navigation; this CSS rule gives it cross-document
-transitions with no JavaScript:
-
-```css
-@view-transition { navigation: auto; }
-```
-
-### Errors and loading states
-
-`<Yuka.Catch>` shows a fallback when its children raise: while they render,
-in an effect, a memo or a hole that runs again, or in an event handler.
-`reset ()` renders the children again from their first state.
-
-```ocaml
-<Yuka.Catch fallback=(fun ~error ~reset ->
-    <div class_="crash">
-      <p>(Yuka.text error)</p>
-      <button onClick=(fun _ -> reset ())>"Try again"</button>
-    </div>)>
-  <Issue_props issue />
-</Yuka.Catch>
-```
-
-On the server, an exception in the children prints the fallback with the
-error `"server error"`, and the detail goes to `Server.log_error`. In an
-island, the client hydrates that fallback. An island with no `Catch` stops
-at its first exception and keeps its DOM; `Yuka.mount ~on_error ()` gets the
-message. A failed `Async` or `Status.Failed` is data, not an exception.
-
-`<Yuka.Show>` shows a `Status.t`: data while it loads again, `loading` only
-when there is no data yet.
-
-```ocaml
-<Yuka.Show status=(fun () -> State.get labels) loading=(<p>"Loading"</p>)
-  failed=(fun e -> <p>(Yuka.text (Status.error_to_string e))</p>)>
-  (fun labels -> <Chips labels />)
-</Yuka.Show>
-```
-
-### Routes
-
-`Routes.mlx` holds the route tree. It is read by the generator, not compiled:
-
-```ocaml
-let routes =
-  <Router>
-    <Route name=Home path="/" page=Pages.home />
-    <Group path="/issue/:id<Issue_id>" loader=Loaders.issue>
-      <Route name=Issue path="/" page=Pages.issue search={ tab = optional Tab } />
-      <Action name=Close path="/close" method_=`POST handler=Actions.close />
-    </Group>
-    <Route name=Doc path="/docs/:parts<string...>" page=Pages.doc />
-    <Route path="/i/:id<Issue_id>" redirect=(Permanent "/issue/:id") />
-  </Router>
-```
-
-Two dune rules in the shared library (native and Melange) write `routes.ml`:
-
-```
-(rule
- (targets routes.ast)
- (deps ../Routes.mlx)
- (action (with-stdout-to routes.ast (run %{bin:mlx-pp} %{deps}))))
-
-(rule
- (targets routes.ml)
- (action
-  (with-stdout-to routes.ml
-   (run %{bin:yuka-routes} --shared %{dep:routes.ast}))))
-```
-
-The module has `type t = Home | Issue of { id : Issue_id.t; tab : Tab.t option } | ...`,
-`href : t -> string` and `find : Yuka.Router.meth -> string list -> (string * string) list -> t Yuka.Router.lookup`.
-`href` percent-encodes each param. It raises `Invalid_argument` when a
-param segment is `""`, `"."` or `".."` (or a catch-all is `[]`): no URL
-could give such a segment back, because the server drops empty segments
-and browsers resolve dot segments.
-A param type is `int`, `string`, `string...` (catch-all, last segment) or a
-module with `of_string` and `to_string` (`Yuka.Router.PARAM`). Search fields
-are `optional T`, `default T value` or `many T`. Two nodes with the same path
-shape and a common method fail the build with a location in `Routes.mlx`.
-Otherwise the more specific path wins: a static segment before a param, a
-param before a catch-all. A client that calls only `href` does not contain
-`find`.
-
-A third rule writes the server module, in the server library:
-
-```
-(rule
- (targets routes_server.ml)
- (action
-  (with-stdout-to routes_server.ml
-   (run %{bin:yuka-routes} --server --shared-module Demo_shared.Routes
-    %{dep:../shared/routes.ast}))))
-```
-
-`Routes_server.app` is a `Yuka.Server.app`. Loaders, guards and handlers take
-the server's request first (`Dream.request` with Dream), then the params by
-label. A page function returns `Yuka.Server.page ~title (fun () -> ...)`; it
-gets the params, the search fields and the loader results (labelled with the
-loader's name: `loader=Loaders.issue` gives `~issue`). The loaders of one
-route start together. A `not_found` page gets the params of the
-path of its node and `~target` (the request path); an `error` page gets
-them and `~status`. So no param of that path can be named `target` (with a
-`not_found`) or `status` (with an `error`): the build fails.
-
-Loaders, guards and handlers that ignore the request must still name its
-type (`(_ : Dream.request)`) when no other function of the tree fixes it;
-otherwise `Routes_server.app` has a weak type variable. A tree where no
-function takes the request needs `routes_server.mli` with
-`val app : Dream.request Yuka.Server.app` (see "Getting started").
-
-`Yuka.Server.handle config app` answers one request in a fixed order:
-`/_yuka/` (actions, client JavaScript) and public files, a 308 for a
-trailing slash, the match, redirect nodes, 405 with `Allow`, `OPTIONS`,
-guards, loaders, then the page. The page has no module script unless it has
-an island, and no inline script unless an `Await` is still pending when the
-shell is sent. Each layout's children are inside
-`<yuka-outlet data-k="KEY" style="display:contents">`, and a link to the
-current path gets `aria-current="page"` (not inside an island).
-
-A client navigation sends the outlet keys of the page. When the new page
-shares layouts with it, the server sends only what goes inside the deepest
-shared outlet, and the client replaces only that: islands in shared layouts
-keep their state. The `display:contents` element adds one level to CSS
-child selectors (`.main > .x`). When the server's build id (route tree and
-client files) differs from the page's, the client loads the page in full.
-
-### With Dream
-
-The `yuka-dream` package runs the cycle on Dream:
-
-```ocaml
-let () =
-  let assets =
-    Yuka.Server.modules ~dir:"client/out" ~entry:"demo/client/main.js"
-      ~manifest:(read_file "client/yuka_islands.json")
-      ~packages:[ "melange"; "melange.js"; "yuka"; "yuka.js" ]
-      ~digest:(Yuka_dream.tree_digest "client/out")
-  in
-  let config =
-    Yuka.Server.config ~assets ~public:[ ("/static", "static") ]
-      ~styles:[ "/static/style.css" ] ()
-  in
-  Dream.run @@ Dream.logger @@ Yuka_dream.handler config Routes_server.app
-```
-
-`Yuka.Server.modules` serves the Melange module tree under `/_yuka/` with an
-import map; `Yuka.Server.bundle` serves an esbuild bundle (with its
-`--metafile`, so the `<link rel="modulepreload">` of each island points at
-its hashed chunk). Actions are answered at `POST /_yuka/action/<name>`.
-`Yuka_dream.to_async` and `to_lwt` convert between `Lwt.t` and
-`Yuka.Async.t`.
-
-Another server implements `Yuka.Server.ADAPTER` (request fields, `respond`,
-`file`, `exists`, its promise type) and gets a handler from
-`Yuka.Server.Make`.
-
-### Prerender
-
-`prerender=true` on a node marks its pages for prerendering.
-`Yuka_dream.prerender ~out config app` renders each such page with no param,
-then follows the links of each page to other prerender pages (links to
-another origin are not followed), and writes the files: `/` to
-`index.html`, `/a/b` to `a/b/index.html`, `/feed.xml` to `feed.xml`, plus
-`404.html` and the `/_yuka/` and public files. A page that does not answer
-2xx is skipped with a warning. `Yuka.Server.config ~prerendered:dir` serves
-those files for a plain `GET` (no query, no `Yuka-Navigate`) after the
-guards, and renders the page when its file is missing. The demo writes its
-prerendered pages with `demo_server.exe --prerender DIR`.
-
-## Getting started
-
-You need OCaml 5.4 and opam. Install Yuka, the Dream adapter and mlx (it
-gives `mlx-pp`, which reads `.mlx` files):
+Yuka is not on opam yet. Pin it from GitHub:
 
 ```sh
-opam install yuka yuka-dream mlx
+opam pin add yuka git+https://github.com/davesnx/yuka.git
+opam pin add yuka-dream git+https://github.com/davesnx/yuka.git
+opam install mlx
 ```
 
-This app has one page with one island, a counter. Create these files in an
-empty directory.
+`yuka-dream` runs an app on [Dream](https://github.com/camlworks/dream).
+Another server needs one small adapter.
 
-`dune-project`:
+## Security
 
-```
-(lang dune 3.16)
+- Text and attribute values are HTML-escaped on the server.
+- URL attributes (`href`, `src`, `action`, `formaction`, `poster`,
+  `xlink:href` and the like, in any case, and `values`, `to`, `from`, `by`
+  of SVG animations) are read as the browser reads them (case, leading
+  spaces and control characters, tabs and newlines). A `javascript:` or
+  `vbscript:` URL is printed and set as `about:blank#blocked`, like React
+  does; so is a `data:` URL where it would open or load a document or a
+  script (links, forms, frames, `object`, `embed`, `script`, SVG `use`). A
+  `data:` image or media URL is kept. A dev build logs the first block; a
+  literal one in `.mlx` does not build. There is no way around it: use an
+  event handler. In the browser the check runs where the attribute is set,
+  with the real element, so it gives what the server prints.
+- `srcdoc` of `iframe` is HTML, and `href` of `base` changes where every
+  relative URL of the page points: a value that is not a literal in `.mlx`
+  is printed and set as the empty string. Write them in `.mlx`, or point
+  `src` at a page.
+- `src` of `script` loads code: Yuka checks its scheme only. Never build it
+  from user input. The same goes for the `content` of
+  `<meta http-equiv="refresh">`: browsers do not follow a script URL there,
+  but it can send the page to any other site.
+- A tag name must be a letter followed by letters, digits and `-`;
+  anything else raises an exception (in the browser, the DOM refuses it).
+- An attribute name that is empty, starts with `on` (any case), or has a
+  space, a control character, `"`, `'`, `<`, `>`, `/` or `=` raises an
+  exception. Event handlers are functions: `on_click=(fun event -> ...)`
+  in `.mlx` or `Yuka.on`; a string handler in `.mlx` does not build.
+- `Yuka.Browser.navigate` does nothing with a `javascript:`, `vbscript:`
+  or `data:` URL (a dev build logs it once). A form follows only a
+  `redirect` on this site: the server answers 500 and logs one that is
+  not, and the browser refuses one from another origin and shows an error.
+- Hand-written templates go through `Yuka.template_of_shape`, which checks
+  their tags and fixed attributes as above.
+- `<script>` and `<style>` take one text (the ppx joins the texts and
+  values you write inside them) and nothing else, in any case and in any
+  namespace. In HTML their text is printed as written, not HTML-escaped:
+  every `</` gets a backslash after the `<`, and so does `<!--` in a
+  JavaScript script; in a script of another type (JSON, import map), every
+  `<` becomes `\u003c`. Inside `<svg>` and `<math>` (but not in an
+  SVG `<foreignObject>`) they are ordinary elements and their text is
+  escaped; so it is inside `<select>`, where an HTML parser can drop the
+  start tag and read the text as markup.
 
-(using melange 0.1)
+## Learn more
 
-(dialect
- (name mlx)
- (implementation
-  (extension mlx)
-  (merlin_reader mlx)
-  (preprocess
-   (run mlx-pp %{input-file}))))
-```
-
-`Routes.mlx`, the route tree:
-
-```ocaml
-let routes =
-  <Router>
-    <Route name=Home path="/" page=Pages.home />
-  </Router>
-```
-
-`dune`, which parses the route tree once for the two generators:
-
-```
-(rule
- (targets routes.ast)
- (deps Routes.mlx)
- (action
-  (with-stdout-to routes.ast (run %{bin:mlx-pp} %{deps}))))
-```
-
-`shared/dune`, the code of both server and browser, with the shared
-`Routes` module:
-
-```
-(library
- (name shared)
- (modes native melange)
- (libraries yuka)
- (preprocess (pps yuka.ppx)))
-
-(rule
- (targets routes.ml)
- (action
-  (with-stdout-to routes.ml
-   (run %{bin:yuka-routes} --shared %{dep:../routes.ast}))))
-```
-
-`shared/counter.mlx`, the island:
-
-```ocaml
-open Yuka
-
-let%client make ~(initial : int) () =
-  let n = State.make initial in
-  <button onClick=(fun _ -> State.update n succ)>
-    "Clicks: "
-    (Yuka.int (State.get n))
-  </button>
-```
-
-`server/dune`:
-
-```
-(executable
- (name main)
- (libraries shared yuka yuka-dream dream)
- (preprocess (pps yuka.ppx)))
-
-(rule
- (targets routes_server.ml)
- (action
-  (with-stdout-to routes_server.ml
-   (run %{bin:yuka-routes} --server --shared-module Shared.Routes
-    %{dep:../routes.ast}))))
-```
-
-`server/routes_server.mli`. No function of this route tree takes the
-request, so the interface gives its type:
-
-```ocaml
-val app : Dream.request Yuka.Server.app
-```
-
-`server/pages.mlx`, the page that `Routes.mlx` names:
-
-```ocaml
-let home () =
-  Yuka.Server.page ~title:"Hello" (fun () ->
-      <main>
-        <h1>"Hello from Yuka"</h1>
-        <Yuka.Client><Shared.Counter initial=0 /></Yuka.Client>
-      </main>)
-```
-
-`server/main.ml`:
-
-```ocaml
-let read_file path = In_channel.with_open_bin path In_channel.input_all
-
-let () =
-  let assets =
-    Yuka.Server.modules ~dir:"_build/default/client/out" ~entry:"client/main.js"
-      ~manifest:(read_file "_build/default/client/yuka_islands.json")
-      ~packages:[ "melange"; "melange.js"; "yuka"; "yuka.js" ]
-      ~digest:(Yuka_dream.tree_digest "_build/default/client/out")
-  in
-  let config = Yuka.Server.config ~assets () in
-  Dream.run @@ Dream.logger @@ Yuka_dream.handler config Routes_server.app
-```
-
-`client/dune`, the browser code and the island list:
-
-```
-(melange.emit
- (target out)
- (libraries shared yuka yuka.js)
- (preprocess (pps yuka.ppx melange.ppx))
- (module_systems es6))
-
-(rule
- (targets yuka_islands.ml)
- (deps (source_tree ../shared))
- (action
-  (with-stdout-to yuka_islands.ml
-   (run %{bin:yuka-islands} --library shared ../shared))))
-
-(rule
- (targets yuka_islands.json)
- (deps (source_tree ../shared))
- (action
-  (with-stdout-to yuka_islands.json
-   (run %{bin:yuka-islands} --manifest --library shared ../shared))))
-```
-
-`client/main.ml`:
-
-```ocaml
-let () = Yuka.mount ()
-```
-
-Build and run it from the directory of `dune-project`:
-
-```sh
-dune build
-dune exec ./server/main.exe
-```
-
-Open `http://localhost:8080/` and click the button. The sections above
-describe each part.
-
-### The demo
-
-The demo is an issue tracker. It uses every feature above. From the
-repository root:
-
-```sh
-dune build @demo/all
-_build/default/demo/server/demo_server.exe --port 8080
-```
-
-Open `http://localhost:8080/`. See `demo/README.md` for the pages and flags.
-
-Run the tests:
-
-```sh
-dune test
-```
-
-DOM tests run under node with jsdom: run `npm install` first.
+- [`demo/`](demo/README.md): an issue tracker that uses most features.
+- [`DESIGN.md`](DESIGN.md): how Yuka works.
 
 ## Status
 
-Experimental. APIs change. `DESIGN.md` describes the current design.
+Experimental. APIs change.
 
 ## Credits
 

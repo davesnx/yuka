@@ -85,7 +85,11 @@ markers everywhere: the client hydrates their output.
 - mlx gives `[@JSX] tag ~a:1 ~children:[...] ()`. The ppx turns a lowercase
   tag into `Yuka.lower "tag" [attributes] [children]`, with html_of_jsx's
   attribute checks as the baseline (valid attributes for the tag, plus
-  `data-*` and `aria-*`), and `onClick` style props into `Yuka.on "click"`.
+  `data-*` and `aria-*`), and `on_click` style props into `Yuka.on "click"`.
+  Props on a lowercase tag are snake_case: `on_` and the DOM event name
+  (`on_mousedown`), and the snake form of other names (`view_box`,
+  `stroke_width`, `accept_charset`). A prop with an uppercase letter is an
+  error that gives the snake name.
 - An uppercase tag `<M.Name a=1 />` becomes `M.Name.make ~a:1 ()`, with
   `~children` only when children are given.
 - A string literal child becomes `Yuka.text`. A child or an attribute value
@@ -190,9 +194,10 @@ markers everywhere: the client hydrates their output.
   cycle answers it; `Yuka.Private.handle_action` in tests): the body
   is the JSON input. The answer is JSON: `{"ok": output}` with 200, or
   `{"error": message}` with:
-  - 403: an `Origin` header that does not match the request `Host`
-    (scheme ignored). No `Origin` is allowed; `Origin` without `Host` is
-    refused.
+  - 403: an `Origin` whose authority is not the request `Host` (scheme
+    ignored), or no `Origin` and no `Sec-Fetch-Site: same-origin`.
+    `Origin` without `Host` is refused. Form posts and `Action` routes use
+    the same rule (`Server.trusted_origin`).
   - 404: unknown action.
   - 415: `Content-Type` is not `application/json` (parameters such as
     `charset` are allowed).
@@ -200,18 +205,19 @@ markers everywhere: the client hydrates their output.
     says which.
   - 500: the implementation raised or its promise failed. The message is
     always `action failed`; the failure goes to `Yuka.Server.log_error`.
-  - 413: the body is over 1 MiB (checked by `Content-Length` first, then
-    while reading). The message is `request too large`.
-  Checks run in this order: origin, action name, content type, body size,
-  body.
+  - 413: the body is over 1 MiB (`ADAPTER.body`: `Content-Length` first,
+    then while reading). The message is `request too large`.
+  Checks run in this order: origin, action name, content type (all from
+  the headers, no body read), body size, body.
 - A ppx form (`let%action`) can come later; this form needs no target
   switch in the ppx.
 
 ## Router
 
 - Pages are server routes (a multi-page app). Since 2026-11-10 they come
-  from `Routes.mlx` through `yuka-routes` and the request cycle; see
-  "Routes.mlx generator", "Request cycle" and "yuka-dream". The typed
+  from `Routes.ml` through `yuka-routes` and the request cycle; see
+  "Routes.mlx generator", "Request cycle", "yuka-dream" and "Routes.ml:
+  one OCaml expression". The typed
   path GADT of `Yuka.Router` is gone.
 
 ## Demo: mini Linear
@@ -673,11 +679,11 @@ inside `yuka`.
 - So no upgrade or `(lang dune X)` bump helps; `(lang dune 3.16)` stays. The
   single context already works: `yuka` has `(modes native melange)` and
   builds in the default context (`dune build` in the repository).
-- Per-mode code in `yuka` already has a mechanism: the virtual module `web`
-  (`yuka.native` default, `yuka.js` in a Melange entry). `mount` does not need
-  more, because `Client` and `Router` compile on both targets and call
-  `Web`. Melange-only code stays in `dom/js/`. This is why `mount` lives in
-  `src/yuka.ml`.
+- Per-mode code in `yuka` already has a mechanism: the virtual modules `web`,
+  `dev` and `client` (`yuka.native` default, `yuka.js` in a Melange entry).
+  `mount` does not need more, because `Router` compiles on both targets and
+  calls `Web`, and `Client` has a native stub. Melange-only code stays in
+  `dom/js/`. This is why `mount` lives in `src/yuka.ml`.
 
 ### Lazy islands (replaced by "v1: lazy as a value of `loading`")
 
@@ -848,29 +854,17 @@ type loading = [ `Load | trigger | `Lazy of trigger ]
   builds `yuka` with `dune build -p` (the release profile), so a flag fixed
   when `yuka` compiles would be wrong for every installed app. `Dev` is a
   second virtual module of `yuka` (next to `Web`). Its browser
-  implementation (`dom/js/dev.ml`) is two constants, the first statements of
-  `dev.js`, with no import before them:
-  `on = typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__` and
-  `mismatch = <same test> ? function ... : 0`. With
-  `--define:__YUKA_DEV__=false`, esbuild folds both to the primitives `false`
-  and `0` in that file, inlines them into `client.js` and removes their
-  declarations, so the message code is not in the bundle. With no define
-  (dev, no bundler, the jsdom tests), `on` is `true`. `yuka.native`
-  implements `Dev` with `on = false`.
-- Cost in a production bundle: esbuild inlines `false` only when it prints
-  the bundle, after its minifier has joined statements, so each check
-  leaves a few bytes (`!1,`). `make size`: keyed app 33376 B / 10997 B gzip,
-  42 B / 17 B gzip more than without the checks; demo chunks 116938 B /
-  36377 B gzip, 42 B / 7 B gzip more. `src/client.ml` writes the root check
-  of `start` as `if Dev.on then ... else ...`; other shapes left the whole
-  dev branch in the bundle.
-- Designs that cost no bytes need the condition to be known when
-  `client.ml` compiles: a constant from the dune profile of `yuka`
-  (rejected above), or a second implementation library that holds the
-  hydration code compiled twice, which the app chooses in its
-  `melange.emit` per profile. The second is a large split of `client.ml`
-  for about 17 B gzip; not done. A `mount ~dev:true` argument would keep the
-  whole message code in every bundle.
+  implementation (`dom/js/dev.ml`) is `on = <the test below>` and
+  `mismatch = <same test> ? function ... : 0`. Each check in `dom/js/client.ml` is the raw test
+  `typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__` in place. With
+  `--define:__YUKA_DEV__=false`, esbuild folds it to `false` when it parses
+  the file, before tree shaking, so the dev branches and everything only
+  they call (`Dev.mismatch`, option conversions, `Curry._3`) are not in the
+  bundle. With no define (dev, no bundler, the jsdom tests), the test is
+  `true`. A shared constant `Dev.on` in another file is folded only when
+  esbuild prints the bundle, after tree shaking: it left 392 B of `Curry._3`
+  in the keyed app; `Dev.on` stays for code in `src/` (`Form`). `yuka.native`
+  implements `Dev` with `on = false` and a no-op `mismatch`.
 - Checked against an installed `yuka`: built with `dune build -p yuka`,
   installed with `dune install --prefix`, used by a small app; its esbuild
   bundle has the message without the define and not with it.
@@ -1021,13 +1015,21 @@ type loading = [ `Load | trigger | `Lazy of trigger ]
   `Template` are now their own files, and `yuka.ml` binds them with
   `module X = struct include X end`, which Melange compiles with known
   arity. The keyed benchmark entry went from 90 `Curry._` call sites to 1.
-- Calls from the runtime into the virtual module `Web` still go through
-  `Curry` (161 sites in the runtime): the runtime is compiled against
-  `web.mli` only. Known arity there needs `external` or `[@u]` in
-  `web.mli`. Both need `melange.ppx` on the shared library, which also runs
-  for native: it turns a `[@u]` type into a `Js.Fn` type and a
-  `[@@mel.send]` external into an encoded primitive, and native has neither
-  (an external would need a C stub per DOM primitive). Not done.
+- Calls from `src/` into the virtual module `Web` go through `Curry`: they
+  are compiled against `web.mli` only. Known arity there needs `external`
+  or `[@u]` in `web.mli`. Both need `melange.ppx` on the shared library,
+  which also runs for native: it turns a `[@u]` type into a `Js.Fn` type
+  and a `[@@mel.send]` external into an encoded primitive, and native has
+  neither (an external would need a C stub per DOM primitive).
+- `Client`, the module with the most DOM calls, is therefore a virtual
+  module: `src/client.mli`, the browser implementation in
+  `dom/js/client.ml` (compiled next to `web.ml`, with `melange.ppx`) and a
+  native stub in `dom/native/client.ml` (island values work; `render`,
+  `hydrate` and `start` raise "browser only", as they did through the native
+  `Web`). Its calls into `Web` have known arity and most are inlined, and it
+  uses JavaScript `null`, arrays and `Map` instead of OCaml options and
+  lists on the mount path. The rest of `src/` still calls `Web` through
+  `Curry` (`Navigation`, `Platform`, `Async`).
 
 ## Small client bundles (2026-11-10)
 
@@ -1108,6 +1110,9 @@ the budget in `bench/size/budget.json`.
   queue.
 
 ## Routes.mlx generator (2026-11-10)
+
+The input format and the reader changed later; see "Routes.ml: one OCaml
+expression".
 
 Spec: `.workplace/docs/routes-spec.md`. Built: increment 1, the generator
 and the shared module. The request cycle, `yuka-dream`, the demo migration
@@ -1193,8 +1198,8 @@ what changed from the spec. `yuka-dream` and the demo migration are in
   actions; handler (rule headers, then the handler's, then the rule
   `cache-control` unless set; `HEAD` drops the body) or loaders, headers
   (`content-type`, `vary: Yuka-Navigate`, rule headers and
-  `cache-control`), `HEAD` stops without calling the page body, then the
-  streamed document.
+  `cache-control`), then the streamed document (`HEAD` renders it too and
+  drops the body; see "Server rendering speed").
 - Errors: a stop or an exception before the first write gives the
   fallback page (404 or 500, root headers, `no-store`, the message only in
   `log_error`). The shell is printed before `handle` returns, and a render
@@ -1254,7 +1259,7 @@ what changed from the spec. `yuka-dream` and the demo migration are in
   the three dune rules, diffs the server output against
   `routes_server.expected`, and runs 60 cases through `Make` with a test
   adapter (record request, `Async.t` as `io`, a fake file table): each
-  step and status code above. Breaking a step (no 308, `HEAD` renders, no
+  step and status code above. Breaking a step (no 308, `HEAD` with another length, no
   `HEAD` in `Allow`, guards reversed, dot segments allowed, no log, no
   `OPTIONS` 204, no entry script, `aria-current` on every link, no
   outlets, no rule cache, no origin check, loaders started one after
@@ -1424,6 +1429,93 @@ R3 (ticket 12); its "Changes during build" section lists the differences.
   kind and asks again when it commits during a request; the typed server
   transport ref is `Remote.server_send`.
 
+## Live data (2026-11-10)
+
+Spec: `.workplace/docs/data-spec.md` section 3 (ticket 13).
+
+- `Topic.declare ~name ~key ~state`; the wire key is the JSON of the key.
+- Server (`src/live_server.ml`, `Yuka.Server.Live`): `serve ?allow topic
+  load`, `publish topic key state`, `run` (the protocol on one socket),
+  `SOCKET` and `Handle`. Entries per `(topic, key)` exist while they have a
+  subscriber; the last unsubscribe removes the entry, and the next
+  subscribe runs the loader again. `seq` comes from one process counter. A
+  publish while the loader runs wins over the loaded state. Each socket
+  sends in order; a state that waits to be sent is replaced by a newer one
+  of the same subscription.
+- Protocol v1 (JSON text frames): client `hello` (version and token), `sub`,
+  `unsub`, `sync`, `ping`; server `hello` (with a fresh token), `state`,
+  `error`, `synced`, `pong`. Close codes: 4400 bad message, 4403 token
+  refused, 4426 other version, 1009 message over 64 KiB, 4408 no message
+  for 60 s. At most 64 subscriptions per socket.
+- Settle rule of `Live.mutate`: on `Ok` the client sends `sync` for the
+  subscription; the server answers `synced` behind the latest state of the
+  subscription on that socket. The action publishes before it answers, so
+  that state holds the change, in whatever order the HTTP answer and the
+  socket message arrive. While the socket is down, `sync` follows the next
+  `sub`.
+- Token: `Server.ADAPTER.csrf_token`; the first `Live.use` of a render
+  writes it as the answer `l:csrf`, so a page with no live use asks no
+  token. The server `hello` carries a fresh token for the next `hello`.
+  Sessions and the secret must be shared by every node and survive a
+  restart (`cookie_sessions` and `set_secret` in the demo).
+- Client (`src/live.ml`): one socket per page, opened by the first use and
+  closed 2 s after the last; reconnect after 250, 500, 1000, 2000, 4000,
+  then 5000 ms (half to all of each, at random), reset by a server `hello`.
+  While `navigator.onLine` is false it waits for the `online` event or
+  5 s, whichever comes first (a headless Chrome in a sandbox reports
+  offline with a working network). Ping every 25 s; 10 s of silence after
+  a ping closes the socket. The client does not wait for the server's
+  close reply when it closes the socket itself: `yuka-dream` does not
+  answer a client close frame (see below), so the browser would stay in
+  `CLOSING` until its own timeout.
+- `yuka-dream`: `Yuka_dream.handler` answers `GET /_yuka/live` before the
+  request cycle. Calling `Dream.close_websocket` after the connection is
+  gone spins at 100% CPU (dream issue #467; in httpun-ws 0.2.0,
+  `Wsd.report_result` on `Closed` closes the writer without draining it).
+  So the socket is created with `~close:false` and `run` closes only a
+  live connection: never after `receive` gave `None` (the client closed),
+  and not after a timeout (4408) or a failed send or receive (1011). With
+  `~close:false` and no `close_websocket` call, Dream sends no close reply
+  to a client close frame (measured with a raw client against the demo,
+  dream 1.0.0~alpha8; with a call while the connection is alive the reply
+  `1000` is sent). Remaining risk until httpun-ws is fixed upstream (a PR
+  for camlworks/dream#467): a publish written to a client that reset its
+  connection just before can freeze the server at 100% CPU. README and
+  `yuka_dream.mli` say so.
+- Demo: the issue list on `Topics.issues` (key `All` or `Mine`) and the
+  properties panel on `Topics.issue`, both with `Live.mutate`;
+  `update_issue` and `create_issue` publish. The label chips above the list
+  read the query `Queries.labels` (remote data), which the list and the new
+  issue dialog invalidate.
+- Review fixes:
+  - Token renewal: each `pong` carries a fresh token; a first `Live.use`
+    takes the token of its page; on 4403 the client asks
+    `GET /_yuka/csrf` (request cycle, origin rule of the action call) once
+    and connects again. A refusal after that is final only for the uses of
+    that socket: a new use (after a navigation) connects again.
+  - Bounds: at most 256 replies wait on a slow socket (else close 1008);
+    `synced R` answers every `sync` up to `R`, so the server keeps one ref
+    per subscription. No `hello` within 10 s, or no message for 60 to 120 s,
+    closes 4408, with one timer per socket. `Server.Live.set_limits`
+    (default 16 sockets per session, 10,000 per process) closes 1013 over a
+    limit.
+  - A failed send or receive ends the socket and its subscriptions (1011).
+    The socket is closed once, by the protocol code, and never after the
+    client closed it.
+  - The entry key is the key decoded and encoded again
+    (`Topic.wire_key`), so `{"b":2,"a":1}` and `{"a":1,"b":2}` are one
+    entry.
+  - `allow` runs on each subscribe of each connection; a reconnect checks
+    again. `Server.Live.revoke` closes matching sockets with 4401 (logout,
+    permission change); until then a subscriber gets every publish.
+  - One exception guard (`Async.guard`; `Server.guarded` adds the app's
+    `reject`), one failure mapping, and `Answers.record_value` for the
+    token answer.
+- Measured (`dune build --profile=release @bench/live/bench-live`, one
+  machine under load): 25 issues 6 KB per message, publish to 100 sockets
+  under 1 ms; 500 issues 122 KB, 14 ms; 5000 issues 1.2 MB (over the 1 MiB
+  warning), encode 7 ms, publish to 100 sockets 142 ms.
+
 ## Error boundaries (2026-11-10)
 
 Ticket 21; `.workplace/docs/app-spec.md` section 21, option A.
@@ -1467,6 +1559,73 @@ Ticket 21; `.workplace/docs/app-spec.md` section 21, option A.
 - Size: the routing is in every client app (about 180 B gzip on the keyed
   benchmark); `Catch`, `Show` and `Status` are top-level values, dropped
   when unused.
+
+## Forms (2026-11-10)
+
+Spec: `.workplace/docs/app-spec.md`, section 20, option B (ticket 20); its
+"20: changes during build" lists the differences.
+
+- `[@@deriving form]` (`ppx/form_gen.ml`) on a record writes `type
+  <t>_field` (one constant constructor per label), `<t>_field_name` and
+  `<t>_form : (<t>, <t>_field) Yuka.Form.t`. The generated decoder calls
+  `Yuka.Form.field` for each label with a kind (`string`, `int`, `float`,
+  `bool`, `option`, `list`, `custom M.of_string M.to_string`), collects
+  every error in field order, and builds the record with `Form.finish`.
+- `Form.action ~name ~fields ~output` is an `Action.t` whose input is sent
+  as the encoded fields (`[[name, value], ...]`) and whose answer is
+  `{"value": o, "redirect": "/..."}` or `{"errors": [[name|null, message]]}`.
+  `Action.t` has a `form` field (raw fields to input JSON or errors JSON),
+  set only by `Form.action`, so the cycle can decode a raw post without
+  knowing the types.
+- Request cycle: a `POST` to a page path (the route has `GET`) with
+  `application/x-www-form-urlencoded` and a `_yuka_action` field is a form
+  post. It checks the origin (`Origin` equal to `Host`, or no `Origin` and
+  `Sec-Fetch-Site: same-origin`, else 403), the 1 MiB limit (413), and the
+  action (404); it decodes, runs the JSON handler of the action, and answers
+  303 to `redirect` or the page URL, or renders the page as for `GET`
+  (guards and loaders run) with status 422 and `no-store`. The printer
+  session holds `form = (action, fields, errors)`; `<Yuka.Form>` of that
+  action prints the sent values and errors, and `data-yuka-sent` on the
+  `<form>` so an island hydrates with them. Any other `POST` to a page is
+  405 as before.
+- `<Yuka.Form>` (`src/form.ml`): `<form method="post"
+  data-yuka-action="NAME">` with the hidden `_yuka_action` input. In an
+  island its `submit` handler reads `FormData` (`Web.form_values`), decodes,
+  and calls the action; `pending` and the errors are States. A read of
+  `Form.pending` outside a hole renders the enclosing component again (the
+  demo's submit button is in a hole).
+- Size: keyed app 10648 -> 10664 B gzip (it has no `form.js`; `make size`
+  checks it); demo client 39764 -> 41400 B gzip.
+- Demo: `/new` (server-only form, works with JavaScript off) and the new
+  issue dialog (`<Yuka.Form>` in the `New_issue` island) share
+  `Views.Issue_form`.
+- Review fixes: `ADAPTER.body` takes `~limit` and gives `None` over it
+  (`yuka-dream` reads the body stream and stops), used by the form post and
+  the action call. The form post checks the origin from the headers first,
+  then runs the page's guards, then reads the bounded body. `Action.t.form`
+  is a GADT that holds the `Form.t`, so the cycle and `<Yuka.Form>` decode
+  once with the typed decoder, and field names come from the `Form.t`.
+  The redirect is read from each answer (no shared ref). The posted form
+  is told by `?key` (`_yuka_key`); the 422 state goes to that form only,
+  and an island keeps the state of `data-yuka-sent` until a submit in the
+  browser removes the attribute. The browser adds
+  the submitter's `name`/`value` to the fields. With no `on_ok` and no
+  redirect, an island submit navigates to the page URL. The deriver
+  refuses type parameters and labels that start with `_`, and reads
+  `String.t`, `Int.t`, `Float.t`, `Bool.t` as the base kinds.
+- Second review fixes: the action call checks origin, name and content
+  type from the headers before it reads the body. `yuka-dream` refuses a
+  `Content-Length` over the limit with no read and closes the body stream
+  over the limit. The form 303 (and the island answer's `redirect`) goes only
+  to a path or an `http:`/`https:` URL of the request `Host` (scheme read as
+  `Url` reads it, so `javascript://HOST/` is refused) with no control character (below space, or DEL: browsers drop
+  TAB, CR and LF from a URL, so `/\t/evil.com` is `//evil.com`); else the
+  500 page and a log. One origin rule,
+  `Server.trusted_origin`, for form posts, the action call and `Action`
+  routes. Unknown field names in errors from the server are form errors;
+  a `data-yuka-sent` that does not parse is ignored (a console message in
+  a dev build). A form post with a content type other than
+  `application/x-www-form-urlencoded` is 405 before the guards run.
 
 
 ## Prefetch, navigation cache and view transitions (2026-11-10)
@@ -1513,3 +1672,302 @@ Ticket 22; `.workplace/docs/app-spec.md` section 22, option A.
   (`time-counter`, made in order).
 - Size: about 1.4 KB gzip in an app that mounts navigation (demo +1381 B); 0 in
   the keyed benchmark, which does not.
+
+## CSS per module (2026-11-10)
+
+Ticket 23; `.workplace/docs/app-spec.md` section 23, option B built
+through A.
+
+- One sheet per file, declared by `module Css = [%yuka.css "file.css"]`
+  (a whole-file pass of the ppx, after `let%client`). The ppx reads the
+  file next to the source (dune `preprocessor_deps`), scans the selectors
+  (`ppx/css_scan.ml`: comments, strings and `url()` with a quoted or bare
+  argument are skipped; a segment is a selector when it ends with `{` and
+  does not start with `@`, except `@scope` (all of it) and `@supports`
+  (inside `selector()`); `[...]` is skipped; class names follow the CSS
+  identifier rules, with escapes and non-ASCII code points) and makes
+  `Css.stylesheet` and one string per class, the unescaped name and
+  `_HASH`. The OCaml name keeps letters, digits and `_`, other ASCII
+  becomes `_`, a leading digit gets `_`; a non-ASCII name is an error. The hash is the first 8 hex digits of the MD5 of the
+  file text, for both the class names and the file name
+  `BASE-HASH.css`: the ppx and the generator see the file under different
+  paths, and the same text gives the same rules.
+- The ppx wraps the body (or each case of a `function`) of each `make`
+  after the declaration that returns an element: a `let%client`, a body
+  in JSX (also through `let`, `match`, `if`), or an `element` type on the
+  binding or the result. Other functions named `make` (constructors) are
+  left alone; a `make` that is not a function gets a `ppwarning`. On the server, `use_css` returns
+  `Fragment [<link data-yuka-css>; body]`; in the browser it adds the link
+  to `<head>` if the document has none and returns the body. The client
+  tree has no new node kind, so `mount_node` and the keyed benchmark do
+  not change (10,026 B gzip).
+- Printer: the link is printed once per session, in document order, at
+  print time (components run before printing, and list elements are
+  evaluated right to left, so the order of `use_css` calls is not the page
+  order). Where the output is hydrated (inside an island), it is held and
+  written before the outermost island's `<yuka-island>`, after its
+  `modulepreload`, by cutting the buffer at the island's start; held links
+  of a fill inside an island go before its `<template>`. A link used in
+  the `loading` part of a streamed `Await` goes before the region's
+  start marker (or to the island), since the fill replaces the region.
+  `Private.render_html` (whole-tree hydration) prints no links. `each` rows and
+  the other places that look at a node's shape see the body, as the client
+  does. A `Catch` that fails restores the printed set.
+- Navigation: at start and before and after a swap,
+  `Web.adopt_stylesheets` moves `link[data-yuka-css]` from the body to
+  the head in one pass, dropping one whose `href` is there, so a swap
+  never deletes a sheet that content outside the outlet needs. Sheets are
+  never removed. `add_stylesheet` keeps the known `href`s in a `Set` on
+  the document, filled from the DOM once.
+- Cycle: `config ~css` holds the generated `(file, text)` list from
+  `yuka-css` (which finds the `[%yuka.css]` declarations in the sources,
+  so a sheet cannot be missed by a glob; a missing file fails the build).
+  Names must be one path segment (`Invalid_argument`). Served at
+  `/_yuka/css/FILE` (decoded) with `Immutable` for `GET` and `HEAD`, 405
+  otherwise; any other path there is a 404 `no-store`. `Server.css_files` gives them to a
+  prerender. The text lives only in the server executable; a client bundle
+  has the URL and the class names.
+- `Yuka.stylesheet` is a top-level value: the generated code first used
+  `Yuka.Private.stylesheet`, and the `Private` record kept the server
+  printer in the demo client chunk (`make size` caught it).
+
+## Routes.ml: one OCaml expression (2026-11-10)
+
+Plan: `.workplace/plans/routes-async_PLAN.md`. As server-reason-react
+router-gen: the manifest is a plain OCaml file, not mlx.
+
+- `Routes.ml` holds exactly one top-level item, the expression
+  `Router.make ...`. An `open`, a `let`, a second expression or an empty
+  file is an error with a location. The file is never compiled.
+- Nodes: `Router.make`, `Router.group`, `Router.route Name`,
+  `Router.endpoint Name`, `Router.action Name` and
+  `Router.redirect ~path ~to_:(Permanent "/")`. The name is the one
+  unlabelled argument of a route, endpoint or action; the child nodes are
+  the one unlabelled list of `Router.make` and `Router.group`. Each former
+  prop is a labelled argument with the same name and meaning; a redirect
+  is its own node with `~to_` instead of a `Route` with `redirect`.
+- Attachments (`page`, `layout`, `loader`, `guard`, `handler`,
+  `not_found`, `error`) must be value paths (`Pexp_ident`). They are
+  called as before.
+- `yuka-routes --shared --source FILE` and `yuka-routes --server
+  --shared-module M --source FILE` read the source text from stdin and
+  parse it with `Parse.implementation`; `--source` names the file in
+  locations. Dune rules use `with-stdin-from %{dep:../Routes.ml}`. The
+  `mlx-pp` step and `routes.ast` are gone; syntax errors are reported by
+  the OCaml parser.
+- The prelude is dropped: the server output no longer starts with the
+  `open`s written before `let routes`. Paths in `Routes.ml` must resolve
+  in the server library as written (`test/cycle` writes `App.Pages.home`).
+- The build id (`~build` of `Routes_server.app`) is a digest of the
+  printed expression, so it changes with the format.
+
+## Dev server (2026-11-10)
+
+Ticket 24; `.workplace/docs/app-spec.md` section 24, option A, level 1.
+
+- `yuka dev` is the native executable `yuka` (package `yuka`, library
+  `unix`, no Dream): the spec puts it in `yuka`, and it talks only to dune
+  and a child process, so `yuka-dream` users and other adapters get it.
+- It runs `dune build --watch TARGETS` with stdout and stderr in one pipe,
+  echoes every line, and reads the status lines: `Success, waiting for
+  filesystem changes...` and `Had N errors, waiting...` (the lines in
+  between, after `NEW BUILD`, are the error text). No dune RPC: the line
+  is enough, and RPC needs the `dune-rpc` library.
+- State: a file (`--state`, default `_build/.yuka-dev`), one JSON line
+  `{"build":B,"page":P,"error":E}`, written by rename. `build` counts the
+  builds that changed something, `page` is the last that needs a reload.
+  On success: the server executable's stamp (mtime and size) changed, the
+  server exited, or the first build: stop and start the server,
+  `page = build`; else files under `--assets` changed: `build + 1`, and
+  `page = build` unless all are `.css`. On failure: the same numbers with
+  the error. The server is started with `YUKA_DEV=1` and
+  `YUKA_DEV_FILE=<state>`; the spec's `YUKA_DEV_BUILD` is not needed,
+  since the server reads the file.
+- Server: `config` reads `YUKA_DEV` (so nothing changes in the app).
+  `/_yuka/dev` is a `Stream` that sends the file's line (newlines joined)
+  when it differs from the last one, checking every 0.25 s with the
+  adapter's `sleep`; a closed connection ends it through the failed
+  write. Full pages (not navigation answers) get the script in the head,
+  with the state at render time, `<` escaped.
+- Browser script (inline, about 1.2 KB, only in dev pages): an
+  `EventSource`; `page` above the page's: save `scrollY` in
+  `sessionStorage` and reload (restored on `load`); `build` above: add
+  `?v=build` to each `link rel=stylesheet` that is not a `[%yuka.css]`
+  sheet (those change their class names, so they come with a page build);
+  `error`: a fixed `<pre id="yuka-dev-error">`, removed by the next state
+  without one. A restarted server makes `EventSource` reconnect; the first
+  event then carries the new numbers.
+- Production: no route, no script, no client module; `make size` and
+  `make measure-pages` do not change.
+- Review fixes:
+  - A change under `--assets` restarts the server, unless only `.css`
+    files changed; the server reads the manifest, the metafile and the
+    build id at start.
+  - `/_yuka/dev` is a callback loop with no growing chain. It sends
+    `: ping` after 15 s without a change, ends on the first failed
+    write, and answers `HEAD` with headers only.
+  - The state has a random `session` per `yuka dev` run; a page that sees
+    another session reloads.
+  - The CSS swap keeps other origins as they are and writes `u.href`.
+  - The watched executable is looked up in `PATH`, or named with
+    `--watch-exe`.
+  - Any exception in the loop stops the server and dune. The state
+    directory is made with all its parents.
+  - `stop` keeps the pid until the process is reaped and retries
+    `waitpid` on `EINTR`. A signal during a restart then stops the old
+    server (also after `SIGKILL`) and starts no second one.
+  - Deleted asset files count as changes.
+  - `json_string` is shared in `gen/source_text.ml`.
+  - The state file is read through `Web.read_file`, which is native only,
+    so the cycle has no channel primitives for Melange.
+  - A prerender uses `Server.prerender_config` (`YUKA_DEV` ignored), and
+    with `YUKA_DEV` prerendered routes render live.
+
+
+## Server rendering speed (2026-11-10)
+
+Ticket 31. The printer and the request cycle changed; the HTML is byte for
+byte the same (`bench/ssr/ocaml/golden.expected`, `demo/test/pages.expected`).
+
+- Text and attribute values are escaped straight into the output buffer;
+  a value with nothing to escape is copied once.
+- An element prints its attributes from its attribute list. Only `a`
+  (`aria-current`), `option` (`selected`), `select` and `textarea`
+  (`value`) build the resolved list.
+- The output buffer is reused between renders: `Web.take_buffer` and
+  `Web.give_buffer`, behind a `Mutex` on the server (system threads of one
+  domain, and several domains, share the pool; `test/threads` renders on 16
+  threads) and a plain list in the browser. A buffer that grew past
+  256 KB during a render (even if truncated later) is not kept.
+  `printer.ml` uses no `Mutex` or `Domain` itself: a module with a
+  top-level side effect reached from `yuka.js` would pull them and
+  `Printf` into every client bundle.
+- A template has an `ops` field: on the server, the first instance compiles
+  the shape into static HTML chunks (tags with fixed attributes, escaped
+  fixed text) and slots for its parts; later instances print the chunks
+  and the parts with no `Element` tree. Parts that need state stay
+  dynamic: a fixed text (the `<!---->` rule between texts), an element
+  with a part attribute, `a`, and the whole subtree of `select`, `option`
+  and `textarea`. A part that is the only child of its element is printed
+  as `contents` prints it (a hole there has no markers).
+- The cycle keeps the head and the shell as a list of strings. When
+  nothing is pending after the shell, the page is answered as one string
+  (with `Content-Length`); otherwise it streams as before. A `HEAD` renders
+  the page like `GET` and sends the same headers with no body: the length
+  of the string, or a stream with no content. Before, a `HEAD` did not
+  call the page body and sent `Content-Length: 0`.
+- One escape (`Template_build.add_escaped`, and `escape` built on it), one
+  expansion of a shape (`Template.expand_shape`, used by `expand` and by
+  the printer for `select`, `option` and `textarea`), one test of the tags
+  that need the resolved attributes (`needs_special`).
+
+## Unsafe URLs and raw-text elements (2026-11-10)
+
+Ticket 33 and its four security reviews.
+
+- Rule (`src/url.ml`, shared with the ppx; names and tags lowercased by the
+  caller): a URL attribute is `href`, `src`, `action`, `formaction`,
+  `xlink:href`/`xlinkhref`, `poster`, `cite`, `data`, `background`,
+  `longdesc`, `manifest`, `codebase`, `icon`, and `values`, `to`, `from`,
+  `by` on `animate`, `set`, `animateMotion`, `animateTransform` (each `;`-separated item of `values`; on other elements,
+  such as `feColorMatrix`, they are not URLs). The value is read as the URL parser
+  does: leading characters up to space dropped, tab, newline and CR dropped
+  anywhere, any case. `javascript:` and `vbscript:` are blocked on every
+  URL attribute. `data:` is blocked only where it opens or loads a
+  document: `href` of `a`, `area`, `use`; `action`; `formaction`;
+  `xlink:href`; `src` of `iframe`, `frame`, `embed`, `object`, `script`;
+  `href` of `script`; `data` of `object`. Every sink knows the element.
+  A blocked value becomes
+  `about:blank#blocked` (React's rule; React blocks only `javascript:` and
+  has no escape hatch, Angular checks `data:` and has one, Svelte, Solid and
+  Vue do not check). `srcdoc` of `iframe` is
+  an HTML sink: `check` gives `""` and logs, as for a script URL. Only a
+  literal `srcdoc` in `.mlx` is kept (`add_attr ~literal:true` for template
+  fixed attributes); React does not check it. `href` of `base` is handled
+  the same way (it moves every relative URL of the page). Only `Template.make`, hidden and for the ppx,
+  reaches `literal`: a hand-written template goes through
+  `template_of_shape`, which runs `Url.check` on its fixed attributes
+  first. `src` of `script` and `content` of a refresh `meta` are left to
+  the developer (README).
+- Attribute names (`Url.valid_name`): empty, or with a character up to
+  space, DEL, `"`, `'`, `>`, `/`, `=` or `<`, is refused by the server
+  printer, the browser constructors, the unchecked constructors,
+  `template_of_shape` and the ppx (a located error). Such a name would end
+  the attribute or the tag early. A name that starts with `on` (any case)
+  is refused too: it is an inline event handler. Handlers are `Yuka.on`
+  only; the ppx turns `on_click=f` into it and refuses a string literal.
+- Tag names (`Url.valid_tag`: a letter, then letters, digits and `-`):
+  the printer refuses another tag before it writes `<` (also in template
+  compilation), and so does `template_of_shape`. The browser's
+  `createElement` and `createElementNS` already throw on such a name, so
+  the client adds no check. The ppx takes only tags it knows.
+- Sinks (`Url.check ~tag ~log`): the server printer, for every attribute
+  it prints, with the element (one check per print; `log_error` once per
+  process); in the browser, `Client.set_attr`, for every attribute value it
+  sets (static, each hole value, template parts), with the element's
+  `localName`. So both sides apply the same rule with the real element;
+  constructors check only names. That costs the keyed app 595 B gzip
+  (10,303 -> 10,898): `Url` was not in it before, because its
+  constructors with no URL name never called the check.
+- Navigation: `Browser.navigate` drops a URL that `Url.unsafe ~tag:"a"
+  "href"` blocks (a dev build logs it), with navigation on or off. A form
+  answer's `redirect` goes through `Server.local_location` with the
+  request `Host` in `answer_action` (as the 303 does; `Redirect` answer
+  case), and the browser follows it only when `new URL(r, location)` has
+  the page's origin.
+- The ppx emits `url_attr`/`url_hole_attr` for checked names and
+  `attr_unchecked`/`hole_attr_unchecked` for the others. The unchecked ones
+  refuse a URL name, `srcdoc` and a bad name at run time
+  (`Web.refuse_url_name`, a regular expression in the browser), so they
+  cannot set an unchecked URL. That guard and the client guard below cost
+  the keyed app 228 B gzip (10,034 -> 10,262); the second review added 42 B
+  (bad names in the regular expression +29 B, the case-insensitive client
+  guard +25 B, less the namespace test it dropped; 10,304, the budget).
+- Hand-written templates: the browser puts `Template.make`'s `html` in the
+  page as given, so `Yuka.template_of_shape` checks the fixed attributes
+  (with the element) before it computes the HTML. It is a top-level value
+  so that the keyed app, which uses `Yuka.Template`, does not keep the
+  template builder (0 B).
+- Raw text: `script` and `style` (any case, any namespace, on both sides)
+  take no child, one `Text` or one `Hole` that gives a `Text`; anything
+  else raises `Invalid_argument` before anything of the element is printed
+  (server) or built (client). The ppx
+  joins the strings and `(Yuka.text e)` children into one text (a hole if
+  one reads a State) and refuses other children with a located error. The
+  text is printed by `add_raw` only in the HTML namespace: every `</` gets
+  `\` after `<` (an end tag of any element, so a `noscript`, `textarea`,
+  `title` or `iframe` around it cannot be closed), and `<!--` too in a
+  JavaScript script (no `type`, `module`, or a JavaScript MIME type); in a
+  script of another type every `<` becomes `\u003c`. In `svg` and `math`
+  the text is escaped, and so inside `select` (a `Select` entry on the
+  same stack): a classic parser ignores a `style` start tag there and reads
+  its text as markup. The namespace is a stack in the printer (`Html`,
+  `Svg`, `Math`, `Select`; tags compared in lowercase): `svg` and `math` enter their
+  namespace from HTML, `foreignObject` in SVG goes back to HTML, and
+  anything inside `math` stays MathML (also `math > svg` and
+  `math > foreignObject`). MathML text integration points (`mi`, `mtext`,
+  `annotation-xml` and the like) are treated as MathML: their raw text is
+  escaped, which is safe. Template ops `Enter tag` and `Leave` move the
+  stack around the children of `svg`, `math` and `foreignObject`, since a
+  template prints their tags as static chunks. Tag names are printed as
+  written: `createElementNS` is case-sensitive for SVG camelCase tags. A dev client does not log a text mismatch
+  inside `script` or `style` (the server text has the escapes).
+
+## suspend: a server element that arrives later (2026-11-11)
+
+```ocaml
+val suspend :
+  loading:server element ->
+  ?failed:(string -> server element) ->
+  server element Async.t ->
+  server element
+```
+
+- `suspend ~loading ?failed el` is
+  `Await.make ~async:el ~loading ?failed ~children:(fun e -> e) ()`: the same
+  node, markers, fills, timeout and navigation behaviour. The usual
+  argument is `Async.map (fun data -> <View data />) fetch`.
+- Server only: `Async.map` runs its function in the settle callback, so in
+  the browser a component built there would run with no owner. In an
+  island, `<Yuka.Await>` builds the element in the island's owner.
+- `Await` is unchanged.

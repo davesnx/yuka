@@ -71,6 +71,7 @@ let scroll_into_view : string -> unit = fun _ -> browser_only ()
 let has_intersection_observer : node -> bool = fun _ -> browser_only ()
 let on_idle : (unit -> unit) -> unit -> unit = fun _ _ -> browser_only ()
 let set_timeout : int -> (unit -> unit) -> unit -> unit = fun _ _ () -> ()
+let form_values : event -> (string * string) array = fun _ -> browser_only ()
 let on_visible : node -> (unit -> unit) -> unit -> unit = fun _ _ _ -> browser_only ()
 let ready_state : unit -> string = fun _ -> browser_only ()
 let on_dom_ready : (unit -> unit) -> unit -> unit = fun _ _ -> browser_only ()
@@ -82,6 +83,7 @@ type controller = unit
 
 let location_assign : string -> unit = fun _ -> browser_only ()
 let current_url : unit -> string = fun _ -> browser_only ()
+let same_origin : string -> bool = fun _ -> browser_only ()
 let scroll_y : unit -> float = fun _ -> browser_only ()
 let scroll_to : float -> unit = fun _ -> browser_only ()
 let scroll_to_hash : string -> unit = fun _ -> browser_only ()
@@ -127,3 +129,41 @@ let shortest_float f =
 
 let parse_float = float_of_string
 let parse_int = int_of_string_opt
+
+type socket = unit
+
+let socket_open : string -> (unit -> unit) -> (string -> unit) -> (int -> unit) -> socket =
+ fun _ _ _ _ -> browser_only ()
+
+let socket_send : socket -> string -> unit = fun _ _ -> browser_only ()
+let socket_close : socket -> int -> unit = fun _ _ -> browser_only ()
+let live_url : unit -> string = fun _ -> browser_only ()
+let online : unit -> bool = fun _ -> browser_only ()
+let on_online : (unit -> unit) -> unit -> unit = fun _ _ -> browser_only ()
+let random : unit -> float = fun () -> Random.float 1.
+let fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit = fun _ _ _ -> browser_only ()
+let add_stylesheet : string -> unit = fun _ -> browser_only ()
+let adopt_stylesheets : unit -> unit = fun _ -> browser_only ()
+let read_file path = try Some (In_channel.with_open_bin path In_channel.input_all) with Sys_error _ -> None
+
+let buffers : Buffer.t list ref = ref []
+let buffers_lock = Mutex.create ()
+
+let take_buffer () =
+  Mutex.protect buffers_lock (fun () ->
+      match !buffers with
+      | b :: rest ->
+          buffers := rest;
+          Some b
+      | [] -> None)
+
+let give_buffer b = Mutex.protect buffers_lock (fun () -> buffers := b :: !buffers)
+let lowercase = String.lowercase_ascii
+let refuse_url_name name =
+  let bad c = c <= ' ' || c = '\127' || c = '"' || c = '\'' || c = '>' || c = '/' || c = '=' || c = '<' in
+  match String.lowercase_ascii name with
+  | "" | "href" | "src" | "action" | "formaction" | "xlink:href" | "xlinkhref" | "poster" | "cite" | "data"
+  | "background" | "longdesc" | "manifest" | "codebase" | "icon" | "srcdoc" ->
+      invalid_arg ("Yuka: refused attribute name " ^ name)
+  | _ when String.exists bad name || String.starts_with ~prefix:"on" (String.lowercase_ascii name) -> invalid_arg ("Yuka: refused attribute name " ^ name)
+  | _ -> ()

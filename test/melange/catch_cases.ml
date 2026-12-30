@@ -30,6 +30,35 @@ let catch_first_effect () =
   check "an error in the first run of an effect" {|acaught Failure(first)b|} (shown c);
   dispose ()
 
+let flush_tree s ~wrap =
+  D.div []
+    [ wrap (fun () ->
+          Effect.run (fun () -> State.set s 1);
+          D.span [ text "ok" ]) ]
+
+let render_error tree =
+  let c = D.container "" in
+  match Client.render (D.as_element c) tree with
+  | dispose ->
+      dispose ();
+      ("no error", shown c)
+  | exception Failure m -> ("Failure(" ^ m ^ ")", shown c)
+
+let catch_other_effect_error () =
+  let run ~wrap =
+    let s = State.make 0 in
+    let (), stop_b = owner (fun () -> Effect.run (fun () -> if State.get s = 1 then failwith "B")) in
+    let result = render_error (fun () -> flush_tree s ~wrap) in
+    stop_b ();
+    result
+  in
+  let plain_error, _ = run ~wrap:(fun f -> f ()) in
+  let error, dom = run ~wrap:boundary in
+  check "without a boundary, B's error leaves render" "Failure(B)" plain_error;
+  check "with a boundary, B's error leaves render the same way" plain_error error;
+  check "the boundary did not show B's error" "false"
+    (string_of_bool (String.length dom >= 6 && String.sub dom 0 6 = "caught"))
+
 let catch_render () =
   let c, dispose =
     render (fun () ->
@@ -432,6 +461,7 @@ let island_start_dispose_raises () =
 let all =
   [
     ("catch: render", catch_render);
+    ("catch: an error of another effect in the first flush", catch_other_effect_error);
     ("catch: first run of an effect", catch_first_effect);
     ("catch: effect after mount", catch_effect);
     ("catch: effect cleanup", catch_cleanup);

@@ -6,6 +6,7 @@ type reply = { status : int; headers : (string * string) list; body : string }
 
 let files = [ ("pre/plain/index.html", "prerendered plain"); ("js/app/main.js", "main"); ("pub/s.css", "css"); ("b/bundle/chunk-X1.js", "c"); ("b/bundle/main.js", "m") ]
 let file_calls = ref []
+let body_read = ref 0
 
 module Test_adapter = struct
   type request = App.req
@@ -15,25 +16,36 @@ module Test_adapter = struct
   let meth (r : request) = r.meth
   let target (r : request) = r.target
   let header = App.header
-  let body (r : request) = Async.resolved r.body
+  let body (r : request) ~limit =
+    let n = String.length r.body in
+    let rec read at =
+      if at >= n then Some r.body
+      else
+        let chunk = min 4096 (n - at) in
+        body_read := !body_read + chunk;
+        if at + chunk > limit then None else read (at + chunk)
+    in
+    Async.return (read 0)
+
+  let csrf_token (_ : request) = "cycle-token"
 
   let respond (r : Server.http_response) =
     match r.body with
-    | Server.String s -> Async.resolved { status = r.status; headers = r.headers; body = s }
+    | Server.String s -> Async.return { status = r.status; headers = r.headers; body = s }
     | Server.Stream f ->
         let b = Buffer.create 64 in
         Async.map
           (fun () -> { status = r.status; headers = r.headers; body = Buffer.contents b })
           (f (fun s ->
                Buffer.add_string b s;
-               Async.resolved ()))
+               Async.return ()))
 
   let exists ~root ~path = List.mem_assoc (root ^ "/" ^ path) files
 
   let file _ ~root ~path ~headers =
     let name = root ^ "/" ^ path in
     file_calls := name :: !file_calls;
-    Async.resolved
+    Async.return
       (match List.assoc_opt name files with
       | Some body -> { status = 200; headers; body }
       | None -> { status = 404; headers = [ ("cache-control", "no-store") ]; body = "" })
@@ -60,8 +72,8 @@ module Held_adapter = struct
   let respond (r : Server.http_response) =
     match r.body with
     | Server.String s ->
-        Async.resolved
-          { reply = { status = r.status; headers = r.headers; body = s }; ended = Async.resolved () }
+        Async.return
+          { reply = { status = r.status; headers = r.headers; body = s }; ended = Async.return () }
     | Server.Stream f ->
         let ended =
           f (fun s ->
@@ -71,7 +83,7 @@ module Held_adapter = struct
               a)
         in
         Async.on_settled ended (fun _ -> stream_ended := true);
-        Async.resolved { reply = { status = r.status; headers = r.headers; body = "" }; ended }
+        Async.return { reply = { status = r.status; headers = r.headers; body = "" }; ended }
 
   let file _ ~root:_ ~path:_ ~headers:_ = assert false
 end
@@ -93,6 +105,8 @@ let request ?(meth = `GET) ?(headers = []) ?(body = "") target =
   file_calls := [];
   Server.log_error := (fun m -> logged := m :: !logged);
   { App.meth; target; headers; body }
+
+let fst3 (a, _, _) = a
 
 let call ?(config = config) r = H.handler config Cycle_server.Routes_server.app r
 
@@ -164,6 +178,40 @@ let assets =
         check_header r "cache-control" [ "no-store" ];
         check_events [];
         Alcotest.(check (list string)) "file asked" [ "js/nope.js" ] !file_calls );
+    ( "css sheets are served immutable, a missing one is 404 no-store",
+      fun () ->
+        let config =
+          Server.config ~assets:modules ~css:[ ("a-1234.css", ".a_1234{}") ] ()
+        in
+        let r = get ~config "/_yuka/css/a-1234.css" in
+        check_status r 200;
+        Alcotest.(check string) "body" ".a_1234{}" r.body;
+        check_header r "content-type" [ "text/css; charset=utf-8" ];
+        check_header r "cache-control" [ "public, max-age=31536000, immutable" ];
+        let r = get ~config ~meth:`HEAD "/_yuka/css/a-1234.css" in
+        check_status r 200;
+        Alcotest.(check string) "HEAD has no body" "" r.body;
+        let r = get ~config "/_yuka/css/b-1234.css" in
+        check_status r 404;
+        check_header r "cache-control" [ "no-store" ];
+        Alcotest.(check (list string)) "no file asked" [] !file_calls;
+        Alcotest.(check (list (pair string string)))
+          "css_files" [ ("_yuka/css/a-1234.css", ".a_1234{}") ] (Server.css_files config) );
+    ( "css names are decoded, other methods are 405, bad names are refused",
+      fun () ->
+        let config = Server.config ~css:[ ("a b.css", "x") ] () in
+        let r = get ~config "/_yuka/css/a%20b.css" in
+        check_status r 200;
+        Alcotest.(check string) "body" "x" r.body;
+        let r = get ~config ~meth:`POST "/_yuka/css/a%20b.css" in
+        check_status r 405;
+        check_header r "allow" [ "GET, HEAD" ];
+        List.iter
+          (fun name ->
+            match Server.config ~css:[ (name, "x") ] () with
+            | _ -> Alcotest.failf "css name %S accepted" name
+            | exception Invalid_argument _ -> ())
+          [ "../../x.css"; "a/b.css"; ""; ".."; "a\\b.css" ] );
     ( "asset file with no-cache",
       fun () ->
         let r = get "/_yuka/app/main.js" in
@@ -210,14 +258,27 @@ let assets =
         check_header r "cache-control" [ "public, max-age=31536000, immutable" ];
         let r = get ~config "/_yuka/bundle/main.js" in
         check_header r "cache-control" [ "no-cache" ] );
+    ( "GET /_yuka/csrf gives a fresh token to the same origin only",
+      fun () ->
+        let r = get ~headers:[ ("sec-fetch-site", "same-origin") ] "/_yuka/csrf" in
+        check_status r 200;
+        check_header r "cache-control" [ "no-store" ];
+        Alcotest.(check string) "body" {|{"csrf":"cycle-token"}|} r.body;
+        let r = get ~headers:[ ("origin", "https://evil.example"); ("host", "app.example") ] "/_yuka/csrf" in
+        check_status r 403;
+        let r = get ~headers:[ ("sec-fetch-site", "cross-site") ] "/_yuka/csrf" in
+        check_status r 403;
+        let r = get ~meth:`POST ~headers:[ ("sec-fetch-site", "same-origin") ] "/_yuka/csrf" in
+        check_status r 405 );
     ( "action RPC",
       fun () ->
         let r = get ~meth:`GET "/_yuka/action/x" in
         check_status r 405;
         check_header r "allow" [ "POST" ];
         let r =
-          get ~meth:`POST ~headers:[ ("content-type", "application/json") ] ~body:"1"
-            "/_yuka/action/x"
+          get ~meth:`POST
+            ~headers:[ ("content-type", "application/json"); ("origin", "http://app.example"); ("host", "app.example") ]
+            ~body:"1" "/_yuka/action/x"
         in
         check_status r 404;
         Alcotest.(check string) "body" {|{"error":"unknown action x"}|} r.body );
@@ -395,15 +456,16 @@ let matching =
 
 let head_and_rules =
   [
-    ( "HEAD on a page: GET status and headers, no body, body not built",
+    ( "HEAD on a page: GET status and headers with the GET length, no body",
       fun () ->
         let g = get "/" in
         check_events [ "home body" ];
         let h = get ~meth:`HEAD "/" in
         check_status h g.status;
-        Alcotest.(check (list (pair string string))) "headers" g.headers h.headers;
+        Alcotest.(check (list (pair string string)))
+          "headers" (g.headers @ [ ("content-length", string_of_int (String.length g.body)) ]) h.headers;
         Alcotest.(check string) "no body" "" h.body;
-        check_events [] );
+        check_events [ "home body" ] );
     ( "HEAD on an endpoint has no body",
       fun () ->
         let h = get ~meth:`HEAD "/feed.xml" in
@@ -444,7 +506,7 @@ let head_and_rules =
         check_header r "vary" [ "Yuka-Navigate" ] );
     ( "an Action is always no-store",
       fun () ->
-        let r = get ~meth:`DELETE "/feed.xml" in
+        let r = get ~meth:`DELETE ~headers:[ ("sec-fetch-site", "same-origin") ] "/feed.xml" in
         check_status r 200;
         check_header r "cache-control" [ "no-store" ];
         let r = get ~meth:`POST "/team/a/rename" in
@@ -516,6 +578,8 @@ let guards =
         check_status r 200;
         check_events [ "outer"; "rename" ];
         let r = get ~meth:`POST "/team/a/rename" in
+        check_status r 403;
+        let r = get ~meth:`POST ~headers:[ ("Sec-Fetch-Site", "same-origin") ] "/team/a/rename" in
         check_status r 200 );
     ( "Endpoint skips the origin check",
       fun () ->
@@ -725,13 +789,32 @@ let render =
             check_true "no end" (not (String.ends_with ~suffix:"</body></html>" r.body));
             Alcotest.(check int) "one log" 1 (List.length !logged)
         | _ -> Alcotest.fail "not done" );
+    ( "a settled page is one string, a page with a pending Await streams",
+      fun () ->
+        let kind target =
+          let r = request target in
+          let view =
+            { Server.meth = `GET; target; header = (fun _ -> None); body = (fun ~limit:_ -> Async.return (Some "")); csrf_token = (fun () -> "t") }
+          in
+          match
+            Async.status
+              (Server.handle config Cycle_server.Routes_server.app ~sleep:(fun _ -> fst3 (Async.make ()))
+                 ~exists:Test_adapter.exists r view)
+          with
+          | Async.Done (Server.Respond { body = Server.String text; status; _ }) ->
+              Printf.sprintf "string %d %b" status (String.ends_with ~suffix:"</body></html>" text)
+          | Async.Done (Server.Respond { body = Server.Stream _; status; _ }) -> Printf.sprintf "stream %d" status
+          | _ -> "other"
+        in
+        Alcotest.(check string) "settled" "string 200 true" (kind "/plain");
+        Alcotest.(check string) "pending" "stream 200" (kind "/slow") );
     ( "a render failure before the shell is written is the 500 page",
       fun () ->
         let a =
           Server.handle config Cycle_server.Routes_server.app
-            ~sleep:(fun _ -> Async.resolved ())
+            ~sleep:(fun _ -> Async.return ())
             ~exists:Test_adapter.exists (request "/slow")
-            { Server.meth = `GET; target = "/slow"; header = (fun _ -> None); body = (fun () -> Async.resolved "") }
+            { Server.meth = `GET; target = "/slow"; header = (fun _ -> None); body = (fun ~limit:_ -> Async.return (Some "")); csrf_token = (fun () -> "t") }
         in
         match Async.status a with
         | Async.Done (Server.Respond r) ->
@@ -837,11 +920,338 @@ let navigation =
         check_true "stable" (Server.build_id config app = build) );
   ]
 
+let forms =
+  let form_type = ("content-type", "application/x-www-form-urlencoded") in
+  let json_headers = [ ("content-type", "application/json"); ("origin", "http://app.example"); ("host", "app.example") ] in
+  let post ?(headers = [ form_type; ("origin", "http://app.example"); ("host", "app.example") ]) ?(target = "/entry") body =
+    App.saved := [];
+    get ~meth:`POST ~headers ~body target
+  in
+  [
+    ( "a valid post is 303 to the redirect",
+      fun () ->
+        let r = post "_yuka_action=save_entry&title=hello+there&count=2&level=low" in
+        check_status r 303;
+        check_header r "location" [ "/entry?saved=hello there" ];
+        check_header r "cache-control" [ "no-store" ];
+        Alcotest.(check (list string)) "called" [ "hello there" ] !App.saved );
+    ( "without a redirect it is 303 to the page URL",
+      fun () ->
+        let r = post ~target:"/entry?x=1" "_yuka_action=jot&body=hi" in
+        check_status r 303;
+        check_header r "location" [ "/entry?x=1" ] );
+    ( "a bad field is 422 with the values and errors, and no call",
+      fun () ->
+        let r = post "_yuka_action=save_entry&title=keep+me&count=abc&level=low" in
+        check_status r 422;
+        check_header r "cache-control" [ "no-store" ];
+        Alcotest.(check (list string)) "not called" [] !App.saved;
+        check_true "value kept" (contains r.body {|name="title" value="keep me"|});
+        check_true "bad value kept" (contains r.body {|name="count" value="abc"|});
+        check_true "error" (contains r.body "count error: Not a whole number");
+        check_true "the jot forms are empty" (contains r.body {|name="body" value=""|});
+        check_true "no JavaScript" (not (contains r.body "<script type=\"module\"" || contains r.body "__yukaFill")) );
+    ( "Error and reject show their messages",
+      fun () ->
+        let r = post "_yuka_action=save_entry&title=taken&count=1&level=low" in
+        check_status r 422;
+        check_true "field error" (contains r.body "title error: Taken");
+        let r = post "_yuka_action=save_entry&title=nope&count=1&level=low" in
+        check_status r 422;
+        check_true "form error" (contains r.body "form error: Refused") );
+    ( "a failure is the 500 page",
+      fun () ->
+        let r = post "_yuka_action=save_entry&title=boom&count=1&level=low" in
+        check_status r 500;
+        check_true "no detail" (not (contains r.body "secret boom")) );
+    ( "origin checks",
+      fun () ->
+        let r = post ~headers:[ form_type; ("origin", "https://evil.example"); ("host", "app.example") ] "_yuka_action=jot&body=x" in
+        check_status r 403;
+        let r = post ~headers:[ form_type; ("host", "app.example") ] "_yuka_action=jot&body=x" in
+        check_status r 403;
+        let r = post ~headers:[ form_type; ("sec-fetch-site", "same-origin") ] "_yuka_action=jot&body=y" in
+        check_status r 303 );
+    ( "a foreign origin is refused without reading the body",
+      fun () ->
+        body_read := 0;
+        let r =
+          post ~headers:[ form_type; ("origin", "https://evil.example"); ("host", "app.example") ] (String.make 10_000 'a')
+        in
+        check_status r 403;
+        Alcotest.(check int) "body not read" 0 !body_read;
+        check_header r "x-frame-options" [ "DENY" ] );
+    ( "an oversize body is 413 without reading past the limit",
+      fun () ->
+        body_read := 0;
+        let r = post ("_yuka_action=jot&body=" ^ String.make (3 * 1024 * 1024) 'a') in
+        check_status r 413;
+        check_true "stopped near the limit" (!body_read <= (1024 * 1024) + 4096) );
+    ( "the action RPC reads a bounded body too",
+      fun () ->
+        body_read := 0;
+        let r =
+          get ~meth:`POST ~headers:json_headers ~body:(String.make (3 * 1024 * 1024) ' ') "/_yuka/action/jot"
+        in
+        check_status r 413;
+        check_true "stopped near the limit" (!body_read <= (1024 * 1024) + 4096);
+        let r = get ~meth:`POST ~headers:json_headers ~body:{|[["body","hello"]]|} "/_yuka/action/jot" in
+        check_status r 200;
+        Alcotest.(check string) "answer" {|{"ok":{"value":5}}|} r.body );
+    ( "foreign origin to the action endpoint reads 0 bytes",
+      fun () ->
+        let refused name headers status =
+          body_read := 0;
+          let r = get ~meth:`POST ~headers ~body:(String.make 10_000 ' ') ("/_yuka/action/" ^ name) in
+          check_status r status;
+          Alcotest.(check int) (name ^ " body not read") 0 !body_read
+        in
+        refused "jot" [ ("content-type", "application/json"); ("origin", "https://evil.example"); ("host", "app.example") ] 403;
+        refused "jot" [ ("content-type", "application/json"); ("host", "app.example") ] 403;
+        refused "nobody" json_headers 404;
+        refused "jot" [ form_type; ("origin", "http://app.example"); ("host", "app.example") ] 415 );
+    ( "a redirect that is not a path on this site is 500 and logged",
+      fun () ->
+        let r = post "_yuka_action=save_entry&title=http%3A%2F%2Fapp.example%2Fdone&count=1&level=low" in
+        check_status r 303;
+        check_header r "location" [ "http://app.example/done" ];
+        let r = post "_yuka_action=save_entry&title=HTTPS%3A%2F%2Fapp.example%2Fdone&count=1&level=low" in
+        check_status r 303;
+        check_header r "location" [ "HTTPS://app.example/done" ];
+        List.iter
+          (fun title ->
+            let r = post ("_yuka_action=save_entry&count=1&level=low&title=" ^ title) in
+            check_status r 500;
+            check_true "no location" (not (List.mem_assoc "location" r.headers));
+            Alcotest.(check int) "logged" 1 (List.length !logged))
+          [
+            "a%0D%0ASet-Cookie%3A+x%3D1";
+            "https%3A%2F%2Fevil.example%2Fx";
+            "http%3A%2F%2Fapp.example.evil%2F";
+            "%2F%09%2Fevil.com";
+            "%2F%0A%2Fevil.com";
+            "%2F%0D%2Fevil.com";
+            "%2F%7F%2Fevil.com";
+            "%2Fok%00";
+            "%09%2F%2Fevil.com";
+            "javascript%3A%2F%2Fapp.example%2F%250aalert(1)";
+            "JavaScript%3A%2F%2Fapp.example%2F%250aalert(1)";
+            "data%3A%2F%2Fapp.example%2Fx";
+            "ftp%3A%2F%2Fapp.example%2Fx";
+          ] );
+    ( "the action RPC answer of a form refuses a redirect that is not a path on this site",
+      fun () ->
+        let call title =
+          logged := [];
+          get ~meth:`POST ~headers:json_headers
+            ~body:(Printf.sprintf {|[["title",%S],["count","1"],["level","low"]]|} title)
+            "/_yuka/action/save_entry"
+        in
+        let r = call "http://app.example/done" in
+        check_status r 200;
+        Alcotest.(check string) "same site" {|{"ok":{"value":"http://app.example/done","redirect":"http://app.example/done"}}|} r.body;
+        List.iter
+          (fun title ->
+            let r = call title in
+            check_status r 500;
+            Alcotest.(check string) ("answer " ^ String.escaped title) {|{"error":"action failed"}|} r.body;
+            Alcotest.(check int) "logged" 1 (List.length !logged))
+          [
+            "javascript:alert(1)";
+            " javascript:alert(1)";
+            "https://evil.example/x";
+            "//evil.example";
+            "/\\evil.example";
+            "javascript://app.example/%0aalert(1)";
+            "JAVASCRIPT://app.example/%0aalert(1)";
+            "data://app.example/x";
+          ] );
+    ( "page guards run before the action",
+      fun () ->
+        let r = post ~target:"/team/nobody/form" "_yuka_action=jot&body=hi" in
+        check_status r 404;
+        Alcotest.(check (list string)) "not called" [] !App.saved;
+        let r = post ~target:"/team/away/form" "_yuka_action=jot&body=hi" in
+        check_status r 303;
+        check_header r "location" [ "/" ];
+        Alcotest.(check (list string)) "not called" [] !App.saved;
+        let r = post ~target:"/team/a/form" "_yuka_action=jot&body=hi" in
+        check_status r 303;
+        check_header r "location" [ "/team/a/form" ];
+        Alcotest.(check (list string)) "called" [ "jot hi" ] !App.saved );
+    ( "the rule headers are on the 303",
+      fun () ->
+        let r = post "_yuka_action=jot&body=hi" in
+        check_header r "x-frame-options" [ "DENY" ];
+        check_header r "x-a" [ "root" ] );
+    ( "only the posted form gets the 422 state",
+      fun () ->
+        let r = post "_yuka_action=jot&_yuka_key=two&body=x" in
+        check_status r 422;
+        check_true "form two" (contains r.body "jot two error: Too short");
+        check_true "form two value" (contains r.body {|value="x"|});
+        check_true "not form one" (not (contains r.body "jot one error")) );
+    ( "unknown form action is 404",
+      fun () ->
+        let r = post "_yuka_action=nobody&x=1" in
+        check_status r 404 );
+    ( "a post that is not a form post stays 405",
+      fun () ->
+        let r = post "title=x" in
+        check_status r 405;
+        check_header r "allow" [ "GET, HEAD, OPTIONS" ];
+        let r = post ~headers:[ ("content-type", "application/json") ] "{}" in
+        check_status r 405;
+        let r = post ~target:"/team/nobody/form" ~headers:[ ("content-type", "text/plain") ] "_yuka_action=jot&body=x" in
+        check_status r 405;
+        check_events [];
+        let r = post ~target:"/feed.xml" "_yuka_action=jot&body=x" in
+        check_status r 405 );
+    ( "GET and HEAD of the form page are unchanged",
+      fun () ->
+        let r = get "/entry" in
+        check_status r 200;
+        check_true "form" (contains r.body {|<form method="post" data-yuka-action="save_entry" data-yuka-key=""><input type="hidden" name="_yuka_action" value="save_entry">|});
+        check_true "no action attribute" (not (contains r.body "<form action"));
+        let h = get ~meth:`HEAD "/entry" in
+        check_status h 200;
+        Alcotest.(check string) "no body" "" h.body );
+  ]
+
+let dev =
+  let with_dev ?file ?(make = fun () -> Server.config ()) f =
+    Unix.putenv "YUKA_DEV" "1";
+    Unix.putenv "YUKA_DEV_FILE" (Option.value file ~default:"/nonexistent/yuka-dev");
+    Fun.protect ~finally:(fun () -> Unix.putenv "YUKA_DEV" "") (fun () -> f (make ()))
+  in
+  let state_file text =
+    let f = Filename.temp_file "yuka_dev" "" in
+    Out_channel.with_open_bin f (fun oc -> output_string oc text);
+    f
+  in
+  let timers = ref [] in
+  let sleep _ =
+    let a, resolve, _ = Async.make () in
+    timers := !timers @ [ resolve ];
+    a
+  in
+  let tick () =
+    let due = !timers in
+    timers := [];
+    List.iter (fun resolve -> resolve ()) due
+  in
+  let stream ?(meth = `GET) ?(write = fun _ -> Async.return ()) config target =
+    let view =
+      { Server.meth; target; header = (fun _ -> None); body = (fun ~limit:_ -> Async.return None); csrf_token = (fun () -> "t") }
+    in
+    match
+      Async.status
+        (Server.handle config Cycle_server.Routes_server.app ~sleep ~exists:(fun ~root:_ ~path:_ -> false)
+           (request target) view)
+    with
+    | Async.Done (Server.Respond { status; headers; body = Server.Stream f }) ->
+        let written = ref [] in
+        ignore (f (fun s -> written := !written @ [ s ]; write s));
+        (status, headers, written)
+    | Async.Done (Server.Respond { status; headers; body = Server.String s }) -> (status, headers, ref [ s ])
+    | _ -> Alcotest.fail "no response"
+  in
+  [
+    ( "without YUKA_DEV: no /_yuka/dev and no script",
+      fun () ->
+        Unix.putenv "YUKA_DEV" "";
+        let config = Server.config () in
+        let r = get ~config "/_yuka/dev" in
+        check_status r 404;
+        check_true "no script" (not (contains (get ~config "/plain").body "/_yuka/dev")) );
+    ( "with YUKA_DEV=1: the events of the state file",
+      fun () ->
+        let file = state_file {|{"build":1,"page":1,"error":null}|} in
+        with_dev ~file (fun config ->
+            timers := [];
+            let status, headers, written = stream config "/_yuka/dev" in
+            Alcotest.(check int) "status" 200 status;
+            Alcotest.(check (option string)) "type" (Some "text/event-stream") (List.assoc_opt "content-type" headers);
+            Alcotest.(check (list string)) "first event" [ {|data: {"build":1,"page":1,"error":null}|} ^ "\n\n" ] !written;
+            tick ();
+            Alcotest.(check int) "no event without a change" 1 (List.length !written);
+            Out_channel.with_open_bin file (fun oc -> output_string oc {|{"build":2,"page":1,"error":null}|});
+            tick ();
+            Alcotest.(check string) "css change" ({|data: {"build":2,"page":1,"error":null}|} ^ "\n\n") (List.nth !written 1);
+            Out_channel.with_open_bin file (fun oc -> output_string oc "{\"build\":2,\"page\":1,\n\"error\":\"boom\"}");
+            tick ();
+            Alcotest.(check string) "error, on one line" ({|data: {"build":2,"page":1, "error":"boom"}|} ^ "\n\n") (List.nth !written 2);
+            let r = get ~config ~meth:`POST "/_yuka/dev" in
+            check_status r 405) );
+    ( "with YUKA_DEV=1: a heartbeat, an end on a failed write, HEAD without a loop",
+      fun () ->
+        let file = state_file {|{"build":1}|} in
+        with_dev ~file (fun config ->
+            timers := [];
+            let _, _, written = stream config "/_yuka/dev" in
+            for _ = 1 to 60 do tick () done;
+            Alcotest.(check (list string)) "a comment after 15 s without a change"
+              [ {|data: {"build":1}|} ^ "\n\n"; ": ping\n\n" ] !written;
+            timers := [];
+            let failing, _, fail = Async.make () in
+            let _, _, written = stream ~write:(fun _ -> failing) config "/_yuka/dev" in
+            Alcotest.(check int) "one write in flight" 1 (List.length !written);
+            fail "closed";
+            Alcotest.(check int) "no timer after a failed write" 0 (List.length !timers);
+            timers := [];
+            let status, headers, body = stream ~meth:`HEAD config "/_yuka/dev" in
+            Alcotest.(check int) "HEAD status" 200 status;
+            Alcotest.(check (option string)) "HEAD type" (Some "text/event-stream") (List.assoc_opt "content-type" headers);
+            Alcotest.(check (list string)) "HEAD body" [ "" ] !body;
+            Alcotest.(check int) "HEAD starts no loop" 0 (List.length !timers)) );
+    ( "the dev stream ends when the state cannot be read",
+      fun () ->
+        timers := [];
+        let calls = ref 0 in
+        let state () =
+          incr calls;
+          if !calls = 1 then {|{"build":1}|} else failwith "state gone"
+        in
+        let saved = !Server.log_error and logged = ref [] in
+        Server.log_error := (fun m -> logged := m :: !logged);
+        let ended = Yuka.Private.dev_events ~state ~sleep (fun _ -> Async.return ()) in
+        (try tick () with _ -> ());
+        Server.log_error := saved;
+        check_true "ended" (Async.status ended = Async.Done ());
+        Alcotest.(check int) "logged once" 1 (List.length !logged);
+        Alcotest.(check int) "no timer left" 0 (List.length !timers) );
+    ( "with YUKA_DEV=1: prerendered pages render live; a prerender gets no script",
+      fun () ->
+        with_dev
+          ~make:(fun () -> Server.config ~assets:modules ~prerendered:"pre" ())
+          (fun config ->
+            let r = get ~config "/plain" in
+            check_true "rendered, not the file" (not (String.equal r.body "prerendered plain"));
+            check_true "with the script" (contains r.body "EventSource");
+            let r = get ~config:(Server.prerender_config config) "/plain" in
+            check_true "a prerender config: the file" (String.equal r.body "prerendered plain");
+            let r = get ~config:(Server.prerender_config (Server.config ())) "/plain" in
+            check_true "a prerender config renders no script" (not (contains r.body "EventSource"))) );
+    ( "with YUKA_DEV=1: the script in full pages only",
+      fun () ->
+        let file = state_file {|{"build":3,"page":2,"error":"<\/script>"}|} in
+        with_dev ~file (fun config ->
+            let page = (get ~config "/plain").body in
+            check_true "script in the head" (index page "new EventSource(\"/_yuka/dev\")" < index page "</head>");
+            check_true "state in the script, < escaped" (contains page {|var s={"build":3,"page":2,"error":"\u003c\/script>"}|});
+            let partial = get ~config ~headers:[ ("Yuka-Navigate", "L0") ] "/plain" in
+            check_header partial "yuka-outlet" [ "L0" ];
+            check_true "no script in a partial answer" (not (contains partial.body "EventSource"));
+            let full = get ~config ~headers:[ ("Yuka-Navigate", "") ] "/plain" in
+            check_true "no script in a navigation answer" (not (contains full.body "EventSource"))) );
+  ]
+
 let cases tests = List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tests
 
 let () =
   Alcotest.run "cycle"
     [
+      ("dev", cases dev);
       ("assets", cases assets);
       ("prerender", cases prerender);
       ("normalize", cases normalize);
@@ -851,4 +1261,5 @@ let () =
       ("loaders", cases loaders);
       ("render", cases render);
       ("navigation", cases navigation);
+      ("forms", cases forms);
     ]

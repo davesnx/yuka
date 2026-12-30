@@ -14,7 +14,7 @@ let config =
     ~public:[ ("/static", "static") ]
     ~styles:[ "/static/style.css" ] ()
 
-let handler = Yuka_dream.handler config Routes_server.app
+let handler = Dream.set_secret "test" @@ Dream.cookie_sessions @@ Yuka_dream.handler config Routes_server.app
 
 let call ?(meth = `GET) ?(headers = []) ?(body = "") target =
   let response = Dream.test handler (Dream.request ~method_:meth ~target ~headers body) in
@@ -114,6 +114,23 @@ let about () =
   lacks html "__yukaFill";
   lacks html "modulepreload"
 
+let form_post () =
+  let headers = [ ("Content-Type", "application/x-www-form-urlencoded"); ("Origin", "http://demo.test"); ("Host", "demo.test") ] in
+  let status, _, html =
+    call ~meth:`POST ~headers ~body:"_yuka_action=create_issue&title=&description=kept+text&status=done&priority=high" "/new"
+  in
+  Alcotest.(check int) "422" 422 status;
+  has html "Title is required";
+  has html "kept text";
+  has html {|<option value="done" selected="">|};
+  let status, response, _ =
+    call ~meth:`POST ~headers ~body:"_yuka_action=create_issue&title=From+a+form&description=&status=todo&priority=low" "/new"
+  in
+  Alcotest.(check int) "303" 303 status;
+  let location = Option.value (header response "location") ~default:"" in
+  Alcotest.(check bool) "to the new issue" true (String.length location > 11 && String.sub location 0 11 = "/issue/YUK-");
+  has (get location) "From a form"
+
 let prerendered () =
   let out = Filename.temp_dir "yuka_demo" "" in
   Lwt_main.run (Yuka_dream.prerender ~out (Yuka.Server.config ()) Routes_server.app);
@@ -149,13 +166,22 @@ let rules () =
 
 let action_route () =
   let status, _, body =
-    call ~meth:`POST ~headers:[ ("Content-Type", "application/json") ]
+    call ~meth:`POST ~headers:[ ("Content-Type", "application/json"); ("Origin", "http://demo.test"); ("Host", "demo.test") ]
       ~body:{|{"issue_id":"YUK-2","body":"From the test"}|} "/_yuka/action/add_comment"
   in
   Alcotest.(check int) "status" 200 status;
   has body "From the test";
   let status, _, _ = call "/_yuka/action/add_comment" in
   Alcotest.(check int) "GET" 405 status
+
+let fst3 (a, _, _) = a
+
+module Yojson_like = struct
+  let id text =
+    match Yuka.Json.of_string text with
+    | Ok (`Assoc f) -> ( match List.assoc_opt "id" f with Some (`Int i) -> Some i | _ -> None)
+    | _ -> None
+end
 
 let settle async =
   Lwt_main.run (Lwt.pause ());
@@ -180,8 +206,8 @@ let actions () =
        (Yuka.Action.call Actions.create_issue
           { Actions.title = " "; description = ""; status = Model.Issue.Todo; priority = Model.Issue.Low })
    with
-  | Ok (Error Actions.Empty_title) -> ()
-  | _ -> Alcotest.fail "expected Empty_title");
+  | Ok (Error [ (Some Actions.Title, "Title is required") ]) -> ()
+  | _ -> Alcotest.fail "expected Title is required");
   (match
      settle
        (Yuka.Action.call Actions.create_issue
@@ -192,8 +218,8 @@ let actions () =
             priority = Model.Issue.Low;
           })
    with
-  | Ok (Error (Actions.Title_too_long 80)) -> ()
-  | _ -> Alcotest.fail "expected Title_too_long");
+  | Ok (Error [ (Some Actions.Title, "Title is too long (at most 80 characters)") ]) -> ()
+  | _ -> Alcotest.fail "expected Title is too long");
   (match
      settle
        (Yuka.Action.call Actions.create_issue
@@ -204,8 +230,8 @@ let actions () =
             priority = Model.Issue.Low;
           })
    with
-  | Ok (Error (Actions.Duplicate_title "YUK-25")) -> ()
-  | _ -> Alcotest.fail "expected Duplicate_title");
+  | Ok (Error [ (Some Actions.Title, "An issue with this title already exists: YUK-25") ]) -> ()
+  | _ -> Alcotest.fail "expected a duplicate title");
   (match
      settle
        (Yuka.Action.call Actions.update_issue
@@ -224,7 +250,7 @@ let actions () =
           })
    with
   | Ok (Ok (i : Model.Issue.t)) ->
-      Alcotest.(check string) "id" "YUK-26" i.id;
+      Alcotest.(check bool) "id" true (String.length i.id > 4 && String.sub i.id 0 4 = "YUK-");
       has (get "/") "Brand new"
   | _ -> Alcotest.fail "create failed");
   match
@@ -236,6 +262,56 @@ let actions () =
       Alcotest.(check string) "author" "Maya Chen" c.author.name;
       Alcotest.(check int) "stored" 2 (List.length (Store.comments_of "YUK-3"))
   | Error m -> Alcotest.failf "comment failed: %s" m
+
+let live_answers () =
+  let html = get "/" in
+  has html {|data-yuka-answer="l:issues &quot;All&quot;">{"ok":[{"id":"YUK-|};
+  has html {|data-yuka-answer="l:csrf">{"ok":"|};
+  has html "<a class=\"row-title\" href=\"/issue/YUK-1\">";
+  let html = get "/issue/YUK-2" in
+  has html {|data-yuka-answer="l:issue &quot;YUK-2&quot;">|};
+  lacks (get "/about") "l:csrf"
+
+let live_publish () =
+  let out = ref [] in
+  let connection : Yuka.Server.Live.connection =
+    let pending = ref [ {|{"t":"hello","v":1,"csrf":""}|}; {|{"t":"sub","id":1,"topic":"issues","key":"All"}|};
+                        {|{"t":"sub","id":2,"topic":"issues","key":"Mine"}|}; {|{"t":"sub","id":3,"topic":"issue","key":"YUK-5"}|} ] in
+    {
+      send = (fun t -> out := t :: !out; Yuka.Async.return ());
+      receive =
+        (fun () ->
+          match !pending with
+          | x :: rest ->
+              pending := rest;
+              Yuka.Async.return (Some x)
+          | [] -> fst3 (Yuka.Async.make ()));
+      close = (fun _ -> Yuka.Async.return ());
+    }
+  in
+  let _ =
+    Yuka.Server.Live.run ~sleep:(fun _ -> fst3 (Yuka.Async.make ()))
+      { Yuka.Server.Live.session = "s"; header = (fun _ -> None) }
+      ~verify_csrf:(fun _ -> Yuka.Async.return true) ~token:(fun () -> "t") connection
+  in
+  out := [];
+  (match
+     settle
+       (Yuka.Action.call Actions.update_issue
+          { Actions.id = "YUK-5"; status = Some Model.Issue.Canceled; priority = None })
+   with
+  | Ok _ -> ()
+  | Error m -> Alcotest.failf "update failed: %s" m);
+  let ids =
+    List.sort compare
+      (List.filter_map
+         (fun t ->
+           match Yojson_like.id t with Some id when Model.Issue.contains ~sub:{|"t":"state"|} t -> Some id | _ -> None)
+         !out)
+  in
+  Alcotest.(check (list int)) "published to both views and the issue" [ 1; 2; 3 ] ids;
+  Alcotest.(check bool) "the new status" true
+    (List.exists (fun t -> Yojson_like.id t = Some 3 && Model.Issue.contains ~sub:"Canceled" t) !out)
 
 let () =
   Handlers.register ();
@@ -252,7 +328,13 @@ let () =
           Alcotest.test_case "about has no JavaScript" `Quick about;
           Alcotest.test_case "redirect, 405, HEAD, endpoint, assets" `Quick rules;
           Alcotest.test_case "prerendered /about, GET and HEAD" `Quick prerendered;
+          Alcotest.test_case "the new issue form posts with no JavaScript" `Quick form_post;
           Alcotest.test_case "action route" `Quick action_route;
         ] );
       ("actions", [ Alcotest.test_case "store through actions" `Quick actions ]);
+      ( "live",
+        [
+          Alcotest.test_case "pages embed the live state and a token" `Quick live_answers;
+          Alcotest.test_case "update_issue publishes to both views and the issue" `Quick live_publish;
+        ] );
     ]

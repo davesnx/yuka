@@ -74,6 +74,7 @@ val scroll_into_view : string -> unit
 val has_intersection_observer : node -> bool
 val on_idle : (unit -> unit) -> unit -> unit
 val set_timeout : int -> (unit -> unit) -> unit -> unit
+val form_values : event -> (string * string) array
 val on_visible : node -> (unit -> unit) -> unit -> unit
 val ready_state : unit -> string
 val on_dom_ready : (unit -> unit) -> unit -> unit
@@ -85,6 +86,7 @@ type controller
 
 val location_assign : string -> unit
 val current_url : unit -> string
+val same_origin : string -> bool
 val scroll_y : unit -> float
 val scroll_to : float -> unit
 val scroll_to_hash : string -> unit
@@ -129,3 +131,21 @@ val table_clear : 'a table -> unit
 val shortest_float : float -> string
 val parse_float : string -> float
 val parse_int : string -> int option
+
+type socket
+
+val socket_open : string -> (unit -> unit) -> (string -> unit) -> (int -> unit) -> socket
+val socket_send : socket -> string -> unit
+val socket_close : socket -> int -> unit
+val live_url : unit -> string
+val online : unit -> bool
+val on_online : (unit -> unit) -> unit -> unit
+val random : unit -> float
+val fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit
+val add_stylesheet : string -> unit
+val adopt_stylesheets : unit -> unit
+val read_file : string -> string option
+val take_buffer : unit -> Buffer.t option
+val give_buffer : Buffer.t -> unit
+val lowercase : string -> string
+val refuse_url_name : string -> unit

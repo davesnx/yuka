@@ -131,6 +131,16 @@ external first_element_child : node -> node option = "firstElementChild"
 let has_intersection_observer : node -> bool =
   [%mel.raw "function (el) { return typeof el.ownerDocument.defaultView.IntersectionObserver === 'function' }"]
 
+let form_values : event -> (string * string) array =
+  [%mel.raw
+    {|function (ev) {
+  const el = ev.target, out = [];
+  new el.ownerDocument.defaultView.FormData(el).forEach(function (v, k) { if (typeof v === "string") out.push([k, v]); });
+  const s = ev.submitter;
+  if (s && s.name) out.push([s.name, s.value]);
+  return out;
+}|}]
+
 let set_timeout : int -> (unit -> unit) -> unit -> unit =
   [%mel.raw
     {|function (ms, f) {
@@ -264,6 +274,10 @@ type controller
 let location_assign : string -> unit =
   [%mel.raw
     "function (url) { window.location.assign(url) }"]
+
+let same_origin : string -> bool =
+  [%mel.raw
+    "function (url) { try { return new URL(url, window.location.href).origin === window.location.origin } catch (e) { return false } }"]
 
 let current_url : unit -> string =
   [%mel.raw
@@ -462,3 +476,96 @@ external parse_float : string -> float = "Number"
 
 let parse_int : string -> int option =
   [%mel.raw "function (t) { const n = Number(t); return (n | 0) === n ? n | 0 : undefined }"]
+
+type socket
+
+let socket_open : string -> (unit -> unit) -> (string -> unit) -> (int -> unit) -> socket =
+  [%mel.raw
+    {|function (url, opened, message, closed) {
+  const s = new WebSocket(url);
+  s.onopen = function () { opened() };
+  s.onmessage = function (e) { if (typeof e.data === "string") message(e.data) };
+  s.onclose = function (e) { closed(e.code) };
+  return s;
+}|}]
+
+let socket_send : socket -> string -> unit =
+  [%mel.raw "function (s, text) { if (s.readyState === 1) s.send(text) }"]
+
+let socket_close : socket -> int -> unit =
+  [%mel.raw "function (s, code) { s.onopen = s.onmessage = s.onclose = null; s.close(code) }"]
+
+let live_url : unit -> string =
+  [%mel.raw
+    {|function () { const l = window.location; return (l.protocol === "https:" ? "wss://" : "ws://") + l.host + "/_yuka/live" }|}]
+
+let online : unit -> bool =
+  [%mel.raw "function () { const n = window.navigator; return !n || n.onLine !== false }"]
+
+let on_online : (unit -> unit) -> unit -> unit =
+  [%mel.raw
+    {|function (f) {
+  const handler = function () { f() };
+  window.addEventListener("online", handler);
+  return function () { window.removeEventListener("online", handler) };
+}|}]
+
+let random : unit -> float = [%mel.raw "function () { return Math.random() }"]
+
+let fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit =
+  [%mel.raw
+    {|function (url, ok, fail) {
+  fetch(url, { credentials: "same-origin" })
+    .then(function (r) { return r.text().then(function (t) { ok(r.status, t); }); })
+    .catch(function (e) { fail(String((e && e.message) || e)); });
+}|}]
+
+let add_stylesheet : string -> unit =
+  [%mel.raw
+    {|function (href) {
+  var seen = document.__yukaSheets;
+  if (!seen) {
+    seen = document.__yukaSheets = new Set();
+    document.querySelectorAll("link[data-yuka-css]").forEach(function (l) { seen.add(l.getAttribute("href")); });
+  }
+  if (seen.has(href)) return;
+  seen.add(href);
+  var l = document.createElement("link");
+  l.rel = "stylesheet";
+  l.setAttribute("href", href);
+  l.setAttribute("data-yuka-css", "");
+  document.head.appendChild(l);
+}|}]
+
+let adopt_stylesheets : unit -> unit =
+  [%mel.raw
+    {|function () {
+  if (!document.body) return;
+  var head = document.head, seen = new Set();
+  head.querySelectorAll("link[data-yuka-css]").forEach(function (l) { seen.add(l.getAttribute("href")); });
+  document.body.querySelectorAll("link[data-yuka-css]").forEach(function (l) {
+    var href = l.getAttribute("href");
+    if (seen.has(href)) l.remove();
+    else { seen.add(href); head.appendChild(l); }
+  });
+  document.__yukaSheets = seen;
+}|}]
+
+let read_file (_ : string) : string option = None
+
+let buffers : Buffer.t list ref = ref []
+
+let take_buffer () =
+  match !buffers with
+  | b :: rest ->
+      buffers := rest;
+      Some b
+  | [] -> None
+
+let give_buffer b = buffers := b :: !buffers
+
+external lowercase : string -> string = "toLowerCase" [@@mel.send]
+
+let refuse_url_name : string -> unit =
+  [%mel.raw
+    {|function (n) { if (n === "" || /[\s"'>\/=<\x00-\x1f\x7f]|^on|^(href|src|action|formaction|xlink:?href|poster|cite|data|background|longdesc|manifest|codebase|icon|srcdoc)$/i.test(n)) throw new Error("Yuka: refused attribute name " + n) }|}]

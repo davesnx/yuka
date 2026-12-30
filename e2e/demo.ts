@@ -1,6 +1,9 @@
 import type { Page, Response } from "/home/me/workplace/davesnx/sancho.dev/node_modules/playwright-core/index.js";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { request } from "node:http";
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync, openSync } from "node:fs";
 
 const playwrightPath =
   process.env.PLAYWRIGHT_CORE ??
@@ -24,6 +27,17 @@ const step = async (name: string, f: () => Promise<void>) => {
     check(name, false, "exception: " + String((e as Error).message).split("\n")[0]);
   }
 };
+
+const eventually = async (cond: () => boolean | Promise<boolean>, timeout = 8000) => {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await cond()) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return await cond();
+};
+const actionResponse = (p: Page) =>
+  p.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/_yuka/action/"), { timeout: 15000 });
 
 const browser = await chromium.launch({ headless: true });
 const page: Page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -62,7 +76,7 @@ const installProbes = () => {
     if (n.nodeType !== 1) return;
     const el = n as Element;
     const mark = (e: Element) => {
-      if (e.matches(".row, .filter, .list, .toolbar, .new-issue-button, .comment-input, .comment, .props, .props select, .related, .related-list li"))
+      if (e.matches(".row, .filter, .list, .toolbar, .new-issue-button, .comment-input, .comment, .props, .props select, [class^=related_], [class^=related-list_] li"))
         (e as any).__tag = "server";
     };
     mark(el);
@@ -132,15 +146,15 @@ await step("1. load /", async () => {
 await step("2. filter", async () => {
   const total = await page.locator(".row").count();
   await page.fill(".filter", "keyboard");
-  await page.waitForTimeout(100);
+  await eventually(async () => (await page.locator(".row").count()) < total);
   const some = await page.locator(".row").count();
   const titles = await page.locator(".row .row-title").allTextContents();
   check("2a typing filters rows", some > 0 && some < total && titles.every((t) => /keyboard/i.test(t)), `${total} -> ${some}`);
   await page.fill(".filter", "zzzzzz");
-  await page.waitForTimeout(100);
+  await eventually(async () => (await page.locator(".row").count()) === 0);
   check("2b no match shows empty state", (await page.locator(".row").count()) === 0 && (await page.locator(".list-empty, p.empty").count()) === 1);
   await page.fill(".filter", "");
-  await page.waitForTimeout(100);
+  await eventually(async () => (await page.locator(".row").count()) === total);
   check("2c clearing restores rows", (await page.locator(".row").count()) === total);
   await page.locator(".filter").blur();
 });
@@ -193,7 +207,7 @@ await step("3b. router", async () => {
   const titleAfter = await page.title();
   check("3b.3 URL and title changed", page.url().endsWith("/issue/YUK-8") && titleAfter !== titleBefore, `"${titleBefore}" -> "${titleAfter}"`);
   await page.locator(".props .property").first().hover();
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => !!(document.querySelector(".props select") as any)?.__yuka_change, null, { timeout: 8000 }).catch(() => {});
   await page.locator(".comment-input").fill("hello");
   const islands = await page.evaluate(() => ({
     props: !!(document.querySelector(".props select") as any)?.__yuka_change,
@@ -204,13 +218,13 @@ await step("3b. router", async () => {
   check("3b.4 islands on the new page work (Issue_props, Comments)", islands.props && islands.comments && islands.sendEnabled, JSON.stringify(islands));
   await page.goBack();
   await page.waitForSelector(".row");
-  await page.waitForTimeout(300);
+  await eventually(async () => Math.abs((await page.evaluate(() => Math.round(window.scrollY))) - y) <= 2);
   const back = await page.evaluate(() => ({ y: Math.round(window.scrollY), path: location.pathname }));
   check("3b.5 back returns to / with the marker", back.path === "/" && (await marker()) === "alive", JSON.stringify(back));
   check("3b.6 scroll restored", Math.abs(back.y - y) <= 2 && y > 0, `before=${y} after=${back.y}`);
   const total = await page.locator(".row").count();
   await page.fill(".filter", "keyboard");
-  await page.waitForTimeout(100);
+  await eventually(async () => (await page.locator(".row").count()) < total);
   const filtered = await page.locator(".row").count();
   await page.fill(".filter", "");
   check("3b.7 list works after back", total > 1 && filtered < total, `${total} -> ${filtered}`);
@@ -297,19 +311,25 @@ await step("3d. a page with no island loads no script", async () => {
   await pg.close();
 });
 
-await step("3e. remote data is embedded", async () => {
+await step("3e. live data is embedded", async () => {
   const pg = await browser.newPage();
   const posts: string[] = [];
   pg.on("request", (r) => { if (r.method() === "POST") posts.push(new URL(r.url()).pathname); });
   const res = await pg.goto(base + "/", { waitUntil: "networkidle" });
   const html = (await res?.text()) ?? "";
   await pg.waitForSelector(".row");
-  check("3e.1 the list and its answer are in the server HTML", html.includes('class="row-title"') && html.includes('data-yuka-answer="r:issues'), String(html.length));
-  check("3e.2 no issues request at load", !posts.some((p) => p.endsWith("/issues")), posts.join(","));
+  check("3e.1 the list, its live answer and the token are in the server HTML", html.includes('class="row-title"') && html.includes('data-yuka-answer="l:issues') && html.includes('data-yuka-answer="l:csrf"'), String(html.length));
+  check("3e.2 no labels request at load, the chips are in the server HTML", html.includes('data-yuka-answer="r:labels') && html.includes('class="chip"') && !posts.some((p) => p.endsWith("/labels")), posts.join(","));
+  const all = await pg.locator(".row").count();
+  await pg.locator(".chip", { hasText: /^client / }).click();
+  const only = await pg.locator(".row").count();
+  const labelled = await pg.locator(".row").evaluateAll((rows) => rows.every((r) => !!r.querySelector(".label-client")));
+  check("3e.4 a label chip filters the list", only > 0 && only < all && labelled, `${all} -> ${only}`);
+  await pg.locator(".chip.on").click();
   await pg.locator('.nav-link[href="/my"]').click();
   await pg.waitForURL("**/my");
   await pg.waitForSelector(".row");
-  check("3e.3 no issues request after a client navigation", !posts.some((p) => p.endsWith("/issues")), posts.join(","));
+  check("3e.3 no labels request after a client navigation", !posts.some((p) => p.endsWith("/labels")), posts.join(","));
   await pg.close();
 });
 
@@ -320,7 +340,7 @@ await step("3f. prefetch and the navigation cache", async () => {
   const link = (id: string) => page.locator(`.row[data-id="${id}"] .row-title`);
   let from = allRequests.length;
   await link("YUK-5").hover();
-  await page.waitForTimeout(300);
+  await eventually(() => requestsTo(from, "/issue/YUK-5").length >= 1);
   const pre = requestsTo(from, "/issue/YUK-5");
   check("3f.1 hover sends one prefetch", pre.length === 1 && pre[0].prefetch && pre[0].navigate, JSON.stringify(pre));
   await page.evaluate(() => {
@@ -356,7 +376,7 @@ await step("3f. prefetch and the navigation cache", async () => {
   await page.mouse.move(1, 1);
   from = allRequests.length;
   await link("YUK-6").hover();
-  await page.waitForTimeout(300);
+  await eventually(() => requestsTo(from, "/issue/YUK-6").length >= 1);
   check("3f.4 prefetched before the action", requestsTo(from, "/issue/YUK-6").length === 1);
   const posts = actionPosts.length;
   const failedBefore = failedRequests.length;
@@ -364,9 +384,7 @@ await step("3f. prefetch and the navigation cache", async () => {
   const label = before === "done" ? "Todo" : "Done";
   await page.locator('.row[data-id="YUK-6"] button[aria-label="Change status"]').click();
   await page.locator(".menu-item", { hasText: new RegExp(`^\\s*${label}\\s*$`) }).click();
-  const deadline = Date.now() + 5000;
-  while (actionPosts.length === posts && Date.now() < deadline) await page.waitForTimeout(50);
-  await page.waitForTimeout(100);
+  await eventually(() => actionPosts.slice(posts).some((p) => p.url.endsWith("/update_issue")), 15000);
   await link("YUK-6").click();
   await page.waitForURL("**/issue/YUK-6");
   await page.waitForSelector(".comment-input");
@@ -374,8 +392,136 @@ await step("3f. prefetch and the navigation cache", async () => {
   const aborted = failedRequests.slice(failedBefore).filter(dropped).length;
   failedRequests.splice(failedBefore, failedRequests.length - failedBefore, ...failedRequests.slice(failedBefore).filter((f) => !dropped(f)));
   check("3f.6 emptying the cache aborts at most the one prefetch in flight", aborted <= 1, String(aborted));
-  check("3f.5 a successful action clears the cache (the click fetches again)", actionPosts.length === posts + 1 && requestsTo(from, "/issue/YUK-6").length === 2, `posts=${actionPosts.length - posts} ${JSON.stringify(requestsTo(from, "/issue/YUK-6"))}`);
+  check("3f.5 a successful action clears the cache (the click fetches again)", actionPosts.slice(posts).filter((p) => p.url.endsWith("/update_issue")).length === 1 && requestsTo(from, "/issue/YUK-6").length === 2, `posts=${actionPosts.length - posts} ${JSON.stringify(requestsTo(from, "/issue/YUK-6"))}`);
   await page.goto(base + "/", { waitUntil: "networkidle" });
+});
+
+
+const recordSockets = () => {
+  if (!navigator.onLine) Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => true });
+  const W = window.WebSocket;
+  (window as any).__sockets = [];
+  (window as any).WebSocket = class extends W {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      (window as any).__sockets.push(this);
+    }
+  };
+};
+const liveOpen = (p: Page) =>
+  p.waitForFunction(() => {
+    const s = (window as any).__sockets as WebSocket[];
+    return s.length > 0 && s[s.length - 1].readyState === 1;
+  }, null, { timeout: 5000 });
+const livePage = async (path: string) => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await ctx.addInitScript(recordSockets);
+  const routes: { close: (o?: { code?: number; reason?: string }) => Promise<void> }[] = [];
+  await ctx.routeWebSocket(/\/_yuka\/live$/, (ws) => {
+    ws.connectToServer();
+    routes.push(ws);
+  });
+  const p = await ctx.newPage();
+  const errors: string[] = [];
+  p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  p.on("pageerror", (e) => errors.push(String(e)));
+  await p.goto(base + path, { waitUntil: "networkidle" });
+  await p.waitForSelector(".row");
+  await liveOpen(p);
+  return { ctx, p, errors, routes };
+};
+const statusIn = async (p: Page, id: string) =>
+  statusSlug(await p.locator(`.row[data-id="${id}"] button[aria-label="Change status"] svg`).first().getAttribute("class"));
+const pickStatus = async (p: Page, id: string, label: string) => {
+  await p.locator(`.row[data-id="${id}"] button[aria-label="Change status"]`).click();
+  await p.locator(".menu-item", { hasText: new RegExp(`^\\s*${label}\\s*$`) }).click();
+};
+const handshake = (origin: string) =>
+  new Promise<number>((resolve, reject) => {
+    const u = new URL(base);
+    const req = request({
+      host: u.hostname,
+      port: u.port,
+      path: "/_yuka/live",
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        Origin: origin,
+      },
+    });
+    req.on("response", (r) => {
+      r.resume();
+      resolve(r.statusCode ?? 0);
+    });
+    req.on("upgrade", (_r, socket) => {
+      socket.destroy();
+      resolve(101);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+
+await step("3g. live data", async () => {
+  const A = await livePage("/");
+  const B = await livePage("/my");
+  const id = (await B.p.locator(".row").first().getAttribute("data-id")) ?? "";
+  const before = await statusIn(B.p, id);
+  const target = before === "done" ? "todo" : "done";
+  const label = target === "done" ? "Done" : "Todo";
+  const t0 = Date.now();
+  await pickStatus(A.p, id, label);
+  const seen = await B.p
+    .waitForFunction(
+      ([i, t]) => document.querySelector(`.row[data-id="${i}"] button[aria-label="Change status"] svg`)?.getAttribute("class")?.includes("status-" + t),
+      [id, target],
+      { timeout: 1000 },
+    )
+    .then(() => Date.now() - t0, () => -1);
+  check("3g.1 a status change in page A (/) shows in page B (/my) within 1 s", seen >= 0, `${id} ${before} -> ${target} after ${seen} ms`);
+
+  await B.p.goto(base + "/", { waitUntil: "networkidle" });
+  await B.p.waitForSelector(".row");
+  await liveOpen(B.p);
+  const title = `Live issue ${run}`;
+  await A.p.locator("body").click({ position: { x: 5, y: 5 } });
+  await A.p.keyboard.press("c");
+  await A.p.waitForSelector(".dialog");
+  await A.p.fill(".dialog-title", title);
+  await A.p.locator(".dialog .button.primary").click();
+  const created = await B.p.locator(".row", { hasText: title }).waitFor({ timeout: 2000 }).then(() => true, () => false);
+  check("3g.2 an issue created in page A shows in page B", created);
+
+  await B.routes[B.routes.length - 1].close({ code: 4001, reason: "dropped by the test" });
+  const offline = await B.p.waitForSelector(".offline", { timeout: 1000 }).then(() => true, () => false);
+  const back = await B.p.waitForSelector(".offline", { state: "detached", timeout: 5000 }).then(() => true, () => false);
+  check("3g.3 a closed socket shows Offline, then the page reconnects", offline && back, `offline=${offline} back=${back}`);
+  await liveOpen(B.p);
+
+  const before2 = await statusIn(B.p, id);
+  const target2 = before2 === "done" ? "todo" : "done";
+  await A.p.route("**/_yuka/action/**", async (route) => {
+    await new Promise((r) => setTimeout(r, 300));
+    await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"action failed"}' });
+  });
+  await pickStatus(A.p, id, target2 === "done" ? "Done" : "Todo");
+  const shownInA = await statusIn(A.p, id);
+  let seenInB = false;
+  for (let i = 0; i < 12; i++) {
+    if ((await statusIn(B.p, id)) === target2) seenInB = true;
+    await B.p.waitForTimeout(100);
+  }
+  await A.p.unroute("**/_yuka/action/**");
+  check("3g.4 a forced 500 rolls back in page A and page B never shows the change", shownInA === target2 && (await statusIn(A.p, id)) === before2 && !seenInB, `A ${before2} -> ${shownInA} -> ${await statusIn(A.p, id)}, B saw it: ${seenInB}`);
+
+  const foreign = await handshake("http://evil.example");
+  const same = await handshake(base);
+  check("3g.5 a WebSocket handshake from another origin gets 403", foreign === 403 && same === 101, `foreign=${foreign} same=${same}`);
+  const unexpected = [...A.errors, ...B.errors].filter((e) => !/status of 500/.test(e));
+  check("3g.6 no unexpected console errors in the live pages", unexpected.length === 0, unexpected.join(" | "));
+  await A.ctx.close();
+  await B.ctx.close();
 });
 
 await step("4. status change", async () => {
@@ -385,28 +531,38 @@ await step("4. status change", async () => {
   const before = statusSlug(await statusOf(id));
   const target = before === "done" ? "todo" : "done";
   const label = target === "done" ? "Done" : "Todo";
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
   await page.route("**/_yuka/action/**", async (route) => {
-    await new Promise((r) => setTimeout(r, 800));
-    await route.continue();
+    await held;
+    await route.continue().catch(() => {});
   });
   actionPosts.length = 0;
+  const labelsAgain = page
+    .waitForResponse((r) => r.url().endsWith("/_yuka/action/labels") && r.status() === 200, { timeout: 15000 })
+    .then(() => true, () => false);
+  const answered = page.waitForResponse((r) => r.url().endsWith("/_yuka/action/update_issue"), { timeout: 15000 });
   await page.locator(`.row[data-id="${id}"] button[aria-label="Change status"]`).click();
   await page.locator(".menu-item", { hasText: new RegExp(`^\\s*${label}\\s*$`) }).click();
-  const start = Date.now();
-  await page.waitForFunction(
-    ([i, t]) => document.querySelector(`.row[data-id="${i}"] button[aria-label="Change status"] svg`)?.getAttribute("class")?.includes("status-" + t),
-    [id, target],
-    { timeout: 700 },
-  );
-  const quick = Date.now() - start;
-  check("4a row updates at once (before response)", actionPosts.length === 0 && quick < 700, `after ${quick}ms, responses so far=${actionPosts.length}`);
-  await page.waitForTimeout(1200);
+  const shown = await page
+    .waitForFunction(
+      ([i, t]) => document.querySelector(`.row[data-id="${i}"] button[aria-label="Change status"] svg`)?.getAttribute("class")?.includes("status-" + t),
+      [id, target],
+      { timeout: 8000 },
+    )
+    .then(() => true, () => false);
+  check("4a row updates at once (before response)", shown && actionPosts.length === 0, `shown=${shown}, responses so far=${actionPosts.length}`);
+  release();
+  await answered;
+  await eventually(() => actionPosts.some((p) => p.url.endsWith("/update_issue")));
   await page.unroute("**/_yuka/action/**");
+  const updates = actionPosts.filter((p) => p.url.endsWith("/update_issue"));
   check(
-    "4b POST /_yuka/action/... returned 200",
-    actionPosts.length === 1 && actionPosts[0].status === 200,
+    "4b POST /_yuka/action/update_issue returned 200",
+    updates.length === 1 && updates[0].status === 200,
     JSON.stringify(actionPosts),
   );
+  check("4e the label counts are fetched again after a status change", await labelsAgain);
   check("4c row keeps new status after response", statusSlug(await statusOf(id)) === target);
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForSelector(".row");
@@ -419,16 +575,21 @@ await step("5. failure path", async () => {
   const target = before === "done" ? "todo" : "done";
   const label = target === "done" ? "Done" : "Todo";
   expectedFailures = 500;
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
   await page.route("**/_yuka/action/**", async (route) => {
-    await new Promise((r) => setTimeout(r, 500));
+    await held;
     await route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"action failed"}' });
   });
   const rowTopBefore = (await page.locator(`.row[data-id="${id}"]`).boundingBox())?.y ?? -1;
   await page.locator(`.row[data-id="${id}"] button[aria-label="Change status"]`).click();
   await page.locator(".menu-item", { hasText: new RegExp(`^\\s*${label}\\s*$`) }).click();
-  await page.waitForTimeout(100);
+  await eventually(async () => statusSlug(await statusOf(id)) === target);
   const optimistic = statusSlug(await statusOf(id));
-  await page.waitForTimeout(1200);
+  const answered = actionResponse(page);
+  release();
+  await answered;
+  await eventually(async () => statusSlug(await statusOf(id)) === before && (await page.locator(".toast").count()) === 1);
   const after = statusSlug(await statusOf(id));
   await page.unroute("**/_yuka/action/**");
   check("5a optimistic change shown first", optimistic === target, `${before} -> ${optimistic}`);
@@ -453,7 +614,7 @@ await step("6. new issue dialog", async () => {
   check("6a c opens dialog", (await page.locator(".dialog h2").textContent()) === "New issue");
   await page.screenshot({ path: join(shots, "dialog.png") });
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(100);
+  await eventually(async () => (await page.locator(".dialog").count()) === 0);
   check("6b Escape closes dialog", (await page.locator(".dialog").count()) === 0);
   await page.locator("body").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("c");
@@ -482,8 +643,8 @@ await step("6. new issue dialog", async () => {
   const before = await page.locator(".row").count();
   await page.locator(".dialog .button.primary").click();
   await page.waitForSelector(".dialog", { state: "detached", timeout: 3000 });
-  await page.waitForTimeout(200);
   const row = page.locator(".row", { hasText: title });
+  await eventually(async () => (await row.count()) === 1);
   check("6c issue appears without reload", (await row.count()) === 1 && (await page.locator(".row").count()) === before + 1);
   const headerAfter = Number((await page.locator(".page-header .group-count").first().textContent()) ?? "NaN");
   check("6c2 header count follows the list", headerAfter === headerBefore + 1 && headerAfter === before + 1, `${headerBefore} -> ${headerAfter}, rows ${before + 1}`);
@@ -496,6 +657,27 @@ await step("6. new issue dialog", async () => {
 });
 
 const issuePath = "/issue/YUK-1";
+await step("6f. new issue form with JavaScript off", async () => {
+  const ctx = await browser.newContext({ javaScriptEnabled: false });
+  const pg = await ctx.newPage();
+  const statuses: number[] = [];
+  pg.on("response", (r) => { if (r.request().method() === "POST") statuses.push(r.status()); });
+  await pg.goto(base + "/new", { waitUntil: "load" });
+  await pg.fill('input[name="title"]', "");
+  await pg.fill('textarea[name="description"]', "kept by the server");
+  await pg.locator('button[type="submit"]').click();
+  await pg.waitForLoadState("load");
+  check("6f.1 empty title: 422 page with the error", statuses.includes(422) && (await pg.locator(".error").first().textContent()) === "Title is required", JSON.stringify(statuses));
+  check("6f.2 the sent description is kept", (await pg.inputValue('textarea[name="description"]')) === "kept by the server");
+  check("6f.3 the address stays /new", new URL(pg.url()).pathname === "/new", pg.url());
+  const title = `No-JS issue ${run}`;
+  await pg.fill('input[name="title"]', title);
+  await pg.locator('button[type="submit"]').click();
+  await pg.waitForURL("**/issue/YUK-*");
+  check("6f.4 created: 303 to the issue page", statuses.includes(303) && (await pg.locator(".issue-title").textContent()) === title, `${statuses} ${pg.url()}`);
+  await ctx.close();
+});
+
 await step("7a. streaming", async () => {
   const early = await browser.newPage();
   const earlyErrors: string[] = [];
@@ -506,7 +688,7 @@ await step("7a. streaming", async () => {
   const firstPaint = await early.evaluate(() => ({
     skeleton: document.querySelectorAll(".skeleton").length,
     comments: document.querySelectorAll(".comment").length,
-    related: document.querySelectorAll(".related-list li").length,
+    related: document.querySelectorAll("[class^=related-list_] li").length,
     title: document.querySelector(".issue-title")?.textContent ?? "",
   }));
   const tSkeleton = Date.now() - t0;
@@ -515,18 +697,22 @@ await step("7a. streaming", async () => {
     firstPaint.skeleton >= 1 && firstPaint.comments === 0 && firstPaint.related === 0 && firstPaint.title !== "",
     `${JSON.stringify(firstPaint)} after ${tSkeleton}ms`,
   );
-  await early.waitForSelector(".comment", { timeout: 5000 });
-  const tComments = Date.now() - t0;
-  const relatedAtComments = await early.locator(".related-list li").count();
-  await early.waitForSelector(".related-list li", { timeout: 5000 });
-  const tRelated = Date.now() - t0;
-  check("7.2 comments arrive before related issues", relatedAtComments === 0 && tRelated > tComments, `comments ${tComments}ms, related ${tRelated}ms`);
+  await early.waitForSelector(".comment", { timeout: 8000 });
+  await early.waitForSelector("[class^=related-list_] li", { timeout: 8000 });
+  const streamed = await (await fetch(base + issuePath)).text();
+  const fillAt = (marker: string) => {
+    const at = streamed.indexOf(marker, streamed.indexOf("<template data-yuka-fill"));
+    return at < 0 ? Infinity : at;
+  };
+  const commentsAt = fillAt('class="comment"');
+  const relatedAt = fillAt("related-list");
+  check("7.2 the server sends the comments before the related issues", commentsAt < relatedAt && relatedAt !== Infinity, `comments at ${commentsAt}, related at ${relatedAt}`);
   await early.waitForLoadState("networkidle");
-  await early.waitForTimeout(300);
+  await early.waitForFunction(() => document.querySelectorAll("template[data-yuka-fill]").length === 0 && document.querySelectorAll(".skeleton").length === 0, null, { timeout: 8000 }).catch(() => {});
   const done = await early.evaluate(() => ({
     skeleton: document.querySelectorAll(".skeleton").length,
     comments: document.querySelectorAll(".comments .comment").length,
-    related: document.querySelectorAll(".related-list li").length,
+    related: document.querySelectorAll("[class^=related-list_] li").length,
     templates: document.querySelectorAll("template[data-yuka-fill]").length,
     fillScripts: [...document.scripts].filter((s) => s.textContent?.includes("__yukaFill(")  && !s.textContent.includes("window.__yukaFill=")).length,
     islands: document.querySelectorAll("yuka-island").length,
@@ -553,7 +739,7 @@ await step("7b. start strategies", async () => {
   });
   const names = () => chunks.map((c) => c.name).join(",");
   await p.goto(base + "/issue/YUK-1", { waitUntil: "networkidle" });
-  await p.waitForSelector(".related-list li");
+  await p.waitForSelector("[class^=related-list_] li");
   await p.waitForTimeout(800);
   const state = () =>
     p.evaluate(() => {
@@ -561,7 +747,7 @@ await step("7b. start strategies", async () => {
         const el = document.querySelector(sel) as any;
         return !!el && !!el["__yuka_" + ev];
       };
-      const related = document.querySelector(".related") as Element;
+      const related = document.querySelector("[class^=related_]") as Element;
       const box = related.getBoundingClientRect();
       return {
         counter: handler(".counter-button", "click"),
@@ -577,28 +763,29 @@ await step("7b. start strategies", async () => {
   check("7b.3 Related not started while below the fold", before.relatedTop > before.vh && before.io.length === 0, `top=${before.relatedTop} vh=${before.vh} fired=${before.io.length}`);
   check("7b.2b before interaction: no issue_props or related chunk requested", !names().includes("issue_props") && !names().includes("related"), names());
   await p.locator(".props .property").first().hover();
-  await p.waitForTimeout(200);
+  await eventually(() => names().includes("issue_props"));
+  await p.waitForFunction(() => !!(document.querySelector(".props select") as any)?.__yuka_change, null, { timeout: 8000 }).catch(() => {});
   check("7b.2c issue_props chunk requested after hover, related not yet", names().includes("issue_props") && !names().includes("related"), names());
   const hovered = await state();
   check("7b.4 Issue_props started after hover", hovered.props, JSON.stringify(hovered));
   check("7b.5 Related still not started after hover", hovered.io.length === 0);
   const tScroll = Date.now();
-  await p.locator(".related").scrollIntoViewIfNeeded();
-  await p.waitForTimeout(300);
+  await p.locator("[class^=related_]").scrollIntoViewIfNeeded();
+  await eventually(async () => (await state()).io.length >= 1 && names().includes("related"));
   const scrolled = await state();
   check("7b.6 Related started when scrolled into view", scrolled.io.length >= 1, `fired=${JSON.stringify(scrolled.io)} ${Date.now() - tScroll}ms after scroll`);
   check("7b.6b related chunk requested after scroll", names().includes("related"), names());
   const slot = await p.evaluate(() => ({
-    related: (document.querySelector(".related") as any)?.__tag === "server",
-    items: [...document.querySelectorAll(".related-list li")].filter((e) => (e as any).__tag === "server").length,
-    total: document.querySelectorAll(".related-list li").length,
+    related: (document.querySelector("[class^=related_]") as any)?.__tag === "server",
+    items: [...document.querySelectorAll("[class^=related-list_] li")].filter((e) => (e as any).__tag === "server").length,
+    total: document.querySelectorAll("[class^=related-list_] li").length,
     props: (document.querySelector(".props") as any)?.__tag === "server",
   }));
   check("7b.7 slot nodes inside Issue_props are the server nodes", slot.related && slot.props && slot.total === 4 && slot.items === 4, JSON.stringify(slot));
   const counterText = async () => ((await p.locator(".counter-button").textContent()) ?? "").trim();
   const countBefore = await counterText();
   await p.locator(".counter-button").click();
-  await p.waitForTimeout(100);
+  await eventually(async () => (await counterText()) !== countBefore, 3000);
   const countAfter = await counterText();
   check(
     "7b.1 Counter (idle) started without interaction: click changes the count",
@@ -619,26 +806,29 @@ await step("7c. Issue_props status change", async () => {
   const posts: number[] = [];
   pg.on("response", (r) => r.request().method() === "POST" && r.url().includes("/_yuka/action/") && posts.push(r.status()));
   await pg.goto(base + "/issue/YUK-6", { waitUntil: "networkidle" });
-  await pg.waitForSelector(".related-list li");
+  await pg.waitForSelector("[class^=related-list_] li");
   const icon = () => pg.locator(".props .property").first().locator("svg").first().getAttribute("class");
   const select = pg.locator('.props select[aria-label="Status"]');
   const beforeStatus = statusSlug(await icon());
   const preValue = await select.inputValue();
   const preHandler = await pg.evaluate(() => !!(document.querySelector(".props select") as any)?.__yuka_change);
   check("7c.0 status select shows the saved status before hydration", !preHandler && preValue === beforeStatus, `select=${preValue} icon=${beforeStatus} hydrated=${preHandler}`);
-  const relatedBefore = await pg.locator(".related-list li").count();
+  const relatedBefore = await pg.locator("[class^=related-list_] li").count();
   const target = beforeStatus === "done" ? "todo" : "done";
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
   await pg.route("**/_yuka/action/**", async (route) => {
-    await new Promise((r) => setTimeout(r, 800));
+    await held;
     await route.continue();
   });
   await pg.locator(".props .property").first().hover();
+  await pg.waitForFunction(() => !!(document.querySelector(".props select") as any)?.__yuka_change, null, { timeout: 8000 }).catch(() => {});
   await select.selectOption({ value: target });
   try {
     await pg.waitForFunction(
       (t) => document.querySelector(".props .property svg")?.getAttribute("class")?.includes("status-" + t),
       target,
-      { timeout: 700 },
+      { timeout: 8000 },
     );
   } catch {
     const dbg = await pg.evaluate(() => ({
@@ -651,18 +841,21 @@ await step("7c. Issue_props status change", async () => {
     return;
   }
   check("7c.1 status icon updates at once", posts.length === 0, `${beforeStatus} -> ${target}, responses so far=${posts.length}`);
-  await pg.waitForTimeout(1200);
+  const answered = actionResponse(pg);
+  release();
+  await answered;
+  await eventually(() => posts.length === 1);
   await pg.unroute("**/_yuka/action/**");
   check("7c.2 action returned 200", posts.length === 1 && posts[0] === 200, JSON.stringify(posts));
   const slot = await pg.evaluate(() => ({
-    items: document.querySelectorAll(".related-list li").length,
-    tagged: [...document.querySelectorAll(".related-list li")].filter((e) => (e as any).__tag === "server").length,
-    related: (document.querySelector(".related") as any)?.__tag === "server",
-    links: [...document.querySelectorAll(".related-list a")].every((a) => (a as HTMLAnchorElement).getAttribute("href")?.startsWith("/issue/")),
+    items: document.querySelectorAll("[class^=related-list_] li").length,
+    tagged: [...document.querySelectorAll("[class^=related-list_] li")].filter((e) => (e as any).__tag === "server").length,
+    related: (document.querySelector("[class^=related_]") as any)?.__tag === "server",
+    links: [...document.querySelectorAll("[class^=related-list_] a")].every((a) => (a as HTMLAnchorElement).getAttribute("href")?.startsWith("/issue/")),
   }));
   check("7c.3 Related island intact after Issue_props re-render", relatedBefore > 0 && slot.items === relatedBefore && slot.tagged === relatedBefore && slot.related && slot.links, JSON.stringify(slot));
   await pg.reload({ waitUntil: "networkidle" });
-  await pg.waitForSelector(".related-list li");
+  await pg.waitForSelector("[class^=related-list_] li");
   check("7c.4 status persists after reload", statusSlug(await icon()) === target && (await select.inputValue()) === target, `${beforeStatus} -> ${statusSlug(await icon())}`);
   check("7c.5 no errors", errors.length === 0, errors.join(" | "));
   await p.close();
@@ -717,17 +910,30 @@ await step("7g. generated island registry", async () => {
   p.on("pageerror", (e) => errors.push(String(e)));
   const islandModuleRe = /\/(counter|new_issue|issue_list|comments|issue_props|related)(-[^/]*)?\.js$/;
   const seen: string[] = [];
+  const seenPaths: string[] = [];
   p.on("request", (r) => {
     const m = islandModuleRe.exec(new URL(r.url()).pathname);
-    if (m) seen.push(m[1]);
+    if (m) {
+      seen.push(m[1]);
+      seenPaths.push(new URL(r.url()).pathname);
+    }
   });
   const lazyNames = () => ["comments", "issue_props", "related"].filter((n) => seen.includes(n)).join(",");
   const has = (sel: string, ev: string) =>
     p.evaluate(([s, e]) => !!(document.querySelector(s) as any)?.["__yuka_" + e], [sel, ev]);
 
   await p.goto(base + "/issue/YUK-1", { waitUntil: "networkidle" });
-  await p.waitForSelector(".related-list li");
-  await p.waitForTimeout(500);
+  await p.waitForSelector("[class^=related-list_] li");
+  await p
+    .waitForFunction(
+      () => ["new-issue-button:click", "counter-button:click", "comment-input:input"].every((x) => {
+        const [c, e] = x.split(":");
+        return !!(document.querySelector("." + c) as any)?.["__yuka_" + e];
+      }),
+      null,
+      { timeout: 8000 },
+    )
+    .catch(() => {});
 
   check("7g.1 eager New_issue hydrated", await has(".new-issue-button", "click"));
   check("7g.2 eager Counter (Idle) hydrated", await has(".counter-button", "click"));
@@ -739,19 +945,20 @@ await step("7g. generated island registry", async () => {
   check("7g.9b Issue_list module not requested on a page without it", !seen.includes("issue_list"), seen.join(","));
 
   await p.locator(".props .property").first().hover();
-  await p.waitForTimeout(300);
+  await p.waitForFunction(() => !!(document.querySelector(".props select") as any)?.__yuka_change, null, { timeout: 8000 }).catch(() => {});
   check("7g.10 Issue_props live after hover", await has(".props select", "change"));
   check("7g.11 issue_props chunk requested after hover, related not yet", lazyNames() === "comments,issue_props", lazyNames());
   check(
     "7g.12 Related not started below the fold",
     (await p.evaluate(() => ((window as any).__ioFired as { cls: string }[]).filter((x) => /related/.test(x.cls)).length)) === 0,
   );
-  await p.locator(".related").scrollIntoViewIfNeeded();
-  await p.waitForTimeout(400);
+  const relatedLoaded = p.waitForResponse((r) => /\/related(-[^/]*)?\.js$/.test(new URL(r.url()).pathname), { timeout: 15000 });
+  await p.locator("[class^=related_]").scrollIntoViewIfNeeded();
+  await relatedLoaded;
   check("7g.13 related chunk requested after scroll", lazyNames() === "comments,issue_props,related", lazyNames());
   const c0 = ((await p.locator(".counter-button").textContent()) ?? "").trim();
   await p.locator(".counter-button").click();
-  await p.waitForTimeout(100);
+  await eventually(async () => ((await p.locator(".counter-button").textContent()) ?? "").trim() !== c0, 3000);
   check("7g.3 Counter is live: click changes the count", ((await p.locator(".counter-button").textContent()) ?? "").trim() !== c0);
   await p.locator("body").click({ position: { x: 5, y: 5 } });
   await p.keyboard.press("c");
@@ -761,9 +968,8 @@ await step("7g. generated island registry", async () => {
   await p.locator(".comment-input").fill("probe");
   check("7g.6 Comments is live: send enabled after typing", !(await p.locator(".comment-box button.primary").isDisabled()));
 
-  const requested = await p.evaluate(() =>
-    performance.getEntriesByType("resource").map((e) => new URL(e.name).pathname).filter((u) => /\.js$/.test(u)),
-  );
+  const requested: string[] = [];
+  for (const n of ["comments", "issue_props", "related"]) requested.push(...seenPaths.filter((u) => new RegExp(`/${n}(-[^/]*)?\\.js$`).test(u)));
   for (const n of ["comments", "issue_props", "related"]) {
     const hits = requested.filter((u) => new RegExp(`/${n}(-[^/]*)?\\.js$`).test(u));
     check(`7g.14 ${n} has its own ${bundleMode ? "chunk" : "module"}, requested once`, hits.length === 1, hits.join(","));
@@ -796,16 +1002,16 @@ await step("7h. client navigation with Yuka.mount ()", async () => {
   await p.locator('.row[data-id="YUK-3"] .row-title').click();
   await p.waitForURL("**/issue/YUK-3");
   await p.waitForSelector(".comment-input");
-  await p.waitForTimeout(500);
+  await p.waitForFunction(() => !!(document.querySelector(".comment-input") as any)?.__yuka_input, null, { timeout: 8000 }).catch(() => {});
   check("7h.2 link click is not a document load", docs.length === 1 && docs[0] === "/" && (await p.evaluate(() => (window as any).__nav)) === "alive", docs.join(","));
   check("7h.3 lazy island loaded by the navigated page", commentsReqs.length === 1, commentsReqs.join(","));
   check("7h.4 Comments live after navigation", await p.evaluate(() => !!(document.querySelector(".comment-input") as any)?.__yuka_input));
   await p.goBack();
   await p.waitForSelector(".row");
-  await p.waitForTimeout(300);
+  await p.waitForFunction(() => !!(document.querySelector(".filter") as any)?.__yuka_input, null, { timeout: 8000 }).catch(() => {});
   const total = await p.locator(".row").count();
   await p.fill(".filter", "keyboard");
-  await p.waitForTimeout(100);
+  await eventually(async () => (await p.locator(".row").count()) < total);
   check("7h.5 Issue_list live after navigating back", (await p.locator(".row").count()) < total);
   check("7h.6 no errors", errors.length === 0, errors.join(" | "));
   await ctx.close();
@@ -831,7 +1037,7 @@ await step("7i. modulepreload", async () => {
   const lazyModules = ["comments", "issue_props", "related"];
 
   await p.goto(base + "/issue/YUK-1", { waitUntil: "networkidle" });
-  await p.waitForSelector(".related-list li");
+  await p.waitForSelector("[class^=related-list_] li");
   await p.waitForTimeout(500);
   const pre = await preloads();
   const preNames = pre.map((l) => nameOf(l.path)).sort();
@@ -851,15 +1057,15 @@ await step("7i. modulepreload", async () => {
   });
   await q.setViewportSize({ width: 1280, height: 260 });
   await q.goto(base + "/issue/YUK-2", { waitUntil: "commit" });
-  await q.waitForSelector(".related-list li", { timeout: 8000 });
+  await q.waitForSelector("[class^=related-list_] li", { timeout: 8000 });
   const at = (n: string) => qReqs.filter((r) => r.name === n).length;
-  await q.waitForTimeout(500);
+  await eventually(() => at("comments") === 1);
   check("7i.7 Comments (Lazy Idle) requested after idle, others not yet", at("comments") === 1 && at("issue_props") === 0 && at("related") === 0, qReqs.map((r) => r.name).join(","));
   await q.locator(".props .property").first().hover();
-  await q.waitForTimeout(300);
+  await eventually(() => at("issue_props") === 1);
   check("7i.8 Issue_props (Lazy Interaction) requested only after hover", at("issue_props") === 1 && at("related") === 0, qReqs.map((r) => r.name).join(","));
-  await q.locator(".related").scrollIntoViewIfNeeded();
-  await q.waitForTimeout(400);
+  await q.locator("[class^=related_]").scrollIntoViewIfNeeded();
+  await eventually(() => at("related") === 1);
   check("7i.9 Related (Lazy Visible) requested only after scroll", at("related") === 1, qReqs.map((r) => r.name).join(","));
   await q.close();
 
@@ -867,19 +1073,59 @@ await step("7i. modulepreload", async () => {
   const rReqs: string[] = [];
   r.on("request", (x) => rReqs.push(nameOf(new URL(x.url()).pathname)));
   await r.goto(base + "/issue/YUK-3", { waitUntil: "networkidle" });
-  await r.waitForSelector(".related-list li");
+  await r.waitForSelector("[class^=related-list_] li");
   await r.evaluate(() => ((window as any).__nav = "alive"));
   check("7i.10 Issue_list not loaded before navigation", !rReqs.includes("issue_list"));
   await r.locator('a[href="/"]').first().click();
   await r.waitForSelector(".row");
-  await r.waitForTimeout(500);
+  await eventually(() => rReqs.includes("issue_list"));
   check("7i.11 navigation was client-side", (await r.evaluate(() => (window as any).__nav)) === "alive");
   check("7i.12 new non-lazy island module requested once after navigation", rReqs.filter((n) => n === "issue_list").length === 1, String(rReqs.filter((n) => n === "issue_list").length));
   const total = await r.locator(".row").count();
   await r.fill(".filter", "keyboard");
-  await r.waitForTimeout(100);
+  await eventually(async () => (await r.locator(".row").count()) < total);
   check("7i.13 Issue_list hydrates after navigation", (await r.locator(".row").count()) < total, `${total} -> ${await r.locator(".row").count()}`);
   check("7i.14 no errors", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+});
+
+await step("7j. css per module", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  const sheetsIn = (where: string) =>
+    p.evaluate((w) => [...document.querySelectorAll(w + " link[data-yuka-css]")].map((l) => l.getAttribute("href")), where);
+  const styled = () =>
+    p.evaluate(() => {
+      const r = document.querySelector('[class^=related_]');
+      const l = document.querySelector('[class^=related-list_]');
+      return !!r && !!l && getComputedStyle(r).borderTopWidth === "1px" && getComputedStyle(l).listStyleType === "none";
+    });
+  await p.goto(base + "/", { waitUntil: "networkidle" });
+  await p.waitForSelector(".row");
+  check("7j.1 a page that does not use the sheet has no link", (await sheetsIn("")).length === 0, JSON.stringify(await sheetsIn("")));
+  await p.locator('.row[data-id="YUK-8"] .row-title').click();
+  await p.waitForURL("**/issue/YUK-8");
+  await p.waitForSelector('[class^=related-list_] li');
+  check("7j.2 after a client navigation the sheet is in the head, once", (await sheetsIn("head")).length === 1 && (await sheetsIn("body")).length === 0, JSON.stringify([await sheetsIn("head"), await sheetsIn("body")]));
+  check("7j.3 Related is styled after a client navigation", await styled());
+  await p.goBack({ waitUntil: "networkidle" });
+  await p.waitForSelector(".row");
+  await p.locator('.row[data-id="YUK-1"] .row-title').click();
+  await p.waitForURL("**/issue/YUK-1");
+  await p.waitForSelector('[class^=related-list_] li');
+  check("7j.4 styles survive a second navigation, still one link", (await styled()) && (await sheetsIn("")).length === 1, JSON.stringify(await sheetsIn("")));
+  await p.goto(base + "/issue/YUK-1", { waitUntil: "networkidle" });
+  await p.waitForSelector('[class^=related-list_] li');
+  const order = await p.evaluate(() => {
+    const l = document.querySelector("link[data-yuka-css]");
+    const island = document.querySelector('yuka-island[data-name="Demo_shared.Issue_props"]');
+    return !!l && !!island && l.compareDocumentPosition(island) === Node.DOCUMENT_POSITION_FOLLOWING && !island.contains(l);
+  });
+  check("7j.5 full load: one link, before the island that uses it", order && (await sheetsIn("")).length === 1);
+  check("7j.6 Related is styled on a full load", await styled());
+  const href = (await sheetsIn(""))[0]!;
+  const res = await p.request.get(base + href);
+  check("7j.7 the sheet is served immutable", res.status() === 200 && (res.headers()["cache-control"] ?? "").includes("immutable"), `${res.status()} ${res.headers()["cache-control"]}`);
   await ctx.close();
 });
 
@@ -901,17 +1147,21 @@ await step("7. comment", async () => {
   await page.screenshot({ path: join(shots, "issue.png"), fullPage: true });
   const body = `Browser comment ${run}`;
   const before = await page.locator(".comment").count();
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
   await page.route("**/_yuka/action/**", async (route) => {
-    await new Promise((r) => setTimeout(r, 800));
+    await held;
     await route.continue();
   });
   await page.fill(".comment-input", body);
   await page.getByRole("button", { name: "Comment" }).click();
-  await page.waitForTimeout(150);
+  await eventually(async () => (await page.locator(".comment", { hasText: body }).count()) === 1, 3000);
   const immediate = await page.locator(".comment", { hasText: body }).count();
   check("7e.1 comment appears at once", immediate === 1 && (await page.locator(".comment").count()) === before + 1);
   check("7e.2 draft cleared", (await page.inputValue(".comment-input")) === "");
-  await page.waitForTimeout(1200);
+  const answered = actionResponse(page);
+  release();
+  await answered;
   await page.unroute("**/_yuka/action/**");
   check("7e.3 still one copy after response", (await page.locator(".comment", { hasText: body }).count()) === 1);
   await page.reload({ waitUntil: "networkidle" });
@@ -925,6 +1175,51 @@ await step("8. 404", async () => {
   expectedFailures = 0;
   check("8a status 404", res?.status() === 404, String(res?.status()));
   check("8b not found page", (await page.locator(".not-found h1").textContent()) === "Issue not found");
+});
+
+
+await step("8c. live pages after a server restart", async () => {
+  const command = process.env.YUKA_E2E_SERVER;
+  const pidfile = process.env.YUKA_E2E_PIDFILE;
+  if (!command || !pidfile) {
+    console.log("SKIP  8c no YUKA_E2E_SERVER (run through e2e/run.sh)");
+    return;
+  }
+  const A = await livePage("/");
+  const B = await livePage("/my");
+  await A.p.evaluate(() => ((window as any).__marker = "alive"));
+  await B.p.evaluate(() => ((window as any).__marker = "alive"));
+  process.kill(Number(readFileSync(pidfile, "utf8").trim()));
+  const offA = await A.p.waitForSelector(".offline", { timeout: 3000 }).then(() => true, () => false);
+  const offB = await B.p.waitForSelector(".offline", { timeout: 3000 }).then(() => true, () => false);
+  check("8c.1 both pages show Offline", offA && offB, `A=${offA} B=${offB}`);
+  const [exe, ...args] = command.split(" ").filter((x) => x !== "");
+  const log = openSync(join(process.env.TMPDIR ?? "/tmp", "yuka_e2e_server.log"), "a");
+  const server = spawn(exe, args, { detached: true, stdio: ["ignore", log, log] });
+  server.unref();
+  writeFileSync(pidfile, String(server.pid));
+  const backA = await A.p.waitForSelector(".offline", { state: "detached", timeout: 15000 }).then(() => true, () => false);
+  const backB = await B.p.waitForSelector(".offline", { state: "detached", timeout: 15000 }).then(() => true, () => false);
+  const rows = await A.p.locator(".row").count();
+  const markers = [await A.p.evaluate(() => (window as any).__marker), await B.p.evaluate(() => (window as any).__marker)];
+  check("8c.2 both pages reconnect and show the current list, with no reload", backA && backB && rows > 0 && markers.every((m) => m === "alive"), `A=${backA} B=${backB} rows=${rows} markers=${markers}`);
+  const id = (await B.p.locator(".row").first().getAttribute("data-id")) ?? "";
+  const before = await statusIn(B.p, id);
+  const target = before === "done" ? "todo" : "done";
+  await pickStatus(A.p, id, target === "done" ? "Done" : "Todo");
+  const live = await B.p
+    .waitForFunction(
+      ([i, t]) => document.querySelector(`.row[data-id="${i}"] button[aria-label="Change status"] svg`)?.getAttribute("class")?.includes("status-" + t),
+      [id, target],
+      { timeout: 3000 },
+    )
+    .then(() => true, () => false);
+  const failed = await B.p.locator(".list-empty.error").count();
+  check("8c.4 after the restart a change in page A still shows in page B (the CSRF check passes)", live && failed === 0, `${id} ${before} -> ${target} live=${live} error shown=${failed}`);
+  const unexpected = [...A.errors, ...B.errors].filter((e) => !/WebSocket connection to .* failed/.test(e));
+  check("8c.3 no console error but the expected socket failures", unexpected.length === 0, unexpected.join(" | "));
+  await A.ctx.close();
+  await B.ctx.close();
 });
 
 await step("9. screenshots", async () => {

@@ -1,0 +1,91 @@
+name: Benchmarks
+
+on:
+  push:
+    branches:
+    - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Benchmark gate
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    env:
+      TERM: dumb
+      OPAMYES: 1
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: List pins
+        id: pins
+        shell: bash
+        run: |
+          {
+            echo 'list<<EOF'
+            make -s pin-list
+            echo EOF
+            echo "extras=$(make -s dev-packages)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup OCaml and dependencies
+        uses: ml-in-barcelona/gh-ci-action@v1.1.0
+        with:
+          ocaml-compiler: 5.4.0
+          pins: ${{ steps.pins.outputs.list }}
+          extra-packages: ${{ steps.pins.outputs.extras }}
+          with-doc: false
+          with-dev-setup: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            bench/keyed/solid/package-lock.json
+            bench/ssr/node/package-lock.json
+
+      - name: Install npm dependencies
+        run: |
+          npm ci
+          npm ci --prefix bench/keyed/solid --no-audit --no-fund
+          npm ci --prefix bench/ssr/node --no-audit --no-fund
+
+      - name: Install wrk and Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wrk
+          npx playwright-core install --with-deps chromium
+
+      - name: Load dune cache
+        uses: ml-in-barcelona/gh-ci-action/dune-cache/load@v1.1.0
+
+      - name: Build
+        run: make build
+
+      - name: Benchmark gate
+        run: make bench-gate BENCH_RUNS=5 PAGES_RUNS=5
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: |
+            _build/bench-keyed/result.json
+            _build/bench-ssr/result.json
+            _build/measure-pages/result.json
+          retention-days: 30

@@ -4,19 +4,19 @@ module Status_icon = struct
   let make ~status () : _ Yuka.element =
     let mark =
       match status with
-      | Issue.Backlog -> <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      | Todo -> <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      | Issue.Backlog -> <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke_width="1.5" />
+      | Todo -> <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke_width="1.5" />
       | In_progress -> <path d="M7 3.5 A3.5 3.5 0 0 1 7 10.5 Z" fill="currentColor" />
-      | Done -> <path d="M4.5 7.2 L6.4 9 L9.6 5.2" fill="none" stroke="#fff" strokeWidth="1.5" />
-      | Canceled -> <path d="M5 5 L9 9 M9 5 L5 9" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      | Done -> <path d="M4.5 7.2 L6.4 9 L9.6 5.2" fill="none" stroke="#fff" stroke_width="1.5" />
+      | Canceled -> <path d="M5 5 L9 9 M9 5 L5 9" fill="none" stroke="currentColor" stroke_width="1.5" />
     in
     let ring =
       match status with
       | Issue.Done -> <circle cx="7" cy="7" r="6.5" fill="currentColor" />
-      | In_progress -> <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      | In_progress -> <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke_width="1.5" />
       | _ -> Yuka.empty
     in
-    <svg class_=("icon status-" ^ Issue.status_slug status) viewBox="0 0 14 14" width="14" height="14">
+    <svg class_=("icon status-" ^ Issue.status_slug status) view_box="0 0 14 14" width="14" height="14">
       ring
       mark
     </svg>
@@ -31,7 +31,7 @@ module Priority_icon = struct
       <rect x=(string_of_int ((i - 1) * 4 + 1)) y=(string_of_int (14 - h)) width="3" height=(string_of_int h) rx="1"
         class_=(if i <= level then "bar on" else "bar") />
     in
-    <svg class_=("icon priority-" ^ Issue.priority_slug priority) viewBox="0 0 14 14" width="14" height="14">
+    <svg class_=("icon priority-" ^ Issue.priority_slug priority) view_box="0 0 14 14" width="14" height="14">
       (Yuka.list (List.map bar [ 1; 2; 3 ]))
     </svg>
 end
@@ -120,5 +120,39 @@ module Not_found = struct
       <h1>"Issue not found"</h1>
       <p>(Yuka.text ("There is no issue " ^ id ^ "."))</p>
       <a href=(Routes.href Issues)>"Back to issues"</a>
+    </div>
+end
+
+module Issue_form = struct
+  let make ~form () : _ Yuka.element =
+    let sent_status = match Yuka.Form.value form Actions.Status with "" -> "todo" | v -> v in
+    let sent_priority = match Yuka.Form.value form Actions.Priority with "" -> "no-priority" | v -> v in
+    <div class_="issue-form">
+      <input class_="dialog-title" type_=`text id="dialog-title" name="title" placeholder="Issue title"
+        autofocus=true value=(Yuka.Form.value form Actions.Title) />
+      (Yuka.Form.error_view form Actions.Title (fun m -> <p class_="error">(Yuka.text m)</p>))
+      <textarea class_="dialog-description" name="description" placeholder="Description" rows=4
+        value=(Yuka.Form.value form Actions.Description) />
+      <div class_="dialog-row">
+        <select class_="select" aria_label="Status" name="status">
+          (Yuka.list
+             (List.map
+                (fun s ->
+                  <option value=(Issue.status_slug s) selected=(Issue.status_slug s = sent_status)>
+                    (Yuka.text (Issue.status_label s))
+                  </option>)
+                Issue.all_statuses))
+        </select>
+        <select class_="select" aria_label="Priority" name="priority">
+          (Yuka.list
+             (List.map
+                (fun p ->
+                  <option value=(Issue.priority_slug p) selected=(Issue.priority_slug p = sent_priority)>
+                    (Yuka.text (Issue.priority_label p))
+                  </option>)
+                Issue.all_priorities))
+        </select>
+      </div>
+      (Yuka.Form.form_error_view form (fun m -> <p class_="error">(Yuka.text m)</p>))
     </div>
 end
