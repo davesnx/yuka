@@ -83,6 +83,31 @@
   (odoc :with-doc)))
 
 (package
+ (name yuka-httpun)
+ (synopsis "Run a Yuka app on httpun (Lwt)")
+ (description
+  "The request cycle of Yuka on httpun: one request handler that serves the routes of Routes.ml, the client JavaScript and public files.")
+ (depends
+  (ocaml
+   (>= 5.4))
+  (yuka
+   (= :version))
+  (httpun
+   (and
+    (>= 0.2.0)
+    (< 0.3.0)))
+  (gluten
+   (>= 0.5.0))
+  (gluten-lwt
+   (>= 0.5.0))
+  faraday
+  bigstringaf
+  lwt
+  magic-mime
+  (alcotest :with-test)
+  (odoc :with-doc)))
+
+(package
  (name yuka-live-pg)
  (synopsis "A Postgres LISTEN/NOTIFY bus for the live data of Yuka")
  (description

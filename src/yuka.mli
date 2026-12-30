@@ -1798,6 +1798,12 @@ module Server : sig
         send messages to the log of its server ([Yuka_dream.handler] uses
         [Dream.sub_log "yuka"]). *)
 
+    val log : config -> log_level -> string -> unit
+    (** [log config level message] sends the message to the [log] of
+        [config], or to the default sink when it has none. For what an
+        adapter must report itself, such as a failure after the head of a
+        response was sent. *)
+
     val build_id : config -> 'req app -> string
     (** The build id: a digest of the route tree and, with [assets], of the
         entry, the manifest and the packages or the metafile. Every full

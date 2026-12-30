@@ -1,0 +1,15 @@
+(library
+ (name yuka_httpun)
+ (public_name yuka-httpun)
+ (private_modules wire)
+ (libraries
+  yuka
+  httpun
+  gluten
+  gluten-lwt
+  faraday
+  bigstringaf
+  lwt
+  lwt.unix
+  magic-mime
+  unix))
