@@ -588,6 +588,51 @@ val runtime_instance : runtime_template -> 'kind runtime_part array -> 'kind ele
 (** The tree of the template with its parts filled in. It prints and
     hydrates as the same tree made with {!val-element}. *)
 
+type runtime_slot
+(** The value of one slot of a block. The kind of the slot in the template
+    fixes its type: make it with the [runtime_slot_*] function of that type. *)
+
+type runtime_kind =
+  | Slot_text  (** {!runtime_slot_string}: a text child. *)
+  | Slot_node  (** {!runtime_slot_node}: any element; it prints as a {!hole}. *)
+  | Slot_instance  (** {!runtime_slot_node} of {!runtime_use}: a component at a fixed place. *)
+  | Slot_class  (** {!runtime_slot_string}: [class]. *)
+  | Slot_attr of string  (** {!runtime_slot_option}: the attribute of this name; [None] writes none. *)
+  | Slot_url_attr of string * string
+      (** {!runtime_slot_option}: a URL attribute (tag, name), checked as {!attr} checks it. *)
+  | Slot_bool_attr of string  (** {!runtime_slot_bool}: the attribute with an empty value, or none. *)
+  | Slot_prop of string  (** {!runtime_slot_string}: a string property ([value]). *)
+  | Slot_bool_prop of string  (** {!runtime_slot_bool}: a [bool] property ([checked], [selected]). *)
+  | Slot_event of string  (** {!runtime_slot_handler}: the handler of this event. *)
+(** The kind of each slot of a block template, in the order of the parts of
+    its shape. The server prints a property as the attribute of its name. *)
+
+type ('props, 'kind) runtime_component
+(** A component of the block runtime: one setup per instance, and a view. *)
+
+external runtime_slot_string : string -> runtime_slot = "%identity"
+external runtime_slot_option : string option -> runtime_slot = "%identity"
+external runtime_slot_bool : bool -> runtime_slot = "%identity"
+external runtime_slot_node : 'kind element -> runtime_slot = "%identity"
+external runtime_slot_handler : (Event.t -> unit) -> runtime_slot = "%identity"
+
+val runtime_block : runtime_template -> runtime_slot array -> 'kind element
+(** A block: a template whose parts are slots, with one slot value per
+    kind of the template, in order. It prints as {!runtime_instance} with the same values; a
+    [Slot_node] prints as a {!hole}. The browser cannot mount a block yet: it
+    raises [Failure]. *)
+
+val runtime_component : ('props -> 'props -> 'kind element) -> ('props, 'kind) runtime_component
+(** [runtime_component setup]: [setup first_props] runs one time per
+    instance, untracked, with the instance's owner current; it gives the
+    view, which takes the current props. Props are a tuple of at least two
+    parts, which the browser compares part by part with [==]. *)
+
+val runtime_use : ('props, 'kind) runtime_component -> 'props -> 'kind element
+(** An instance of the component with these props. The server makes an
+    owner under the current one, runs the setup and then the view one time,
+    and prints the element of the view. *)
+
 val runtime_stylesheet : string -> stylesheet
 (** The sheet served at this URL. *)
 
@@ -662,6 +707,8 @@ module Private : sig
         -> node
     | Slot of slot
     | Template of { template : template; parts : part array }
+    | Block of { template : template; slots : runtime_slot array }
+    | Instance : { component : 'p component; props : 'p } -> node
     | Each : {
         items : unit -> 'a array;
         key : 'a -> string;
@@ -688,6 +735,7 @@ module Private : sig
   and template = runtime_template
   and part = Child of node | Attribute of attr | No_attribute
   and slot
+  and 'p component = { setup : 'p -> 'p -> node }
 
   module Template : sig
     type shape
@@ -730,6 +778,14 @@ module Private : sig
       does, with the element known) and computes its HTML and the paths to
       its parts with the code that the ppx runs at build time. Raises
       [Invalid_argument] on a bad tag or attribute name. *)
+
+  val block_template : Template.shape -> runtime_kind array -> template
+  (** {!template} for a block: the kind of each part, in part order. Raises
+      [Invalid_argument] when the part numbers are not [0] to [n - 1] for [n]
+      kinds, or when a child part has an attribute kind or the reverse. *)
+
+  val same_props : 'props -> 'props -> bool
+  (** Whether two props tuples have [==] parts, as the browser compares them. *)
 
   val recompile : template -> template
   (** [template (template_shape original)]: the template again, with its HTML and

@@ -5,6 +5,7 @@
  (virtual_modules web dev client navigation_web buffer)
  (private_modules
   answers
+  block
   cycle
   element
   form_core

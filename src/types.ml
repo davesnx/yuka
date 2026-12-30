@@ -5,6 +5,7 @@ type trigger = [ `Idle | `Visible | `Interaction ]
 type start = [ `Load | trigger | `Lazy of trigger ]
 type log_level = [ `Error | `Warn | `Info | `Debug ]
 type backend = ..
+type slot_value
 
 
   type node =
@@ -27,6 +28,8 @@ type backend = ..
         -> node
     | Slot of slot
     | Template of { template : template; parts : part array }
+    | Block of { template : template; slots : slot_value array }
+    | Instance : { component : 'p component; props : 'p } -> node
     | Each : {
         items : unit -> 'a array;
         key : 'a -> string;
@@ -47,6 +50,20 @@ type backend = ..
 
   and slot = { content : node option; dom : Obj.t list ref }
 
+  and 'p component = { setup : 'p -> 'p -> node }
+
+  and kind =
+    | Slot_text
+    | Slot_node
+    | Slot_instance
+    | Slot_class
+    | Slot_attr of string
+    | Slot_url_attr of string * string
+    | Slot_bool_attr of string
+    | Slot_prop of string
+    | Slot_bool_prop of string
+    | Slot_event of string
+
   and template = {
     mutable shape : shape option;
     code : string;
@@ -57,6 +74,7 @@ type backend = ..
     mutable in_html : cache;
     mutable in_svg : cache;
     mutable ops : op array;
+    kinds : kind array;
   }
 
   and op =

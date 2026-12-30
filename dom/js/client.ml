@@ -416,6 +416,7 @@ let rec mount_node pos last n =
           instantiate pos template c parts
       | None -> mount_node pos last ((uncurry2 !Template.expander) template parts [@u]))
   | Island _ -> failwith "Yuka.Client: islands are not supported yet"
+  | Block _ | Instance _ -> unset "block"
   | Catch { client; _ } | Provide { client; _ } -> (!catch_hook) pos last client [@u]
   | Each { items; key; equal; render } ->
       last := false;

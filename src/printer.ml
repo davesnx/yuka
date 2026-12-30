@@ -472,6 +472,8 @@ open Base
               | Enter lt -> foreign := enter (namespace ()) lt :: !foreign
               | Leave -> foreign := List.tl !foreign)
             (ops template)
+      | Block { template; slots } -> go (Template { template; parts = Block.parts template slots })
+      | Instance { component; props } -> go (Block.view_once component props)
       | Catch { children; fallback; _ } -> (
           let length = Buffer.length b and text = !after_text and saved = snapshot s and context = !foreign in
           try
@@ -706,6 +708,14 @@ open Base
     and contents = function
       | [ Hole f ] -> go (f ())
       | [ Each { items; key; equal = _; render } ] -> rows items key render
+      | [ Instance { component; props } ] -> contents [ Block.view_once component props ]
+      | [ Block { template; slots } as block ] -> (
+          match Template.shape template with
+          | Part index -> (
+              match (Block.parts template slots).(index) with
+              | Child child -> contents [ child ]
+              | Attribute _ | No_attribute -> ())
+          | Fixed_text _ | Fixed_element _ -> go block)
       | children -> List.iter go children
     and rows : type a. (unit -> a array) -> (a -> string) -> (a -> node) -> unit =
      fun items key render ->
@@ -786,6 +796,8 @@ open Base
       | Await { async; render; _ } -> ( match Async.status async with Async.Done v -> find (render v) | _ -> None)
       | Template { parts; _ } ->
           first (Array.fold_right (fun p acc -> match p with Child n -> n :: acc | _ -> acc) parts [])
+      | Block { template; slots } -> find (Template { template; parts = Block.parts template slots })
+      | Instance { component; props } -> find (Block.view_once component props)
       | Provide { add; children; _ } -> (
           let e = o.env in
           o.env <- add e;

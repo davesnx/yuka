@@ -11,6 +11,8 @@ type to_decoder = Json.t -> (unit -> Types.node, string) result
 
 external fn : ('a -> 'kind element) -> 'a to_node = "%identity"
 external of_fn : ('a -> Types.node) -> ('a, 'kind) of_node = "%identity"
+type 'a to_setup = 'a -> 'a -> Types.node
+external setup : ('a -> 'a -> 'kind element) -> 'a to_setup = "%identity"
 
 external fallback :
   (error:string -> reset:(unit -> unit) -> 'kind element) -> to_fallback

@@ -179,6 +179,32 @@ let runtime_child = Template.child
 let runtime_attribute = Template.attribute
 let runtime_attribute_option = Template.attribute_option
 let runtime_instance = Template.instance
+
+type runtime_slot = Types.slot_value
+
+type runtime_kind = Types.kind =
+  | Slot_text
+  | Slot_node
+  | Slot_instance
+  | Slot_class
+  | Slot_attr of string
+  | Slot_url_attr of string * string
+  | Slot_bool_attr of string
+  | Slot_prop of string
+  | Slot_bool_prop of string
+  | Slot_event of string
+
+type ('props, 'kind) runtime_component = 'props Types.component
+
+external runtime_slot_string : string -> runtime_slot = "%identity"
+external runtime_slot_option : string option -> runtime_slot = "%identity"
+external runtime_slot_bool : bool -> runtime_slot = "%identity"
+external runtime_slot_node : 'kind element -> runtime_slot = "%identity"
+external runtime_slot_handler : (Event.t -> unit) -> runtime_slot = "%identity"
+
+let runtime_block template slots = Kind.of_node (Block { template; slots })
+let runtime_component setup = { Types.setup = Kind.setup setup }
+let runtime_use component props = Kind.of_node (Instance { component; props })
 let runtime_stylesheet = stylesheet
 let runtime_island = Client.island
 let runtime_entry = Client.entry
@@ -241,6 +267,8 @@ module Private = struct
     Template.of_shape shape
 
   let recompile (t : template) = template (Template.shape t)
+  let block_template = Block.template
+  let same_props = Block.same
   let template_html (t : template) = t.markup
   let parser_changes = Template_build.parser_changes
   let template_plan (t : template) =

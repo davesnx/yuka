@@ -58,6 +58,7 @@ let coded code ~html ~walk ~kids ~attrs ~values ~clones =
     in_html = Empty;
     in_svg = Empty;
     ops = [||];
+    kinds = [||];
   }
 
 let decode code =
@@ -159,6 +160,7 @@ let make shape ~html ~walk ~kids ~attrs ~values =
     in_html = Empty;
     in_svg = Empty;
     ops = [||];
+    kinds = [||];
   }
 
 let rec checked_shape = function
