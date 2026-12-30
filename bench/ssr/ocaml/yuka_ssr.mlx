@@ -3,11 +3,17 @@ open Ssr_view
 
 let () =
   let port, issues = args () in
+  let entries = entries (List.length issues) in
   let styles = [ "/static/style.css" ] in
   let stream = Yuka_dream.handler (Yuka.Server.config ~styles ()) (stream_app issues) in
+  let e18e_stream =
+    Yuka_dream.handler (Yuka.Server.config ()) (app ~path:"e18e-stream" ~title:"Yuka" (table entries))
+  in
   Dream.run ~interface:"127.0.0.1" ~port
   @@ Dream.router
        [
          Dream.get "/" (fun _ -> Dream.html (document ~title:"Issues" ~styles (view issues)));
          Dream.get "/stream" stream;
+         Dream.get "/e18e" (fun _ -> Dream.html (document ~title:"Yuka" ~styles:[] (table entries)));
+         Dream.get "/e18e-stream" e18e_stream;
        ]

@@ -17,6 +17,7 @@ const { values: options } = parseArgs({
     port: { type: "string", default: "8210" },
     only: { type: "string", default: "" },
     interleave: { type: "boolean", default: false },
+    page: { type: "string", default: "issues" },
     "baseline-build-dir": { type: "string" },
     out: { type: "string" },
   },
@@ -37,7 +38,16 @@ interface Candidate {
 }
 
 const node = (file: string): Pick<Candidate, "command" | "args"> => ({ command: process.execPath, args: [join(here, "node", file)] });
-const candidates: Candidate[] = [
+const e18e: Candidate[] = [
+  { name: "node-baseline-timer", ...node("baseline.js"), path: "/e18e-timer" },
+  { name: "node-baseline", ...node("baseline.js"), path: "/e18e" },
+  { name: "dream-concat", command: join(ocaml, "dream_concat.exe"), args: [], path: "/e18e" },
+  { name: "yuka-page", command: join(ocaml, "yuka_ssr.exe"), args: [], path: "/e18e" },
+  { name: "yuka-stream", command: join(ocaml, "yuka_ssr.exe"), args: [], path: "/e18e-stream" },
+  { name: "react-node", ...node("react.js"), path: "/e18e" },
+  { name: "solid-node", ...node("solid.js"), path: "/e18e" },
+];
+const issues: Candidate[] = [
   { name: "dream-concat", command: join(ocaml, "dream_concat.exe"), args: [], path: "/" },
   { name: "yuka-page", command: join(ocaml, "yuka_ssr.exe"), args: [], path: "/" },
   { name: "yuka-stream", command: join(ocaml, "yuka_ssr.exe"), args: [], path: "/stream" },
@@ -52,7 +62,10 @@ const candidates: Candidate[] = [
         args: [],
         path: kind === "page" ? "/" : "/stream",
       }))),
-].filter((c) => options.only === "" || options.only.split(",").includes(c.name));
+];
+const e18ePage = options.page === "e18e";
+const candidates = (e18ePage ? e18e : issues).filter((c) => options.only === "" || options.only.split(",").includes(c.name));
+const rowTag = e18ePage ? /<tr>/g : /<li class="issue">/g;
 
 interface Round {
   rps: number;
@@ -75,8 +88,8 @@ const toMs = (v: string, unit: string) => Number(v) * ({ us: 0.001, ms: 1, s: 10
 function wrk(url: string, seconds: string): Round {
   const text = execFileSync("wrk", [`-t${options.threads}`, `-c${options.connections}`, `-d${seconds}s`, "--latency", url], { encoding: "utf8" });
   const rps = /Requests\/sec:\s+([\d.]+)/.exec(text);
-  const p50 = /^\s+50%\s+([\d.]+)(us|ms|s)$/m.exec(text);
-  const p99 = /^\s+99%\s+([\d.]+)(us|ms|s)$/m.exec(text);
+  const p50 = /^\s+50%\s+([\d.]+)(us|ms|s)\s*$/m.exec(text);
+  const p99 = /^\s+99%\s+([\d.]+)(us|ms|s)\s*$/m.exec(text);
   if (rps === null || p50 === null || p99 === null) throw new Error(`cannot read wrk output:\n${text}`);
   const non2xx = /Non-2xx or 3xx responses:\s+(\d+)/.exec(text);
   const socket = /Socket errors:.*?(\d+).*?(\d+).*?(\d+).*?(\d+)/.exec(text);
@@ -93,7 +106,7 @@ async function start(c: Candidate): Promise<{ child: ChildProcess; bytes: number
     if (child.exitCode !== null) throw new Error(`${c.name} exited with ${child.exitCode}`);
     const body = await fetch(base + c.path).then((r) => (r.ok ? r.text() : null), () => null);
     if (body !== null) {
-      const found = (body.match(/<li class="issue">/g) ?? []).length;
+      const found = (body.match(rowTag) ?? []).length;
       if (found !== rows) throw new Error(`${c.name}: expected ${rows} rows, found ${found}`);
       return { child, bytes: Buffer.byteLength(body) };
     }
@@ -138,7 +151,7 @@ for (const c of present) {
   console.error(`${c.name}: ${taken.map((s) => s.rps.toFixed(0)).join(", ")} req/s`);
 }
 
-const floor = results.find((r) => r.name === "dream-concat")?.rps;
+const floor = results.find((r) => r.name === (e18ePage ? "node-baseline-timer" : "dream-concat"))?.rps;
 const row = (cols: string[]) => cols.map((c, i) => (i === 0 ? c.padEnd(22) : c.padStart(11))).join("");
 const lines = [
   `${rows} rows, wrk -t${options.threads} -c${options.connections} -d${options.duration}s, ${rounds} rounds${options.interleave ? " interleaved" : ""}, median; load average 1 min per round in the JSON`,
@@ -157,7 +170,7 @@ mkdirSync(dirname(out), { recursive: true });
 writeFileSync(
   out,
   JSON.stringify(
-    { date: new Date().toISOString(), rows, threads: Number(options.threads), connections: Number(options.connections), duration: Number(options.duration), rounds, results, skipped },
+    { date: new Date().toISOString(), page: options.page, rows, threads: Number(options.threads), connections: Number(options.connections), duration: Number(options.duration), rounds, results, skipped },
     null,
     2,
   ) + "\n",

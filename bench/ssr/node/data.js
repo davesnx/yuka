@@ -16,16 +16,23 @@ const issue = (i) => ({
 
 export const slug = (s) => s.toLowerCase().replaceAll(" ", "-");
 
-export function serve(render) {
+export function serve(render, routes = {}) {
   const { values } = parseArgs({ options: { port: { type: "string", default: "8200" }, rows: { type: "string", default: "100" } } });
   const issues = Array.from({ length: Number(values.rows) }, (_, i) => issue(i + 1));
+  const entries = Array.from({ length: Number(values.rows) }, () => ({ id: crypto.randomUUID(), name: crypto.randomUUID() }));
   createServer((req, res) => {
-    if (req.url !== "/") {
+    const send = (html) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    };
+    if (req.url === "/") return send(render(issues));
+    const route = routes[req.url];
+    if (route === undefined) {
       res.writeHead(404);
       res.end();
       return;
     }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(render(issues));
+    const html = route(entries);
+    return typeof html === "string" ? send(html) : html.then(send);
   }).listen(Number(values.port), "127.0.0.1");
 }

@@ -10,8 +10,8 @@
   (pps yuka.ppx)))
 
 (executables
- (names yuka_ssr dream_concat golden render)
- (modules yuka_ssr dream_concat golden render)
+ (names yuka_ssr dream_concat golden render prof)
+ (modules yuka_ssr dream_concat golden render prof)
  (libraries ssr_data ssr_view yuka yuka-dream dream lwt lwt.unix unix)
  (preprocess
   (per_module

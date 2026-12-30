@@ -31,3 +31,16 @@ let args () =
     (fun _ -> ())
     "ssr bench server";
   (!port, issues !rows)
+
+type entry = { uuid : string; name : string }
+
+let uuid () =
+  let b = Bytes.init 16 (fun _ -> Char.chr (Random.int 256)) in
+  Bytes.set b 6 (Char.chr (Char.code (Bytes.get b 6) land 0x0f lor 0x40));
+  Bytes.set b 8 (Char.chr (Char.code (Bytes.get b 8) land 0x3f lor 0x80));
+  let h = String.concat "" (List.init 16 (fun i -> Printf.sprintf "%02x" (Char.code (Bytes.get b i)))) in
+  String.concat "-" [ String.sub h 0 8; String.sub h 8 4; String.sub h 12 4; String.sub h 16 4; String.sub h 20 12 ]
+
+let entries n =
+  Random.self_init ();
+  List.init n (fun _ -> { uuid = uuid (); name = uuid () })

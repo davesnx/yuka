@@ -22,3 +22,14 @@ let () =
   let handler = Yuka_dream.handler (Yuka.Server.config ~styles ()) (Ssr_view.stream_app issues) in
   time "stream" n (fun () ->
       Lwt_main.run (Dream.body (Dream.test handler (Dream.request ~target:"/stream" ""))))
+
+let () =
+  let n = try int_of_string Sys.argv.(1) with _ -> 3000 in
+  let entries = Ssr_data.Data.entries 1000 in
+  time "e18e-doc" n (fun () -> Ssr_view.document ~title:"Yuka" ~styles:[] (Ssr_view.table entries));
+  let handler =
+    Yuka_dream.handler (Yuka.Server.config ())
+      (Ssr_view.app ~path:"e18e-stream" ~title:"Yuka" (Ssr_view.table entries))
+  in
+  time "e18e-stream" n (fun () ->
+      Lwt_main.run (Dream.body (Dream.test handler (Dream.request ~target:"/e18e-stream" ""))))
