@@ -1,0 +1,270 @@
+diff --git a/server/yuka_server.ml b/server/yuka_server.ml
+index af1c964..3798b7f 100644
+--- a/server/yuka_server.ml
++++ b/server/yuka_server.ml
+@@ -134,10 +134,22 @@ let ache_request r = Reqd.request r.reqd
+ let target r = (ache_request r).target
+ let path r = match String.index_opt (target r) '?' with Some i -> String.sub (target r) 0 i | None -> target r
+ 
++let same_name a b =
++  let n = String.length a in
++  n = String.length b
++  &&
++  let rec from i =
++    i = n
++    || Char.equal (Char.lowercase_ascii (String.unsafe_get a i)) (Char.lowercase_ascii (String.unsafe_get b i))
++       && from (i + 1)
++  in
++  from 0
++
+ let header r name =
+   match Ache.Headers.get_multi (ache_request r).headers name with
+   | [] -> None
+-  | values -> Some (String.concat (if String.lowercase_ascii name = "cookie" then "; " else ", ") values)
++  | [ value ] -> Some value
++  | values -> Some (String.concat (if same_name name "cookie" then "; " else ", ") values)
+ 
+ let found r store =
+   match r.session with
+@@ -248,8 +260,12 @@ module Cycle = Yuka.Server.Adapter.Make (Backend)
+ 
+ let request yuka_request = Option.map (fun r -> r.reqd) (Cycle.backend_request yuka_request)
+ let framing = [ "content-length"; "transfer-encoding" ]
+-let without names headers = List.filter (fun (n, _) -> not (List.mem (String.lowercase_ascii n) names)) headers
+-let has name headers = List.exists (fun (n, _) -> String.lowercase_ascii n = name) headers
++let named names (n, _) = List.exists (same_name n) names
++
++let without names headers =
++  if List.exists (named names) headers then List.filter (fun h -> not (named names h)) headers else headers
++
++let has name headers = List.exists (fun (n, _) -> same_name n name) headers
+ let is_head r = (ache_request r).meth = `HEAD
+ let bodyless status = status = 204 || status = 304
+ 
+@@ -261,7 +277,7 @@ let cookie_headers r =
+ 
+ let start r ~status ~headers respond =
+   r.head_sent <- true;
+-  let headers = headers @ cookie_headers r in
++  let headers = match cookie_headers r with [] -> headers | cookie -> headers @ cookie in
+   let refused reason =
+     r.log `Error ("Yuka_server: the answer to " ^ path r ^ " cannot be sent (" ^ reason ^ "); answered 500");
+     let text = "Internal Server Error" in
+diff --git a/src/cycle.ml b/src/cycle.ml
+index 2b05107..f861af2 100644
+--- a/src/cycle.ml
++++ b/src/cycle.ml
+@@ -32,7 +32,16 @@ let public ?s_max_age ~max_age () =
+ 
+ let immutable = "public, max-age=31536000, immutable"
+ 
+-let same_name a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
++let same_name a b =
++  let n = String.length a in
++  n = String.length b
++  &&
++  let rec from i =
++    i = n
++    || Char.equal (Char.lowercase_ascii (String.unsafe_get a i)) (Char.lowercase_ascii (String.unsafe_get b i))
++       && from (i + 1)
++  in
++  from 0
+ 
+ let has_header name headers = List.exists (fun (n, _) -> same_name n name) headers
+ 
+@@ -41,7 +50,7 @@ let set_header ((name, _) as h) headers =
+ 
+ let merge_headers lists =
+   List.fold_left
+-    (fun acc l -> List.filter (fun (n, _) -> not (has_header n l)) acc @ l)
++    (fun acc l -> match l with [] -> acc | _ -> List.filter (fun (n, _) -> not (has_header n l)) acc @ l)
+     [] lists
+ 
+ type rules = {
+@@ -458,32 +467,78 @@ let rec shared sent (layers : layer list) =
+   | s :: sent, l :: layers when String.equal s l.key && not (String.ends_with ~suffix:"#-" s) -> 1 + shared sent layers
+   | _ -> 0
+ 
+-let speculation_rules base =
++let speculation_rules_uncached base =
+   {|<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":|}
+   ^ Json.to_string (`String (if base = "" then "/*" else base ^ "{/*}?"))
+   ^ {|},{"not":{"selector_matches":"[data-yuka-prefetch=off],[download],[target]"}}]},"eagerness":"conservative"}]}</script>|}
+ 
++(* One-entry memos of values that depend only on immutable inputs, compared before reuse;
++   each is published as one immutable pair, so a racing domain recomputes at worst. *)
++let speculation_memo = ref ("", speculation_rules_uncached "")
++
++let speculation_rules base =
++  let b, v = !speculation_memo in
++  if String.equal b base then v
++  else
++    let v = speculation_rules_uncached base in
++    speculation_memo := (base, v);
++    v
++
++type statics = {
++  s_assets : assets option;
++  s_base : string;
++  s_preload : (string -> string list) option;
++  s_entry : string option;
++  s_import_map : (string * string) list;
++}
++
++let statics_of assets base =
++  {
++    s_assets = assets;
++    s_base = base;
++    s_preload =
++      (match assets with
++      | Some (a : assets) ->
++          Some (if base = "" then a.preload else fun name -> List.map (Site.join base) (a.preload name))
++      | None -> None);
++    s_entry =
++      (match assets with
++      | Some (a : assets) ->
++          Some
++            ("<script type=\"module\" async src=\""
++            ^ Printer.escape ~quote:true (base ^ "/_yuka/app/" ^ a.entry)
++            ^ "\"></script>")
++      | None -> None);
++    s_import_map =
++      (match assets with Some a -> List.map (fun (k, v) -> (k, Site.join base v)) a.import_map | None -> []);
++  }
++
++let statics_memo = ref (statics_of None "")
++
++let statics assets base =
++  let s = !statics_memo in
++  if s.s_assets == assets && String.equal s.s_base base then s
++  else
++    let s = statics_of assets base in
++    statics_memo := s;
++    s
++
++type head_key = {
++  k_config : config;
++  k_build : string;
++  k_prefetch : Prefetch.level;
++  k_title : string;
++  k_head : string;
++  k_extra : string;
++  k_value : string;
++}
++
++let head_memo : head_key option ref = ref None
++
+ let render ?(overlay = false) env ~status ~headers layers (page : page) =
+   let assets = env.config.assets and base = env.config.base in
+-  let preload =
+-    match assets with
+-    | Some (a : assets) ->
+-        Some (if base = "" then a.preload else fun name -> List.map (Site.join base) (a.preload name))
+-    | None -> None
+-  in
+-  let entry =
+-    match assets with
+-    | Some (a : assets) ->
+-        Some
+-          ("<script type=\"module\" async src=\""
+-          ^ Printer.escape ~quote:true (base ^ "/_yuka/app/" ^ a.entry)
+-          ^ "\"></script>")
+-    | None -> None
+-  in
+-  let import_map =
+-    match assets with Some a -> List.map (fun (k, v) -> (k, Site.join base v)) a.import_map | None -> []
+-  in
+-  let head extra =
++  let { s_preload = preload; s_entry = entry; s_import_map = import_map; _ } = statics assets base in
++  let head_uncached extra =
+     Server.head
+       ~extra:
+         ("<meta name=\"yuka-build\" content=\"" ^ Printer.escape ~quote:true env.build ^ "\">"
+@@ -496,6 +551,30 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
+         ^ extra)
+       ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles ()
+   in
++  let head extra =
++    match (env.config.dev, env.navigate) with
++    | Some _, None -> head_uncached extra
++    | _ -> (
++        match !head_memo with
++        | Some k
++          when k.k_config == env.config && String.equal k.k_build env.build && k.k_prefetch = env.prefetch
++               && String.equal k.k_title page.title && String.equal k.k_head page.head && String.equal k.k_extra extra ->
++            k.k_value
++        | _ ->
++            let value = head_uncached extra in
++            head_memo :=
++              Some
++                {
++                  k_config = env.config;
++                  k_build = env.build;
++                  k_prefetch = env.prefetch;
++                  k_title = page.title;
++                  k_head = page.head;
++                  k_extra = extra;
++                  k_value = value;
++                };
++            value)
++  in
+   let route = State.read_only (State.make env.route) in
+   let routed body () = Kind.to_node (Element.Context.provide (Route.get ()) route (fun () -> Kind.of_node (body ()))) in
+   let build = routed (nest layers page.body) in
+@@ -676,6 +755,16 @@ let rule_cache (rules : rules) headers =
+   | Some c when not (has_header "cache-control" headers) -> headers @ [ ("cache-control", c) ]
+   | _ -> headers
+ 
++let page_headers_memo : (rules * (string * string) list) option ref = ref None
++
++let page_headers (rules : rules) =
++  match !page_headers_memo with
++  | Some (r, h) when r == rules -> h
++  | _ ->
++      let h = rule_cache rules (html_headers rules.headers []) in
++      page_headers_memo := Some (rules, h);
++      h
++
+ let file_path raw =
+   let parts = List.map (Router.decode ~plus:false) raw in
+   if parts <> [] && List.for_all valid_file_segment parts then Some (String.concat "/" parts)
+@@ -781,7 +870,7 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
+   Async.bind (run_guards guards) (function
+     | Error stop -> page_or_error (stopped env fallback path stop)
+     | Ok () -> (
+-        let headers = rule_cache rules (html_headers rules.headers []) in
++        let headers = page_headers rules in
+         let headers = if status = 200 then headers else set_header no_store_header headers in
+         match prerendered_file env rules r ~path ~query with
+         | Some (root, file) -> Async.return (File { root; path = file; headers })
+@@ -1044,7 +1133,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
+       build = build_id config (App a);
+       prefetch = a.prefetch;
+       current = Site.join config.base path;
+-      route = Site.join config.base (path ^ query_suffix query);
++      route = Site.join config.base (match query_suffix query with "" -> path | suffix -> path ^ suffix);
+       root_headers = a.headers;
+       exists;
+       form = None;
+@@ -1062,7 +1151,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
+     }
+   in
+   let parts = String.split_on_char '/' path in
+-  let raw = Router.split_path path in
++  let raw = List.filter (fun x -> x <> "") parts in
+   let public =
+     List.find_map
+       (fun (prefix, dir) ->
+diff --git a/src/router.ml b/src/router.ml
+index 231e67c..686db82 100644
+--- a/src/router.ml
++++ b/src/router.ml
+@@ -19,6 +19,8 @@ let hex = function
+   | _ -> None
+ 
+ let decode ~plus text =
++  if not (String.exists (fun c -> c = '%' || (plus && c = '+')) text) then text
++  else
+   let n = String.length text in
+   let b = Buffer.create n in
+   let i = ref 0 in

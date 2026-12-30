@@ -1,0 +1,368 @@
+diff --git a/server/test/run.ml b/server/test/run.ml
+index 1daa0d3..67c12f2 100644
+--- a/server/test/run.ml
++++ b/server/test/run.ml
+@@ -1141,6 +1141,7 @@ let bad_arguments () =
+       ("a live timeout of nan", fun () -> ignore (Yuka_server.serve ~live_timeout:Float.nan (make config)));
+       ("a negative drain timeout", fun () -> ignore (Yuka_server.serve ~drain_timeout:(-1.) (make config)));
+       ("no connection", fun () -> ignore (Yuka_server.serve ~max_connections:0 (make config)));
++      ("no worker", fun () -> Yuka_server.run ~workers:0 config Yuka_routes.app);
+       ( "a connection with a write timeout of 0",
+         fun () ->
+           let a, b = Lwt_unix.socketpair Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+@@ -1507,6 +1508,71 @@ let second_signal () =
+   | Unix.WEXITED n -> Alcotest.failf "the server process exited with %d, not 1" n
+   | Unix.WSIGNALED n | Unix.WSTOPPED n -> Alcotest.failf "the server process got signal %d" n
+ 
++let workers_child () =
++  Sys.set_signal Sys.sigpipe Sys.Signal_default;
++  Yuka_server.run ~workers:2 ~port:0
++    ~listening:(fun port ->
++      print_endline (string_of_int port);
++      flush stdout)
++    ~sessions (Yuka.Server.config ()) Yuka_routes.app;
++  exit 0
++
++let children pid =
++  let file = Printf.sprintf "/proc/%d/task/%d/children" pid pid in
++  if not (Sys.file_exists file) then None
++  else
++    let ic = open_in file in
++    let line = Fun.protect ~finally:(fun () -> close_in ic) (fun () -> try input_line ic with End_of_file -> "") in
++    Some (List.filter_map int_of_string_opt (String.split_on_char ' ' line))
++
++let workers () =
++  let out, into = Unix.pipe ~cloexec:true () in
++  let pid =
++    Unix.create_process Sys.executable_name [| Sys.executable_name; "workers-child" |] Unix.stdin into
++      (Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0)
++  in
++  Unix.close into;
++  let ic = Unix.in_channel_of_descr out in
++  Fun.protect ~finally:(fun () -> close_in ic) @@ fun () ->
++  with_child pid @@ fun () ->
++  let port = int_of_string (input_line ic) in
++  check_true "a real port" (port > 0);
++  let get () =
++    let s = connect_child port 0 in
++    let request = "GET /feed.xml HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" in
++    ignore (Unix.write_substring s request 0 (String.length request));
++    let chunk = Bytes.create 4096 in
++    let n = Unix.read s chunk 0 4096 in
++    Unix.close s;
++    String.starts_with ~prefix:"HTTP/1.1 200" (Bytes.sub_string chunk 0 n)
++  in
++  check_true "every worker answers once listening is called" (List.for_all Fun.id (List.init 20 (fun _ -> get ())));
++  let gone worker = match Unix.kill worker 0 with () -> false | exception Unix.Unix_error (Unix.ESRCH, _, _) -> true in
++  let all_workers =
++    match children pid with
++    | None -> []
++    | Some first ->
++        Alcotest.(check int) "two worker processes" 2 (List.length first);
++        Unix.sleepf 1.1;
++        let killed = List.hd first in
++        Unix.kill killed Sys.sigkill;
++        let deadline = Unix.gettimeofday () +. bound in
++        let rec replaced () =
++          match children pid with
++          | Some now when List.length now = 2 && not (List.mem killed now) -> now
++          | _ when Unix.gettimeofday () < deadline ->
++              Unix.sleepf 0.05;
++              replaced ()
++          | _ -> Alcotest.fail "a killed worker is not replaced"
++        in
++        let now = replaced () in
++        check_true "the workers answer after a replacement" (List.for_all Fun.id (List.init 10 (fun _ -> get ())));
++        now
++  in
++  Unix.kill pid Sys.sigterm;
++  exited_0 (wait_child pid);
++  check_true "every worker ended with the parent" (List.for_all gone all_workers)
++
+ let serve_failures () =
+   Lwt_main.run
+     (let taken = Lwt_unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+@@ -1555,6 +1621,7 @@ let () =
+   (match Array.to_list Sys.argv with
+   | [ _; "emfile-child" ] -> emfile_child ()
+   | [ _; "run-child"; port ] -> run_child (int_of_string port)
++  | [ _; "workers-child" ] -> workers_child ()
+   | _ -> ());
+   let case name f = Alcotest.test_case name `Quick f in
+   Alcotest.run "yuka-server"
+@@ -1630,6 +1697,7 @@ let () =
+           case "a publish to a client that left" live_publish_after_client_left;
+           case "run until SIGTERM" run_stops;
+           case "a second signal exits at once" second_signal;
++          case "run with two workers on port 0" workers;
+           case "a client that never reads is closed" never_reads;
+           case "a slow reader gets the whole answer" slow_reader;
+           case "the connection limit" connection_limit;
+diff --git a/server/yuka_server.ml b/server/yuka_server.ml
+index af1c964..06642ef 100644
+--- a/server/yuka_server.ml
++++ b/server/yuka_server.ml
+@@ -621,8 +621,7 @@ let drain connections drain_timeout =
+       Hashtbl.iter (fun _ c -> force_close c) connections;
+       closed_all connections)
+ 
+-let serve ?(interface = "127.0.0.1") ?(port = 8080) ?(stop = fst (Lwt.wait ())) ?(listening = ignore) ?(write_timeout = 30.)
+-    ?(live_timeout = 60.) ?(max_connections = 1024) ?(drain_timeout = 10.) handler =
++let check_serve ~interface ~port ~write_timeout ~live_timeout ~max_connections ~drain_timeout =
+   let address =
+     match Unix.inet_addr_of_string interface with
+     | a -> a
+@@ -633,8 +632,12 @@ let serve ?(interface = "127.0.0.1") ?(port = 8080) ?(stop = fst (Lwt.wait ()))
+   positive "serve" "live_timeout" live_timeout;
+   positive "serve" "drain_timeout" drain_timeout;
+   if max_connections < 1 then invalid_arg (Printf.sprintf "Yuka_server.serve: max_connections %d is not positive" max_connections);
++  Unix.ADDR_INET (address, port)
++
++let serve_on ~reuse_port ?(interface = "127.0.0.1") ?(port = 8080) ?(stop = fst (Lwt.wait ())) ?(listening = ignore)
++    ?(write_timeout = 30.) ?(live_timeout = 60.) ?(max_connections = 1024) ?(drain_timeout = 10.) handler =
++  let address = check_serve ~interface ~port ~write_timeout ~live_timeout ~max_connections ~drain_timeout in
+   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
+-  let address = Unix.ADDR_INET (address, port) in
+   let socket = Lwt_unix.socket (Unix.domain_of_sockaddr address) Unix.SOCK_STREAM 0 in
+   let connections = Hashtbl.create 64 and freed = Lwt_condition.create () and next_id = ref 0 in
+   let opened c =
+@@ -678,6 +681,7 @@ let serve ?(interface = "127.0.0.1") ?(port = 8080) ?(stop = fst (Lwt.wait ()))
+            (Lwt.finalize
+               (fun () ->
+                 Lwt_unix.setsockopt socket Unix.SO_REUSEADDR true;
++                if reuse_port then Lwt_unix.setsockopt socket Unix.SO_REUSEPORT true;
+                 Lwt.bind (Lwt_unix.bind socket address) (fun () ->
+                     Lwt_unix.listen socket 1024;
+                     listened := true;
+@@ -691,7 +695,9 @@ let serve ?(interface = "127.0.0.1") ?(port = 8080) ?(stop = fst (Lwt.wait ()))
+           | Error e, _ | Ok (), Lwt.Fail e -> Lwt.fail e
+           | Ok (), (Lwt.Return () | Lwt.Sleep) -> Lwt.return_unit))
+ 
+-let run ?interface ?port ?sessions ?node ?log_requests ?write_timeout ?live_timeout ?max_connections ?drain_timeout config app =
++let serve = serve_on ~reuse_port:false
++
++let until_signal ~signals serving =
+   let stop, stopping = Lwt.wait () in
+   let quit _ =
+     if Lwt.is_sleeping stop then begin
+@@ -700,10 +706,149 @@ let run ?interface ?port ?sessions ?node ?log_requests ?write_timeout ?live_time
+     end
+     else exit 1
+   in
+-  let signals = List.map (fun signal -> Lwt_unix.on_signal signal quit) [ Sys.sigint; Sys.sigterm ] in
++  let handlers = List.map (fun signal -> Lwt_unix.on_signal signal quit) signals in
++  Fun.protect ~finally:(fun () -> List.iter Lwt_unix.disable_signal_handler handlers) (fun () -> Lwt_main.run (serving stop))
++
++let status_text = function
++  | Unix.WEXITED n -> Printf.sprintf "exited with code %d" n
++  | Unix.WSIGNALED n -> Printf.sprintf "was killed by signal %d" n
++  | Unix.WSTOPPED n -> Printf.sprintf "was stopped by signal %d" n
++
++(* A worker is a child of [Lwt_unix.fork] that serves until SIGTERM (SIGINT is ignored:
++   the parent forwards it as SIGTERM, so a Ctrl-C to the process group counts once), then
++   leaves with [Unix._exit]: the at_exit functions of the parent never run twice. *)
++let fork_worker ~closing work =
++  flush_all ();
++  match Lwt_unix.fork () with
++  | 0 ->
++      List.iter (fun fd -> try Unix.close fd with Unix.Unix_error _ -> ()) closing;
++      Sys.set_signal Sys.sigint Sys.Signal_ignore;
++      let code =
++        match work () with
++        | () -> 0
++        | exception e ->
++            default_log `Error (Printf.sprintf "Yuka_server: worker %d failed: %s" (Unix.getpid ()) (Printexc.to_string e));
++            1
++      in
++      flush_all ();
++      Unix._exit code
++  | pid -> pid
++
++let restart_after = 1.
++
++let supervise ~workers ~address ~listening work =
++  let holder = Unix.socket ~cloexec:true (Unix.domain_of_sockaddr address) Unix.SOCK_STREAM 0 in
++  let parent = Unix.getpid () and live = Hashtbl.create workers and stopping = ref false and failed = ref None and port = ref 0 in
++  let forward () = Hashtbl.iter (fun pid _ -> try Unix.kill pid Sys.sigterm with Unix.Unix_error _ -> ()) live in
++  let quit _ =
++    if Unix.getpid () = parent then
++      if !stopping then begin
++        forward ();
++        exit 1
++      end
++      else begin
++        stopping := true;
++        default_log `Info "Yuka_server: stopping the workers after the answers in progress; a second signal stops at once";
++        forward ()
++      end
++  in
++  let previous = List.map (fun signal -> (signal, Sys.signal signal (Sys.Signal_handle quit))) [ Sys.sigint; Sys.sigterm ] in
++  let stop_all reason =
++    if not !stopping then begin
++      stopping := true;
++      failed := Some reason;
++      forward ()
++    end
++  in
++  let rec reap () =
++    if Hashtbl.length live > 0 then begin
++      let ended =
++        Hashtbl.fold
++          (fun pid started ended ->
++            match Unix.waitpid [ Unix.WNOHANG ] pid with
++            | 0, _ -> ended
++            | _, status -> (pid, started, status) :: ended
++            | exception Unix.Unix_error (Unix.EINTR, _, _) -> ended
++            | exception Unix.Unix_error (Unix.ECHILD, _, _) -> (pid, started, Unix.WEXITED 0) :: ended)
++          live []
++      in
++      List.iter
++        (fun (pid, started, status) ->
++          Hashtbl.remove live pid;
++          if !stopping then begin
++            if status <> Unix.WEXITED 0 then default_log `Warn (Printf.sprintf "Yuka_server: worker %d %s" pid (status_text status))
++          end
++          else if Unix.gettimeofday () -. started < restart_after then begin
++            let reason = Printf.sprintf "Yuka_server.run: worker %d %s at its start" pid (status_text status) in
++            default_log `Error (reason ^ "; stopping the other workers");
++            stop_all reason
++          end
++          else begin
++            default_log `Error (Printf.sprintf "Yuka_server: worker %d %s; starting another" pid (status_text status));
++            Hashtbl.replace live (fork_worker ~closing:[ holder ] (work !port None)) (Unix.gettimeofday ())
++          end)
++        ended;
++      (try Unix.sleepf 0.05 with Unix.Unix_error (Unix.EINTR, _, _) -> ());
++      reap ()
++    end
++  in
+   Fun.protect
+-    ~finally:(fun () -> List.iter Lwt_unix.disable_signal_handler signals)
++    ~finally:(fun () ->
++      List.iter (fun (signal, behavior) -> Sys.set_signal signal behavior) previous;
++      Unix.close holder)
+     (fun () ->
+-      Lwt_main.run
+-        (serve ?interface ?port ~stop ?write_timeout ?live_timeout ?max_connections ?drain_timeout
+-           (handler ?node ?sessions ?log_requests config app)))
++      (* The holder keeps the port (chosen by the system for port 0) for the life of [run];
++         it never listens, so the kernel spreads connections over the listening workers only. *)
++      Unix.setsockopt holder Unix.SO_REUSEADDR true;
++      Unix.setsockopt holder Unix.SO_REUSEPORT true;
++      Unix.bind holder address;
++      (match Unix.getsockname holder with Unix.ADDR_INET (_, p) -> port := p | Unix.ADDR_UNIX _ -> ());
++      let ready_in, ready_out = Unix.pipe ~cloexec:true () in
++      for _ = 1 to workers do
++        Hashtbl.replace live (fork_worker ~closing:[ holder; ready_in ] (work !port (Some ready_out))) (Unix.gettimeofday ())
++      done;
++      Unix.close ready_out;
++      let buffer = Bytes.create workers in
++      let rec count n =
++        if n >= workers then n
++        else
++          match Unix.read ready_in buffer 0 workers with
++          | 0 -> n
++          | k -> count (n + k)
++          | exception Unix.Unix_error (Unix.EINTR, _, _) -> count n
++      in
++      let ready = count 0 in
++      Unix.close ready_in;
++      if ready < workers then stop_all "Yuka_server.run: a worker stopped before it listened"
++      else if not !stopping then listening !port;
++      reap ();
++      Option.iter failwith !failed)
++
++let run ?interface ?port ?listening ?(workers = 1) ?sessions ?node ?log_requests ?write_timeout ?live_timeout ?max_connections
++    ?drain_timeout config app =
++  if workers < 1 then invalid_arg (Printf.sprintf "Yuka_server.run: workers %d is not positive" workers);
++  let handler = handler ?node ?sessions ?log_requests config app in
++  if workers = 1 then
++    until_signal ~signals:[ Sys.sigint; Sys.sigterm ] (fun stop ->
++        serve ?interface ?port ~stop ?listening ?write_timeout ?live_timeout ?max_connections ?drain_timeout handler)
++  else begin
++    let address =
++      check_serve ~interface:(Option.value interface ~default:"127.0.0.1") ~port:(Option.value port ~default:8080)
++        ~write_timeout:(Option.value write_timeout ~default:30.) ~live_timeout:(Option.value live_timeout ~default:60.)
++        ~max_connections:(Option.value max_connections ~default:1024) ~drain_timeout:(Option.value drain_timeout ~default:10.)
++    in
++    Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
++    let work port ready () =
++      let listening _ =
++        Option.iter
++          (fun fd ->
++            (try ignore (Unix.write_substring fd "r" 0 1) with Unix.Unix_error _ -> ());
++            try Unix.close fd with Unix.Unix_error _ -> ())
++          ready
++      in
++      until_signal ~signals:[ Sys.sigterm ] (fun stop ->
++          serve_on ~reuse_port:true ?interface ~port ~stop ~listening ?write_timeout ?live_timeout ?max_connections
++            ?drain_timeout handler)
++    in
++    supervise ~workers ~address ~listening:(Option.value listening ~default:ignore) work
++  end
+diff --git a/server/yuka_server.mli b/server/yuka_server.mli
+index 5a49d5c..7313904 100644
+--- a/server/yuka_server.mli
++++ b/server/yuka_server.mli
+@@ -193,6 +193,8 @@ val serve :
+ val run :
+   ?interface:string ->
+   ?port:int ->
++  ?listening:(int -> unit) ->
++  ?workers:int ->
+   ?sessions:sessions ->
+   ?node:Yuka.Server.Live.node ->
+   ?log_requests:bool ->
+@@ -205,7 +207,40 @@ val run :
+   unit
+ (** [serve] of {!handler} under [Lwt_main.run], until SIGINT or SIGTERM.
+     The first signal starts the drain of {!serve} and returns when it ends;
+-    a second signal exits the process at once with code 1. *)
++    a second signal exits the process at once with code 1. [listening] is
++    called once with the real port, when the server accepts connections.
++
++    [workers] (default: 1) is the number of server processes. With 1, the
++    server runs in this process as above. With more, [run] binds the port
++    (so port 0 gets one real port), then starts [workers] processes with
++    [Lwt_unix.fork], before any Lwt loop of theirs. Each one listens on the
++    same port with [SO_REUSEPORT], so Linux spreads the new connections
++    evenly over them, and serves as {!serve}. [listening] is called in this
++    process once all workers listen. This process serves nothing and
++    supervises:
++    - SIGINT or SIGTERM is sent to each worker as SIGTERM (a worker ignores
++      SIGINT, so a Ctrl-C to the process group counts once); each worker
++      drains as above; [run] returns when all have ended. A second signal
++      is sent on too, and exits at once with code 1.
++    - A worker that ends without a signal is logged at [`Error] and
++      replaced by a new one. A worker that ends less than 1 second after
++      its start (a bind that fails, an exception at start) stops the
++      others, and [run] fails with [Failure] once they have ended.
++    - A worker leaves with [Unix._exit] after flushing the standard
++      channels: functions of [at_exit] run in this process only.
++
++    Per worker: [max_connections] is the limit of each worker (the server
++    holds up to [workers * max_connections] connections), and so is the
++    [ulimit -n] that it must stay under. When a worker ends, the
++    connections still in its accept queue are reset. Sessions are signed
++    cookies, so any worker reads them. The Live [node] is per process: the
++    default in-process node only reaches the live clients of the same
++    worker; a publish that must reach every client needs a node shared by
++    the workers, such as the Postgres node of [yuka-live-pg].
++
++    Call it with more than one worker before any [Domain.spawn]:
++    [Lwt_unix.fork] fails after one. Raises [Invalid_argument] as {!serve}
++    does, and when [workers] is less than 1. *)
+ 
+ val request : Yuka.Server.request -> Ache.Request_descriptor.t option
+ (** The ache request of a request that {!handler} made, for a loader,
+diff --git a/ysbench/ys_ssr.ml b/ysbench/ys_ssr.ml
+index 90b38df..33a9e11 100644
+--- a/ysbench/ys_ssr.ml
++++ b/ysbench/ys_ssr.ml
+@@ -2,4 +2,5 @@
+ let () =
+   let port, issues = Ssr_data.Data.args () in
+   let styles = [ "/static/style.css" ] in
+-  Yuka_server.run ~port ~log_requests:false (Yuka.Server.config ~styles ()) (Ssr_view.stream_app issues)
++  let workers = match Sys.getenv_opt "YS_WORKERS" with Some n -> int_of_string n | None -> 1 in
++  Yuka_server.run ~port ~workers ~log_requests:false (Yuka.Server.config ~styles ()) (Ssr_view.stream_app issues)

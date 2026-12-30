@@ -1,0 +1,9 @@
+METRIC ratio=1.0737
+METRIC paired_ratio_median=1.0737
+METRIC paired_ratio_min=0.7694
+METRIC paired_ratio_max=1.1214
+METRIC rps=12245
+METRIC baseline_rps=11404
+METRIC p99_ms=4.35
+METRIC bytes=36173
+METRIC baseline_bytes=36173

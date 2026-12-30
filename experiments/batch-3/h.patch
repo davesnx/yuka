@@ -1,0 +1,49 @@
+diff --git a/server/yuka_server.ml b/server/yuka_server.ml
+index af1c964..7b2e615 100644
+--- a/server/yuka_server.ml
++++ b/server/yuka_server.ml
+@@ -306,12 +306,33 @@ let give_page p =
+   if Ache.Bigstring.length p <= kept_page then
+     Mutex.protect pages_lock (fun () -> if List.compare_length_with !pages 8 < 0 then pages := p :: !pages)
+ 
++let small_print = 4096
++
++let with_length length res =
++  { res with Ache.Response.headers = Ache.Headers.add res.Ache.Response.headers "content-length" (string_of_int length) }
++
+ let respond_print r status headers length print =
+   let discard () = print (fun _ _ _ -> ()) in
+   if is_head r || bodyless status then begin
+     discard ();
+     respond_string r status headers ""
+   end
++  else if length <= small_print then begin
++    (* A small page goes through ache's writer buffer in one copy, without streaming state. *)
++    let b = Bytes.create length and at = ref 0 in
++    print (fun s off len ->
++        if len > length - !at then invalid_arg "Yuka_server: a Print body is longer than its length";
++        Bytes.blit_string s off b !at len;
++        at := !at + len);
++    if !at <> length then invalid_arg "Yuka_server: a Print body is shorter than its length";
++    let text = Bytes.unsafe_to_string b in
++    match
++      start r ~status ~headers:(answer_headers r status headers) (fun res ->
++          Reqd.respond_with_string r.reqd (with_length length res) text)
++    with
++    | Some () -> r.finish status
++    | None -> ()
++  end
+   else
+     let page = take_page length and at = ref 0 in
+     let copied =
+@@ -332,9 +353,7 @@ let respond_print r status headers length print =
+     | Ok () -> (
+         let sent = ref false in
+         let respond res =
+-          let res =
+-            { res with Ache.Response.headers = Ache.Headers.add res.Ache.Response.headers "content-length" (string_of_int length) }
+-          in
++          let res = with_length length res in
+           let writer = Reqd.respond_with_streaming r.reqd res in
+           sent := true;
+           Writer.schedule_bigstring writer ~off:0 ~len:length page;

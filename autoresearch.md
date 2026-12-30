@@ -52,4 +52,19 @@ Per segment: target ratio reached, 15 experiments, 3 batches without improvement
 2 hours. Parallel: 3 implementations per batch, measured one at a time.
 
 ## What's Been Tried
-(see experiments/worklog.md)
+(details: experiments/worklog.md; dashboard: autoresearch-dashboard.md)
+- KEPT cf63d77: `Yuka.Server.Print` body (settled page from pooled bytes into a pooled ache
+  bigstring, no 36 KB string) + `Host.Out` printer buffer with word copies and a one-pass
+  escape. 1.50 on stream.
+- KEPT 609dade: ppx checks literal attribute names, `*_checked` constructors. 1.06, JS -154 B.
+- KEPT 2f614b8: `Yuka_server.run ~workers` (forked workers on one SO_REUSEPORT port, supervisor).
+  plain 8.56 at 8 workers.
+- KEPT cd5b299: printer micro-optimizations (ensure per 1 KB, unrolled copy, cached prefix
+  and tag, private parts type). 1.04 and 1.07.
+- DISCARDED: precompiled fixed attributes (slower), allocation-free header handling and cached
+  head strings (30% faster in process on a tiny page, noise under wrk), string path for small
+  Print bodies (noise).
+- Final vs 24b43b2: stream one core 1.81 and 1.50 (target 2.0 not reached); plain 8 workers
+  7.31, 4 workers 3.65; stream 8 workers 11.1.
+- Lesson: one core is bounded by the view code (Ssr_view, data, String.map ~8%), the kernel
+  (~17%) and the printer's per-byte work; the multi-process mode is what scales.

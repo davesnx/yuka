@@ -1,0 +1,424 @@
+diff --git a/dream/yuka_dream.ml b/dream/yuka_dream.ml
+index 8be5ecf..59db169 100644
+--- a/dream/yuka_dream.ml
++++ b/dream/yuka_dream.ml
+@@ -60,6 +60,8 @@ module Adapter = struct
+     to_async
+       (match body with
+       | Yuka.Server.String text -> Dream.respond ~code:status ~headers text
++      | Yuka.Server.Print { length; print } ->
++          Dream.respond ~code:status ~headers (Yuka.Server.print_to_string ~length print)
+       | Yuka.Server.Stream f ->
+           Dream.stream ~code:status ~headers (fun stream ->
+               to_lwt
+@@ -146,6 +148,7 @@ let is_html response =
+ let drain (r : Yuka.Server.response) =
+   match r.body with
+   | Yuka.Server.String text -> Yuka.Async.return text
++  | Yuka.Server.Print { length; print } -> Yuka.Async.return (Yuka.Server.print_to_string ~length print)
+   | Yuka.Server.Stream f ->
+       let b = Buffer.create 4096 in
+       Yuka.Async.map
+diff --git a/server/yuka_server.ml b/server/yuka_server.ml
+index ae0996f..cd0e5e8 100644
+--- a/server/yuka_server.ml
++++ b/server/yuka_server.ml
+@@ -287,6 +287,62 @@ let respond_string r status headers text =
+   | Some () -> r.finish status
+   | None -> ()
+ 
++let pages : Ache.Bigstring.t list ref = ref []
++let pages_lock = Mutex.create ()
++let kept_page = 1_048_576
++
++let take_page n =
++  let page =
++    Mutex.protect pages_lock (fun () ->
++        match !pages with
++        | p :: rest ->
++            pages := rest;
++            Some p
++        | [] -> None)
++  in
++  match page with Some p when Ache.Bigstring.length p >= n -> p | _ -> Ache.Bigstring.create ((n + 4095) land lnot 4095)
++
++let give_page p = if Ache.Bigstring.length p <= kept_page then Mutex.protect pages_lock (fun () -> pages := p :: !pages)
++
++let respond_print r status headers length print =
++  let discard () = print (fun _ _ _ -> ()) in
++  if is_head r || bodyless status then begin
++    discard ();
++    respond_string r status headers ""
++  end
++  else
++    let page = take_page length and at = ref 0 in
++    let copied =
++      match
++        print (fun s off len ->
++            if len > length - !at then invalid_arg "Yuka_server: a Print body is longer than its length";
++            Ache.Bigstring.blit_from_string s ~src_off:off page ~dst_off:!at ~len;
++            at := !at + len)
++      with
++      | () when !at = length -> Ok ()
++      | () -> Error (Invalid_argument "Yuka_server: a Print body is shorter than its length")
++      | exception e -> Error e
++    in
++    match copied with
++    | Error e ->
++        give_page page;
++        raise e
++    | Ok () -> (
++        let sent = ref false in
++        let respond res =
++          let res =
++            { res with Ache.Response.headers = Ache.Headers.add res.Ache.Response.headers "content-length" (string_of_int length) }
++          in
++          let writer = Reqd.respond_with_streaming r.reqd res in
++          sent := true;
++          Writer.schedule_bigstring writer ~off:0 ~len:length page;
++          Writer.flush writer (fun _ -> give_page page);
++          Writer.close writer
++        in
++        match start r ~status ~headers:(answer_headers r status headers) respond with
++        | Some () -> r.finish status
++        | None -> if not !sent then give_page page)
++
+ let stream_headers r status headers =
+   let headers = answer_headers r status headers in
+   if
+@@ -426,6 +482,7 @@ let upgrade r run =
+ let send r = function
+   | Respond { status; headers; body = Yuka.Server.String text } -> respond_string r status headers text
+   | Respond { status; headers; body = Yuka.Server.Stream produce } -> respond_stream r status headers produce
++  | Respond { status; headers; body = Yuka.Server.Print { length; print } } -> respond_print r status headers length print
+   | File { path; headers } ->
+       Lwt.async (fun () ->
+           Lwt.catch
+diff --git a/src/cycle.ml b/src/cycle.ml
+index bdb66f3..2b05107 100644
+--- a/src/cycle.ml
++++ b/src/cycle.ml
+@@ -82,7 +82,20 @@ let rules ~headers ?cache ?(prefetch = Prefetch.default) ~prerender () =
+   in
+   { headers; cache; prefetch; prerender }
+ 
+-type body = String of string | Stream of ((string -> unit Async.t) -> unit Async.t)
++type body =
++  | String of string
++  | Stream of ((string -> unit Async.t) -> unit Async.t)
++  | Print of { length : int; print : (string -> int -> int -> unit) -> unit }
++
++let print_to_string ~length print =
++  let out = Bytes.create length and at = ref 0 in
++  print (fun s off len ->
++      Bytes.blit_string s off out !at len;
++      at := !at + len);
++  if !at <> length then invalid_arg "Yuka.Server.print_to_string: the body does not have its length";
++  Bytes.unsafe_to_string out
++
++let discard print = print (fun _ _ _ -> ())
+ type response = { status : int; headers : (string * string) list; body : body }
+ 
+ let response ?(status = 200) ?(headers = []) body = Async.return { status; headers; body }
+@@ -488,9 +501,9 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
+   let build = routed (nest layers page.body) in
+   let timeout = env.config.timeout and current = env.current in
+   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
+-  let respond ?id_prefix ?route_printed ?entry ?frame build =
++  let respond ?id_prefix ?route_printed ?entry ?frame ?keep build =
+     Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?route_printed ?form:env.form ?csrf:env.csrf
+-      ~context:env.context ~current ?frame ~timeout ~sleep:env.sleep build
++      ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
+   in
+   let streamed first piece last rest write =
+     let ( >>= ) = Async.bind in
+@@ -552,19 +565,32 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
+       let close islands =
+         (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"
+       in
+-      let framed = ref false in
++      let framed = ref false and kept = ref None in
+       let frame ~islands =
+         framed := true;
+         (head "", close islands)
+       in
++      let keep length print = kept := Some (length, print) in
++      let taken () =
++        match !kept with
++        | Some (length, print) ->
++            kept := None;
++            print_to_string ~length print
++        | None -> ""
++      in
+       Async.map
+         (function
+-          | Server.Settled { body; _ } when !framed -> { status; headers; body = String body }
++          | Server.Settled { body = ""; _ } when !framed && Option.is_some !kept ->
++              let length, print = Option.get !kept in
++              kept := None;
++              { status; headers; body = Print { length; print } }
++          | Server.Settled { body; _ } when !framed -> { status; headers; body = String (taken () ^ body) }
+           | Server.Settled { body; islands } -> { status; headers; body = String (String.concat "" [ head ""; body; close islands ]) }
+           | Server.Streamed { shell; fills; rest } ->
++              let shell = taken () ^ shell in
+               let piece = function Server.Fill (id, html) -> Server.fill_chunk id html | Server.Value html -> html in
+               { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script else "") ^ shell) piece close rest) })
+-        (respond ?entry ~frame build)
++        (respond ?entry ~frame ~keep build)
+ 
+ let internal_error () = plain 500 "Internal Server Error" []
+ 
+@@ -1116,6 +1142,13 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
+           else r.headers @ [ ("content-length", string_of_int (String.length text)) ]
+         in
+         Respond { r with headers; body = String "" }
++    | Respond ({ body = Print { length; print }; _ } as r) when env.head_only ->
++        discard print;
++        let headers =
++          if has_header "content-length" r.headers then r.headers
++          else r.headers @ [ ("content-length", string_of_int length) ]
++        in
++        Respond { r with headers; body = String "" }
+     | Respond ({ body = Stream _; _ } as r) when env.head_only ->
+         Respond { r with body = Stream (fun _ -> Async.return ()) }
+     | File { root; path; headers } when env.head_only ->
+diff --git a/src/host.melange.ml b/src/host.melange.ml
+index ae37be0..48fb86c 100644
+--- a/src/host.melange.ml
++++ b/src/host.melange.ml
+@@ -890,6 +890,16 @@ let take_buffer () =
+   | [] -> None
+ 
+ let give_buffer b = buffers := b :: !buffers
++let pages : Bytes.t list ref = ref []
++
++let take_bytes n =
++  match !pages with
++  | b :: rest when Bytes.length b >= n ->
++      pages := rest;
++      b
++  | _ -> Bytes.create n
++
++let give_bytes b = pages := b :: !pages
+ 
+ type 'a local = 'a
+ 
+diff --git a/src/host.ml b/src/host.ml
+index e321ba4..aae75dd 100644
+--- a/src/host.ml
++++ b/src/host.ml
+@@ -382,6 +382,19 @@ let take_buffer () =
+       | [] -> None)
+ 
+ let give_buffer b = Mutex.protect buffers_lock (fun () -> buffers := b :: !buffers)
++let pages : Bytes.t list ref = ref []
++
++let take_bytes n =
++  let b = Mutex.protect buffers_lock (fun () ->
++      match !pages with
++      | b :: rest ->
++          pages := rest;
++          Some b
++      | [] -> None)
++  in
++  match b with Some b when Bytes.length b >= n -> b | _ -> Bytes.create ((n + 4095) land lnot 4095)
++
++let give_bytes b = Mutex.protect buffers_lock (fun () -> pages := b :: !pages)
+ 
+ module Threads = Ephemeron.K1.Make (struct
+   type t = Thread.t
+diff --git a/src/host.mli b/src/host.mli
+index efb20d7..d11a4db 100644
+--- a/src/host.mli
++++ b/src/host.mli
+@@ -131,6 +131,8 @@ val add_stylesheet : string -> unit
+ val read_file : string -> string option
+ val take_buffer : unit -> Stdlib.Buffer.t option
+ val give_buffer : Stdlib.Buffer.t -> unit
++val take_bytes : int -> Bytes.t
++val give_bytes : Bytes.t -> unit
+ 
+ type 'a local
+ 
+diff --git a/src/printer.ml b/src/printer.ml
+index f8ff061..b997343 100644
+--- a/src/printer.ml
++++ b/src/printer.ml
+@@ -268,7 +268,7 @@ open Base
+   let kept_buffer = 1_048_576
+   let rendering = Host.local (fun () -> Atomic.make 0)
+ 
+-  let rec print ?env ?frame s build =
++  let rec print ?env ?frame ?keep s build =
+     let owner = new_owner () in
+     Option.iter (fun e -> owner.env <- e) env;
+     let scoped e f =
+@@ -844,11 +844,21 @@ open Base
+       | None -> Buffer.contents b
+       | Some (before, after) ->
+           let n = Buffer.length b and k = String.length before in
+-          let out = Bytes.create (k + n + String.length after) in
++          let length = k + n + String.length after in
++          let pooled = Option.is_some keep && length <= kept_buffer in
++          let out = if pooled then Host.take_bytes length else Bytes.create length in
+           Bytes.blit_string before 0 out 0 k;
+           Buffer.blit b 0 out k n;
+           Bytes.blit_string after 0 out (k + n) (String.length after);
+-          Bytes.unsafe_to_string out
++          (match keep with
++          | Some keep when pooled ->
++              let used = ref false in
++              keep length (fun write ->
++                  if !used then invalid_arg "Yuka.Server: a Print body was printed twice";
++                  used := true;
++                  Fun.protect ~finally:(fun () -> Host.give_bytes out) (fun () -> write (Bytes.unsafe_to_string out) 0 length));
++              ""
++          | _ -> Bytes.unsafe_to_string out)
+     in
+     release ();
+     html
+diff --git a/src/server.ml b/src/server.ml
+index 019738c..863fa59 100644
+--- a/src/server.ml
++++ b/src/server.ml
+@@ -83,7 +83,7 @@ let broken session items =
+          | Types.Pending_async _ | Types.Pending_answer _ -> None)
+        items)
+ 
+-let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready ?frame
++let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready ?frame ?keep
+     ?(shown = false) ~timeout ~sleep build ~on_shell ~on_fill ~on_value =
+   let session = Printer.session ~streaming:true ~islands_only:true in
+   session.context <- context;
+@@ -100,7 +100,7 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?f
+     | Some f -> Some (fun (s : Types.session) -> if s.pending = [] then Some (f ~islands:(s.islands > 0)) else None)
+     | None -> None
+   in
+-  let shell = Printer.print ?frame session (fun () -> build ()) in
++  let shell = Printer.print ?frame ?keep session (fun () -> build ()) in
+   let fills = List.exists is_await session.pending in
+   let result, resolve, fail = Async.make () in
+   let shown = ref shown in
+@@ -302,7 +302,7 @@ type page =
+ let line (json : Json.t) = Json.to_string json ^ "\n"
+ let part id html = line (`List [ `String id; `String html ])
+ 
+-let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ~sleep build =
++let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~sleep build =
+   let document = ref "" and values = Buffer.create 64 and streaming = ref false in
+   let early = ref [] in
+   let writer = ref (fun piece ->
+@@ -331,7 +331,7 @@ let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix
+         resolve (Streamed { shell = !document ^ Buffer.contents values ^ failed; fills; rest }))
+   in
+   let driven_result =
+-    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ~timeout ~sleep
++    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~timeout ~sleep
+       ?on_ready:(if stream then Some (fun ~fills ~failed -> if !driven then send_shell ~fills ~failed else ready := Some (fills, failed)) else None)
+       (fun () -> build ())
+       ~on_shell:(fun ~fills:_ ~failed:_ shell ->
+diff --git a/src/yuka.mli b/src/yuka.mli
+index c78f520..fc0257e 100644
+--- a/src/yuka.mli
++++ b/src/yuka.mli
+@@ -1809,6 +1809,17 @@ module Server : sig
+     | Stream of ((string -> unit Async.t) -> unit Async.t)
+         (** The adapter calls the function with its write function and ends
+             the response when the result settles. *)
++    | Print of { length : int; print : (string -> int -> int -> unit) -> unit }
++        (** A body of [length] bytes, held in a pooled buffer: the cycle
++            answers a settled page with it. The adapter calls [print] once
++            with a write function that copies [len] bytes of the string from
++            [off] before it returns; the buffer goes back to the pool when
++            [print] returns, so the string must not be kept. An adapter that
++            needs one string uses {!print_to_string}. *)
++
++  val print_to_string : length:int -> ((string -> int -> int -> unit) -> unit) -> string
++  (** [print_to_string ~length print]: the bytes of a [Print] body as one
++      string. It calls [print]. *)
+ 
+   type response = private { status : int; headers : (string * string) list; body : body }
+   (** A handler's answer. A header name may repeat (two [set-cookie]). A
+@@ -2130,7 +2141,7 @@ module Server : sig
+           ends the response normally. When the error page itself fails, the
+           answer is a plain-text 500. Every answer to [HEAD] has an empty
+           body. A [HEAD] on a page renders it as for [GET]: when the [GET]
+-          answer is one string, [HEAD] has its [content-length]; when [GET]
++          answer is one string or a [Print], [HEAD] has its [content-length]; when [GET]
+           streams, so does [HEAD], with no body. For a file, the cycle
+           answers 200 with the headers it knows (no [content-type] for a
+           client or public file) when [exists] says so, else the plain 404.
+diff --git a/tapak/yuka_tapak.ml b/tapak/yuka_tapak.ml
+index 2427647..e1b3279 100644
+--- a/tapak/yuka_tapak.ml
++++ b/tapak/yuka_tapak.ml
+@@ -126,6 +126,8 @@ module Base = struct
+     Yuka.Async.return
+       (match body with
+       | Yuka.Server.String text -> Tapak.Response.of_string ~headers ~status text
++      | Yuka.Server.Print { length; print } ->
++          Tapak.Response.of_string ~headers ~status (Yuka.Server.print_to_string ~length print)
+       | Yuka.Server.Stream f ->
+           Tapak.Response.stream ~headers ~status (fun write flush ->
+               await_exn
+diff --git a/test/cycle/run.ml b/test/cycle/run.ml
+index 5326754..63f962b 100644
+--- a/test/cycle/run.ml
++++ b/test/cycle/run.ml
+@@ -38,6 +38,8 @@ module Test_adapter = struct
+   let respond (r : Server.response) =
+     match r.body with
+     | Server.String s -> Async.return { status = r.status; headers = r.headers; body = s }
++    | Server.Print { length; print } ->
++        Async.return { status = r.status; headers = r.headers; body = Server.print_to_string ~length print }
+     | Server.Stream f ->
+         let b = Buffer.create 64 in
+         Async.map
+@@ -78,6 +80,10 @@ module Held_adapter = struct
+     | Server.String s ->
+         Async.return
+           { reply = { status = r.status; headers = r.headers; body = s }; ended = Async.return () }
++    | Server.Print { length; print } ->
++        let s = Server.print_to_string ~length print in
++        Async.return
++          { reply = { status = r.status; headers = r.headers; body = s }; ended = Async.return () }
+     | Server.Stream f ->
+         let ended =
+           f (fun s ->
+@@ -1133,6 +1139,9 @@ let render =
+           match Async.status (Raw.handler config Cycle_server.Yuka_routes.app (request target)) with
+           | Async.Done { body = Server.String text; status; _ } ->
+               Printf.sprintf "string %d %b" status (String.ends_with ~suffix:"</body></html>" text)
++          | Async.Done { body = Server.Print { length; print }; status; _ } ->
++              let text = Server.print_to_string ~length print in
++              Printf.sprintf "string %d %b" status (String.ends_with ~suffix:"</body></html>" text)
+           | Async.Done { body = Server.Stream _; status; _ } -> Printf.sprintf "stream %d" status
+           | _ -> "other"
+         in
+@@ -1288,6 +1297,8 @@ let blocking =
+   let one_string (a : Server.response Async.t) =
+     match Async.status a with
+     | Async.Done { body = Server.String text; headers; status } -> { status; headers; body = text }
++    | Async.Done { body = Server.Print { length; print }; headers; status } ->
++        { status; headers; body = Server.print_to_string ~length print }
+     | Async.Done { body = Server.Stream _; _ } -> Alcotest.fail "a stream, not one string"
+     | _ -> Alcotest.fail "no response"
+   in
+@@ -1850,6 +1861,8 @@ let dev =
+         ignore (f (fun s -> written := !written @ [ s ]; write s));
+         (status, headers, written)
+     | Async.Done { status; headers; body = Server.String s } -> (status, headers, ref [ s ])
++    | Async.Done { status; headers; body = Server.Print { length; print } } ->
++        (status, headers, ref [ Server.print_to_string ~length print ])
+     | _ -> Alcotest.fail "no response"
+   in
+   [
+@@ -2387,7 +2400,7 @@ let request_api =
+         Alcotest.(check (list (pair string string))) "headers" [ ("content-type", "application/json") ] r.headers;
+         (match r.body with
+         | Server.String s -> Alcotest.(check string) "body" "[1,2]" s
+-        | Server.Stream _ -> Alcotest.fail "stream");
++        | Server.Print _ | Server.Stream _ -> Alcotest.fail "stream");
+         let r = run_request (Server.text ~headers:[ ("x-a", "1") ] "hi") in
+         Alcotest.(check int) "text status" 200 r.status;
+         Alcotest.(check (list (pair string string))) "text headers"

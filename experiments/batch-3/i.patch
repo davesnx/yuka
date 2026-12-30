@@ -1,0 +1,244 @@
+diff --git a/src/host.ml b/src/host.ml
+index 44b3bd9..118e146 100644
+--- a/src/host.ml
++++ b/src/host.ml
+@@ -419,11 +419,14 @@ module Out = struct
+     if words && n <= 32 then begin
+       ensure b (n + 8);
+       let buf = b.buf and pos = b.pos in
+-      let i = ref 0 in
+-      while !i < n do
+-        set64_out buf (pos + !i) (get64_out s !i);
+-        i := !i + 8
+-      done;
++      set64_out buf pos (get64_out s 0);
++      if n > 8 then begin
++        set64_out buf (pos + 8) (get64_out s 8);
++        if n > 16 then begin
++          set64_out buf (pos + 16) (get64_out s 16);
++          if n > 24 then set64_out buf (pos + 24) (get64_out s 24)
++        end
++      end;
+       b.pos <- pos + n
+     end
+     else begin
+@@ -458,46 +461,51 @@ module Out = struct
+   (* Entities are at most 6 bytes: one word read from the literal, one store. *)
+   let[@inline] put_entity buf pos e = set64_out buf pos (get64_out e 0)
+ 
++  (* At most [chunk] bytes of [s] at a time, with room for each one to become
++     a 6-byte entity stored as a whole word: one [ensure] per chunk. [chunk] is
++     a multiple of 8, so the word reads stay aligned on the start of [s]. *)
++  let chunk = 1024
++
+   let add_escaped b ~quote s =
+     let n = String.length s in
+     let padded = (n land lnot 7) + 8 in
+     let i = ref 0 in
+     while !i < n do
+-      if words && !i + 8 <= padded && clean_word (get64_out s !i) then begin
+-        ensure b 8;
+-        set64_out b.buf b.pos (get64_out s !i);
+-        let k = if n - !i < 8 then n - !i else 8 in
+-        b.pos <- b.pos + k;
+-        i := !i + k
+-      end
+-      else begin
+-        (* Eight bytes give at most 48 bytes of entities, and the last entity is
+-           stored as a whole word. *)
+-        ensure b 56;
+-        let buf = b.buf in
+-        let stop = if n - !i < 8 then n else !i + 8 in
+-        let pos = ref b.pos in
+-        while !i < stop do
+-          (match String.unsafe_get s !i with
+-          | '&' ->
+-              put_entity buf !pos "&amp;";
+-              pos := !pos + 5
+-          | '<' ->
+-              put_entity buf !pos "&lt;";
+-              pos := !pos + 4
+-          | '>' when not quote ->
+-              put_entity buf !pos "&gt;";
+-              pos := !pos + 4
+-          | '"' when quote ->
+-              put_entity buf !pos "&quot;";
+-              pos := !pos + 6
+-          | c ->
+-              Bytes.unsafe_set buf !pos c;
+-              incr pos);
+-          incr i
+-        done;
+-        b.pos <- !pos
+-      end
++      let stop = if n - !i > chunk then !i + chunk else n in
++      ensure b ((6 * (stop - !i)) + 8);
++      let buf = b.buf in
++      let pos = ref b.pos in
++      while !i < stop do
++        if words && !i + 8 <= padded && clean_word (get64_out s !i) then begin
++          set64_out buf !pos (get64_out s !i);
++          let k = if n - !i < 8 then n - !i else 8 in
++          pos := !pos + k;
++          i := !i + k
++        end
++        else begin
++          let last = if n - !i < 8 then n else !i + 8 in
++          while !i < last do
++            (match String.unsafe_get s !i with
++            | '&' ->
++                put_entity buf !pos "&amp;";
++                pos := !pos + 5
++            | '<' ->
++                put_entity buf !pos "&lt;";
++                pos := !pos + 4
++            | '>' when not quote ->
++                put_entity buf !pos "&gt;";
++                pos := !pos + 4
++            | '"' when quote ->
++                put_entity buf !pos "&quot;";
++                pos := !pos + 6
++            | c ->
++                Bytes.unsafe_set buf !pos c;
++                incr pos);
++            incr i
++          done
++        end
++      done;
++      b.pos <- !pos
+     done
+ 
+   let sub b off len =
+diff --git a/src/printer.ml b/src/printer.ml
+index e756b27..153f3a0 100644
+--- a/src/printer.ml
++++ b/src/printer.ml
+@@ -18,15 +18,18 @@ open Base
+   (* The attribute names printed last, checked once: most names come back on
+      every element. [plain] means that Url.check gives back the value
+      unchanged whatever the tag. *)
+-  type known = { name : string; lname : string; plain : bool }
++  type known = { name : string; lname : string; plain : bool; prefix : string }
+ 
+-  let known = Array.make 16 { name = ""; lname = ""; plain = false }
++  let known = Array.make 16 { name = ""; lname = ""; plain = false; prefix = "" }
+   let known_slot name = (String.length name + Char.code (String.unsafe_get name 0)) land 15
+ 
+   let learn name =
+     if not (Url.valid_name name) then invalid_arg ("Yuka: refused attribute name " ^ String.escaped name);
+     let lname = Host.lowercase name in
+-    let k = { name; lname; plain = not (Url.url_name lname || lname = "srcdoc" || Url.animation_name lname) } in
++    let k =
++      { name; lname; plain = not (Url.url_name lname || lname = "srcdoc" || Url.animation_name lname);
++        prefix = " " ^ name ^ "=\"" }
++    in
+     Array.unsafe_set known (known_slot name) k;
+     k
+ 
+@@ -34,19 +37,30 @@ open Base
+     if String.length name = 0 then learn name
+     else
+       let k = Array.unsafe_get known (known_slot name) in
+-      if String.equal k.name name then k else learn name
++      if k.name == name || String.equal k.name name then k else learn name
++
++  (* The tag lowercased last: the tags of an element come back as the same
++     string, most of them literals. One pair, replaced as a whole. *)
++  let last_tag = ref ("", "")
++
++  let lower_tag tag =
++    let t, lt = !last_tag in
++    if t == tag then lt
++    else begin
++      let lt = Host.lowercase tag in
++      last_tag := (tag, lt);
++      lt
++    end
+ 
+   let add_attr b ?(literal = false) ~tag name value =
+     let k = lookup name in
+     let value =
+       if k.plain then value
+       else
+-        let tag = Host.lowercase tag in
++        let tag = lower_tag tag in
+         if literal && Url.html_sink ~tag k.lname then value else Url.check ~tag ~log:log_blocked k.lname value
+     in
+-    Buffer.add_char b ' ';
+-    Buffer.add_string b name;
+-    Buffer.add_string b "=\"";
++    Buffer.add_string b k.prefix;
+     add_escaped b ~quote:true value;
+     Buffer.add_char b '"'
+ 
+@@ -331,11 +345,14 @@ open Base
+       end
+     in
+     let rec unwrap n =
+-      match sheet_of n with
+-      | Some (href, body) ->
+-          use_sheet href;
+-          unwrap body
+-      | None -> n
++      match n with
++      | Fragment [ Element _; _ ] -> (
++          match sheet_of n with
++          | Some (href, body) ->
++              use_sheet href;
++              unwrap body
++          | None -> n)
++      | _ -> n
+     in
+     let rec go n =
+       match unwrap n with
+diff --git a/src/yuka.mli b/src/yuka.mli
+index fc0257e..bd63932 100644
+--- a/src/yuka.mli
++++ b/src/yuka.mli
+@@ -576,9 +576,6 @@ type runtime_template
+ (** A compiled element tree: the ppx makes one per lowercase JSX tree, at
+     the top of the module. *)
+ 
+-type 'kind runtime_part
+-(** The value of one part of a {!type-runtime_template}. *)
+-
+ type runtime_entry
+ (** What the browser knows about an island. The island modules expose it
+     as [register]. *)
+@@ -635,15 +632,6 @@ val runtime_template :
+     [srcdoc] or [base] [href] as given. The client decodes [code] only to
+     hydrate and in a dev build. Part numbers count from 0. *)
+ 
+-val runtime_child : 'kind element -> 'kind runtime_part
+-val runtime_attribute : 'kind attribute -> 'kind runtime_part
+-val runtime_attribute_option : 'kind attribute option -> 'kind runtime_part
+-(** [None] writes no attribute. *)
+-
+-val runtime_instance : runtime_template -> 'kind runtime_part array -> 'kind element
+-(** The tree of the template with its parts filled in. It prints and
+-    hydrates as the same tree made with {!val-element}. *)
+-
+ val runtime_stylesheet : string -> stylesheet
+ (** The sheet served at this URL. *)
+ 
+@@ -1035,6 +1023,20 @@ module Private : sig
+       function that stops all effects and handlers. Browser only. *)
+ end
+ 
++type 'kind runtime_part = private Private.part
++(** The value of one part of a {!type-runtime_template}. A private
++    abbreviation, so that the array of parts that the ppx writes is built
++    as an array of blocks, without the run-time check for floats. *)
++
++val runtime_child : 'kind element -> 'kind runtime_part
++val runtime_attribute : 'kind attribute -> 'kind runtime_part
++val runtime_attribute_option : 'kind attribute option -> 'kind runtime_part
++(** [None] writes no attribute. *)
++
++val runtime_instance : runtime_template -> 'kind runtime_part array -> 'kind element
++(** The tree of the template with its parts filled in. It prints and
++    hydrates as the same tree made with {!val-element}. *)
++
+ (**/**)
+ 
+ module Router : sig
