@@ -1,1 +1,6 @@
 (vendored_dirs vendor)
+
+(env
+ (_
+  (melange.compile_flags
+   (:standard -unsafe --mel-no-check-div-by-zero))))

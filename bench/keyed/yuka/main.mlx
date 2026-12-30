@@ -11,7 +11,7 @@ let colors = [| "red"; "yellow"; "blue"; "green"; "pink"; "brown"; "purple"; "br
 let nouns = [| "table"; "chair"; "house"; "bbq"; "desk"; "car"; "pony"; "cookie"; "sandwich"; "burger"; "pizza"; "mouse"; "keyboard" |]
 
 let pick words =
-  words.(int_of_float (round (random () *. 1000.)) mod Array.length words)
+  Array.unsafe_get words (int_of_float (round (random () *. 1000.)) mod Array.length words)
 
 type row = { id : int; label : string State.t }
 
@@ -46,9 +46,9 @@ let app () =
   let swap_rows () =
     let a = Array.of_list (State.peek rows) in
     if Array.length a > 998 then begin
-      let item = a.(1) in
-      a.(1) <- a.(998);
-      a.(998) <- item;
+      let item = Array.unsafe_get a 1 in
+      Array.unsafe_set a 1 (Array.unsafe_get a 998);
+      Array.unsafe_set a 998 item;
       State.set rows (Array.to_list a)
     end
   in
