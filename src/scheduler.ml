@@ -26,10 +26,9 @@ type node = {
   mutable fn : unit -> bool;
   mutable level : int;
   mutable runs : int;
-  mutable owner : owner option;
+  mutable owner : owner;
   depth : int;
   id : int;
-  eff : bool;
 }
 
 and link = {
@@ -47,8 +46,9 @@ let listener = ref None
 let queue = ref []
 let depth = ref 0
 let never () = false
+let no_owner = { last = None; gen = 0; catch = None }
 
-let make eff fn =
+let make owner fn =
   incr ids;
   {
     first = None;
@@ -60,10 +60,9 @@ let make eff fn =
     fn;
     level = 0;
     runs = 0;
-    owner = None;
+    owner;
     depth = !stack;
     id = !ids;
-    eff;
   }
 
 let unlink l =
@@ -135,7 +134,7 @@ let rec mark skip n state =
         if o.state < state && o != skip then begin
           let was = o.state in
           o.state <- (if was < 0 then 2 else state);
-          if was <= 0 then if o.eff then queue := o :: !queue else mark skip o 1
+          if was <= 0 then if o.owner != no_owner then queue := o :: !queue else mark skip o 1
         end;
         go l.next
     | None -> ()
@@ -143,27 +142,29 @@ let rec mark skip n state =
   go n.first
 
 let run n =
+  let prev = !listener in
   n.rest <- n.head;
   n.head <- None;
   n.tail <- None;
   n.runs <- n.runs + 1;
   n.state <- 0;
+  listener := Some n;
   incr stack;
   let changed =
-    match with_listener (Some n) n.fn with
-    | c ->
-        decr stack;
-        unlink_all n.rest;
-        n.rest <- None;
-        c
-    | exception e ->
-        decr stack;
-        (match n.tail with Some t -> t.dep <- n.rest | None -> n.head <- n.rest);
-        n.rest <- None;
-        raise e
+    try n.fn ()
+    with e ->
+      listener := prev;
+      decr stack;
+      (match n.tail with Some t -> t.dep <- n.rest | None -> n.head <- n.rest);
+      n.rest <- None;
+      raise e
   in
+  listener := prev;
+  decr stack;
+  unlink_all n.rest;
+  n.rest <- None;
   if n.level = 0 then set_level n;
-  if changed then mark (match !listener with Some l -> l | None -> n) n 2
+  if changed then mark (match prev with Some l -> l | None -> n) n 2
 
 let rec fresh n =
   if n.state <> 0 && n.state <> 3 then
@@ -180,7 +181,7 @@ let rec fresh n =
       end;
       if n.state = 2 || n.state < 0 then run n
     with e ->
-      n.state <- (if n.eff then 0 else -1);
+      n.state <- (if n.owner != no_owner then 0 else -1);
       raise e
 
 let rec stale n =
@@ -220,53 +221,46 @@ let rec sort = function
       let a, b = split [] [] l in
       merge [] (sort a) (sort b)
 
+let keep (error : exn option ref) e = match !error with None -> error := Some e | Some _ -> ()
+
+let rec drop = function
+  | [] -> ()
+  | n :: rest ->
+      if n.state <> 3 then begin
+        n.state <- 0;
+        stale n
+      end;
+      drop rest
+
+let rec run_all error = function
+  | [] -> ()
+  | n :: rest ->
+      (try fresh n with e -> ( try catch n.owner e with e -> keep error e));
+      run_all error rest
+
 let flush () =
   match !queue with
   | [] -> ()
-  | _ ->
+  | _ -> (
       depth := 1;
       let error = ref None and rounds = ref 0 in
-      let fail e = match !error with None -> error := Some e | Some _ -> () in
-      let rec loop () =
-        match !queue with
-        | [] -> ()
-        | q ->
-            queue := [];
-            if !rounds >= 100 then begin
-              let rec drop = function
-                | [] -> ()
-                | n :: rest ->
-                    if n.state <> 3 then begin
-                      n.state <- 0;
-                      stale n
-                    end;
-                    drop rest
-              in
-              drop q;
-              fail
-                (Failure
-                   "Yuka: an effect or a memo keeps changing a State it reads \
-                    (more than 100 update rounds in one flush)")
-            end
-            else begin
-              incr rounds;
-              let rec run_all = function
-                | [] -> ()
-                | n :: rest ->
-                    (try fresh n
-                     with e -> (
-                       match n.owner with
-                       | Some o -> ( try catch o e with e -> fail e)
-                       | None -> fail e));
-                    run_all rest
-              in
-              run_all (if sorted q then q else sort q)
-            end;
-            loop ()
-      in
-      loop ();
+      while !queue != [] do
+        let q = !queue in
+        queue := [];
+        if !rounds < 100 then begin
+          incr rounds;
+          run_all error (if sorted q then q else sort q)
+        end
+        else begin
+          drop q;
+          keep error
+            (Failure
+               "Yuka: an effect or a memo keeps changing a State it reads \
+                (more than 100 update rounds in one flush)")
+        end
+      done;
       depth := 0;
-      match !error with Some e -> raise e | None -> ()
+      match !error with Some e -> raise e | None -> ())
 
 let changed n =
   mark n n 2;

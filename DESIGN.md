@@ -1187,8 +1187,17 @@ the budget in `bench/size/budget.json`.
   numbers are parsed with `Web.parse_float` and `Web.parse_int`.
   `Router` writes `%XX` by hand. `melange-tiny` is no longer a dependency.
 - The scheduler checks for empty lists with a pattern (no `caml_notequal`),
-  sorts by level with a small stable merge sort, and uses two lists as its
+  sorts by level with a small stable merge sort, and uses one list as its
   queue.
+- (2026-11-11) A node holds its owner, not an option: an effect node gets
+  the owner of its `Effect.run`, and a State or memo node gets
+  `Scheduler.no_owner`, so "is an effect" is `owner != no_owner` and the
+  node has no `eff` field. `flush` is one `while` loop over top-level
+  functions (no closures, no `Caml_option`). `run` sets and restores the
+  listener itself instead of calling `with_listener`. `Effect.run` lets the
+  first run raise out of `batch` and tells it from a flush error with a
+  `ran` flag. Keyed app: 25,569 B, 9,104 B gzip before; 25,482 B, 9,067 B
+  gzip after.
 
 ### Minify with swc after esbuild (2026-11-11)
 
@@ -1632,7 +1641,8 @@ Ticket 21; `.workplace/docs/app-spec.md` section 21, option A.
 - Routing: an effect's first run that raises calls the catch of the
   effect's owner. A later run that raises, and a dependency check that
   raises (a memo the effect reads), reach `Scheduler.flush`, which calls
-  the catch of `node.owner` (set by `Effect.run`). The delegated listener
+  the catch of `node.owner` (the owner `Effect.run` gives to
+  `Scheduler.make`). The delegated listener
   wraps each handler in `try`, calls the catch of the handler's owner and
   marks the event stopped, so ancestor handlers do not run, as after an
   uncaught error; a non-bubbling handler is wrapped when it is attached.

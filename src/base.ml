@@ -92,7 +92,7 @@ module Effect = struct
           finish ()
     in
     let node =
-      Scheduler.make true (fun () ->
+      Scheduler.make child (fun () ->
           teardown ();
           let result = with_owner child body in
           (match cleanup with
@@ -104,25 +104,24 @@ module Effect = struct
       Scheduler.dispose node;
       teardown ()
     in
-    node.owner <- Some child;
-    let first = ref None in
-    let later =
-      match Scheduler.batch (fun () -> try Scheduler.run node with e -> first := Some e) with
-      | () -> None
-      | exception e -> Some e
-    in
-    match !first with
-    | Some e -> (
-        match child.catch with
-        | Some _ ->
+    let ran = ref false in
+    match
+      Scheduler.batch (fun () ->
+          Scheduler.run node;
+          ran := true)
+    with
+    | () -> own stop
+    | exception e -> (
+        match (!ran, child.catch) with
+        | false, None ->
+            stop ();
+            raise e
+        | false, Some _ ->
             fail child e;
             own stop
-        | None ->
-            stop ();
+        | true, _ ->
+            own stop;
             raise e)
-    | None -> (
-        own stop;
-        match later with Some e -> raise e | None -> ())
 
   let on_change ?equal state f =
     let prev = ref (Signal.peek state) in
