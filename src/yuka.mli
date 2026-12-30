@@ -1022,8 +1022,9 @@ module Private : sig
       installed by the first [Action.call] or island form submit, and a call
       before it raises [Failure]. *)
 
-  val server_rendering : bool ref
-  (** When true, [Effect.after] and [Effect.before] do nothing. *)
+  val server_rendering : unit -> bool
+  (** True during a server render on this domain; then [Effect.after] and
+      [Effect.before] do nothing. *)
 
   type platform = {
     target_value : Event.t -> string;
