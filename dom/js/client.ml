@@ -557,9 +557,11 @@ and mount_each :
   in
   let entries = ref [||] in
   let dispose_all es =
+    let error = ref None in
     for i = 0 to Array.length es - 1 do
-      (get es i).dispose ()
-    done
+      Base.attempt error (get es i).dispose
+    done;
+    Base.raise_first error
   in
   on_dispose (fun () -> dispose_all !entries);
   let first = State.peek source in

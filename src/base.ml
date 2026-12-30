@@ -51,6 +51,11 @@ let with_owner o f =
       current_owner := prev;
       raise e
 
+let attempt error f =
+  try f () with e -> ( match !error with None -> error := Some e | Some _ -> ())
+
+let raise_first error = match !error with Some e -> raise e | None -> ()
+
 let dispose_owner o =
   o.gen <- o.gen + 1;
   let error = ref None in
@@ -61,13 +66,12 @@ let dispose_owner o =
         if c.live then begin
           let dispose = c.dispose in
           remove_disposer o c;
-          try dispose ()
-          with e -> ( match !error with None -> error := Some e | Some _ -> ())
+          attempt error dispose
         end;
         go prev
   in
   go o.last;
-  match !error with Some e -> raise e | None -> ()
+  raise_first error
 
 let owner_size o =
   let rec count n = function None -> n | Some c -> count (n + 1) c.prev in
@@ -89,12 +93,14 @@ let run_effect queue ?cleanup body =
   let child = new_owner () in
   let last = ref None in
   let teardown () =
-    dispose_owner child;
-    match !last with
+    let error = ref None in
+    attempt error (fun () -> dispose_owner child);
+    (match !last with
     | None -> ()
     | Some finish ->
         last := None;
-        finish ()
+        attempt error finish);
+    raise_first error
   in
   let node =
     Scheduler.make (Some queue) (fun () ->

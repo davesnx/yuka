@@ -1294,6 +1294,26 @@ let list_clear_disposes () =
   check "only child: parent emptied" "<ul></ul>" (run false);
   check "with a sibling: markers stay" "<ul><!--[--><!--]--><i></i></ul>" (run true)
 
+let list_dispose_after_raising_row () =
+  let gone = ref [] in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        element "ul" []
+          [ each ~key:Fun.id
+              (fun () -> [| "a"; "b" |])
+              (fun k ->
+                Effect.after
+                  ~cleanup:(fun () ->
+                    gone := k :: !gone;
+                    if k = "a" then failwith "a")
+                  (fun () -> ());
+                li k [ text k ]) ])
+  in
+  let raised = match dispose () with () -> "none" | exception Failure m -> m in
+  check "the first exception reaches the caller" "a" raised;
+  check "every row disposed" "a,b" (String.concat "," (List.rev !gone))
+
 let row_root_removed_in_one_call () =
   let items = State.make [| "a"; "b"; "c" |] in
   let c = container "" in
@@ -2027,6 +2047,7 @@ let all =
     ("dom svg template", svg_template);
     ("dom only child hole hydrates without markers", only_child_hole_hydrates);
     ("dom list clear disposes every row", list_clear_disposes);
+    ("dom list dispose goes on after a row raises", list_dispose_after_raising_row);
     ("dom row root removed in one call", row_root_removed_in_one_call);
     ("dom svg render", svg_render);
     ("dom svg hole", svg_hole);

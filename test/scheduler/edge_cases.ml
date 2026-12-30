@@ -488,6 +488,23 @@ let raising_cleanup_disposes_the_rest () =
   check "raised to the caller" "cleanup" raised;
   check "the other effect is stopped and cleaned" "1 1" (Printf.sprintf "%d %d" !runs !cleaned)
 
+let raising_child_cleanup_at_dispose () =
+  let runs = ref 0 and cleaned = ref 0 in
+  let s = State.make 0 in
+  let (), dispose =
+    owner (fun () ->
+        Effect.before
+          ~cleanup:(fun () -> incr cleaned)
+          (fun () ->
+            ignore (State.get s);
+            incr runs;
+            Effect.before ~cleanup:(fun () -> failwith "child") (fun () -> ())))
+  in
+  let raised = raises dispose in
+  State.set s 1;
+  check "raised to the caller" "child" raised;
+  check "the parent is stopped and cleaned" "1 1" (Printf.sprintf "%d %d" !runs !cleaned)
+
 let effect_in_cleanup () =
   let add, read = log () in
   let s = State.make 0 in
@@ -965,5 +982,6 @@ let all =
     ("edge: two memos write the State the other reads", memos_write_each_other);
     ("edge: failed effect dropped at the limit", dropped_failed_effect_reacts);
     ("edge: raising cleanup at dispose", raising_cleanup_disposes_the_rest);
+    ("edge: raising child cleanup at dispose", raising_child_cleanup_at_dispose);
     ("edge: on_change with an equal that is never true", on_change_not_at_creation);
   ]

@@ -1,4 +1,5 @@
 open Yuka
+open Rng
 
 exception Boom of int
 exception Abort
@@ -85,21 +86,6 @@ let static =
     c_writes = false;
     catches = false;
   }
-
-type rng = { mutable s : int }
-
-let rng seed = { s = ((seed * 7919) + 1) land 0x3FFFFFFF }
-
-let next g =
-  g.s <- ((g.s * 1103515245) + 12345) land 0x3FFFFFFF;
-  g.s lsr 14
-
-let int g n = next g mod n
-let chance g p = int g 100 < p
-
-let list n f =
-  let rec go i acc = if i = 0 then List.rev acc else go (i - 1) (f () :: acc) in
-  go n []
 
 let rec reads_of = function
   | Get j | Peek j -> [ j ]
@@ -949,15 +935,13 @@ let check_effect t i =
     let raising l = List.exists (fun (_, x) -> match x with Err _ -> true | _ -> false) l in
     if known ok_now && known seen_now then
       if i.oks > 0 && unchanged t i.ok_reads && errs_same t i.ok_errs then ()
-      else if not i.i_failed then begin
-        if not (raising ok_now) then
-          fail t "2 no missed run" w
-            (pairs (ok_now @ now i.ok_errs))
-            ("its last run read "
-            ^ pairs
-                (List.map (fun (j, v) -> (j, Val v)) i.ok_reads
-                @ List.map (fun (j, k) -> (j, Err k)) i.ok_errs))
-      end
+      else if not i.i_failed then
+        fail t "2 no missed run" w
+          (pairs (ok_now @ now i.ok_errs))
+          ("its last run read "
+          ^ pairs
+              (List.map (fun (j, v) -> (j, Val v)) i.ok_reads
+              @ List.map (fun (j, k) -> (j, Err k)) i.ok_errs))
       else if
         List.exists2 (fun (_, x) (_, y) -> x <> y) i.seen seen_now
         && (not (raising seen_now))

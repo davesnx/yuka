@@ -124,7 +124,9 @@ module Effect : sig
       read for more than 100 update rounds, the pending work is dropped and
       [Failure] is raised.
 
-      An effect whose run raised is not stopped: it runs again at the next
+      An exception in a first run at once, outside a {!Catch} or an island,
+      stops the effect and is raised to the caller. An effect whose later or
+      deferred first run raised is not stopped: it runs again at the next
       change of a State or a memo that it read, also one that it read in an
       earlier run and did not reach in the run that raised. *)
 
