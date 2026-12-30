@@ -159,13 +159,11 @@ module Codec : sig
 
   val async : 'a t -> 'a Async.t t
   (** On the server, a settled value is written inline:
-      [{"$async":"aN","ok":v}] or [{"$async":"aN","error":m}]. In a streaming
-      render, a pending value is written as [{"$async":"aN"}] and the stream
-      writes its value later; if it fails, the stream writes
-      [{"error":"failed"}] and the message goes to [Server.log_error],
-      except for a [Server.Action.reject] message, which is sent. (A value
-      already failed at print time is still written inline with its
-      message.) Outside a streaming render, a pending value is
+      [{"$async":"aN","ok":v}] or [{"$async":"aN","error":"failed"}]. In a
+      streaming render, a pending value is written as [{"$async":"aN"}] and
+      the stream writes its value later, or [{"error":"failed"}] if it fails.
+      A failure message goes to [Server.log_error] and never into the page,
+      except for a [Server.Action.reject] message, which is sent. Outside a streaming render, a pending value is
       written as [{"$async":"aN","error":"pending at render"}]. Decoding a
       bare reference gives, after [mount], the value that the page writes
       for that id; before [mount] or outside the browser, a failed
@@ -753,9 +751,10 @@ module Server : sig
       packages; this function does not read the file system. *)
 
   val fill_script : string
-  (** The inline script that [stream] writes in the head. It defines
-      [window.__yukaFill(id)], which replaces the loading content between
-      the markers of [id] with the streamed chunk. *)
+  (** The inline script that [stream] writes in the head when the shell
+      has a pending [await]. It defines [window.__yukaFill(id)], which
+      replaces the loading content between the markers of [id] with the
+      streamed chunk. *)
 
   val stream :
     ?head:string ->
@@ -1000,7 +999,8 @@ module Server : sig
   (** An esbuild bundle. [dir] is the directory esbuild ran in, so that the
       [outputs] keys of the [metafile] JSON text are paths in it; [entry] is
       the path of the entry output. Outputs other than [entry] get
-      [Immutable]; other files get [no-cache]. *)
+      [Immutable]; other files get [no-cache]. Raises [Invalid_argument]
+      when [manifest] or [metafile] is not valid JSON of that shape. *)
 
   type config
 
@@ -1013,6 +1013,8 @@ module Server : sig
     unit ->
     config
   (** [public] maps URL prefixes to directories ([("/static", "static")]).
+      A prefix with no segment (["/"]) raises [Invalid_argument]: files
+      under a prefix are never routed, so it would hide every route.
       [styles] are stylesheet URLs and [head] raw HTML for the head of every
       page. [timeout] (default 10 seconds) bounds a streamed render, as in
       {!stream}. *)
@@ -1057,17 +1059,21 @@ module Server : sig
         [cache-control]. [HEAD] stops here, with no body.
       + The document, streamed. Each layer's children are inside
         [<yuka-outlet data-k="KEY" style="display:contents">]. The entry
-        module script is written once, before the first island, so a page
-        without islands loads no JavaScript. An [<a>] whose [href] is the
-        request path gets [aria-current="page"]. With a [Yuka-Navigate]
+        module script is written once, before the first island, and
+        {!fill_script} only when the shell has a pending [await], so a page
+        without islands or pending [await] loads no JavaScript. An [<a>] whose [href] is the
+        request path gets [aria-current="page"], except inside an island,
+        whose markup must match the client render. With a [Yuka-Navigate]
         header, the settled document in one string.
 
       A 404 or 500 page has the root [headers] and [no-store]. A failure
       before the response is returned (shell, or a fill that already
       failed) gives the 500 page. After it the status is sent: the failure
       goes to [log_error], nothing more is written (no [</body></html>]),
-      and the [Stream] function's [Async] succeeds, so the adapter ends the
-      response normally.
+      and the [Stream] function's [Async] succeeds once the writes already
+      started have finished, so the adapter ends the response normally.
+      When the error page itself fails, the answer is a plain-text 500.
+      Every answer to [HEAD] has an empty body.
 
       A {!stop} [Redirect] must use 301, 302, 303, 307 or 308 and a
       location without CR or LF; otherwise it is a logged 500. An [Action]

@@ -174,7 +174,8 @@ open Base
           let resolved =
             match (tag, s.current) with
             | "a", Some path
-              when (match List.assoc_opt "href" resolved with
+              when (not (hydrating ()))
+                   && (match List.assoc_opt "href" resolved with
                    | Some href -> String.equal href path
                    | None -> false)
                    && not (List.mem_assoc "aria-current" resolved) ->

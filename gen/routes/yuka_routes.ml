@@ -789,14 +789,30 @@ let layer_text ~loaders level =
     (expr (Option.get (prop "layout" level)))
     (args loaders)
 
+let layer_name level = sprintf "layer_%d" (Option.get level.layout)
+
+let loader_free_layers levels =
+  let rec go above = function
+    | [] -> []
+    | l :: rest ->
+        let above = above @ [ l ] in
+        (if l.layout <> None && loader_labels above = [] then [ l ] else []) @ go above rest
+  in
+  go [] levels
+
+let static_key level = not (List.exists (function Param _ -> true | _ -> false) level.scope)
+
+let layer_binding level = layer_text ~loaders:[] level
+
 let layers_lines levels =
   let rec go above = function
     | [] -> []
     | l :: rest ->
         let above = above @ [ l ] in
-        (match l.layout with
-        | Some _ -> [ layer_text ~loaders:(loader_labels above) l ^ ";" ]
-        | None -> [])
+        (match (l.layout, loader_labels above) with
+        | Some _, [] -> [ layer_name l ^ ";" ]
+        | Some _, loaders -> [ layer_text ~loaders l ^ ";" ]
+        | None, _ -> [])
         @ go above rest
   in
   match go [] levels with [] -> [ "[];" ] | items -> ("[" :: indent 2 items) @ [ "];" ]
@@ -918,7 +934,10 @@ let server_arm ~shared ~rule ~fallback n =
                 sprintf "     })%s);" (String.make (List.length loaders) ')');
               ]
           in
-          [
+          List.map
+            (fun l -> sprintf "let %s = %s in" (layer_name l) (layer_binding l))
+            (List.filter (fun l -> not (static_key l)) (loader_free_layers n.levels))
+          @ [
             "Yuka.Server.Page";
             "  {";
             sprintf "    rules = %s;" rules;
@@ -949,12 +968,27 @@ let server_arm ~shared ~rule ~fallback n =
 let generate_server ~shared ~prelude ~digest (nodes, root) =
   let rule, rules = interned "rules" in
   let fallback, fallbacks = interned "fallback" in
+  let static_layers =
+    List.sort_uniq
+      (fun a b -> compare a.layout b.layout)
+      (List.filter static_key
+         (loader_free_layers [ root ]
+         @ List.concat_map
+             (fun n ->
+               match n.kind with
+               | Named _ when n.tag = "Route" -> loader_free_layers n.levels
+               | _ -> [])
+             nodes))
+  in
   let missing = fallback (fallback_text [ root ]) in
   let arms = List.concat_map (server_arm ~shared ~rule ~fallback) nodes in
   let req = if uses_req nodes then "req" else "_req" in
   String.concat "\n"
     ((if prelude = "" then [] else [ prelude; "" ])
     @ List.map (fun (n, t) -> sprintf "let %s =\n  %s\n" n t) (rules ())
+    @ List.map
+        (fun l -> sprintf "let %s : Yuka.Server.layer =\n  %s\n" (layer_name l) (layer_binding l))
+        static_layers
     @ List.map
         (fun (n, t) ->
           sprintf "let %s : Yuka.Server.fallback =\n%s\n" n

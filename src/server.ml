@@ -1,4 +1,4 @@
-let log_error : (string -> unit) ref = ref (fun m -> prerr_endline m)
+let log_error = Types.log_error
 
 let to_string build =
   Printer.print
@@ -63,13 +63,8 @@ let fill_chunk id html =
   "<template data-yuka-fill=\"" ^ id ^ "\">" ^ html
   ^ "</template><script>__yukaFill(\"" ^ id ^ "\")</script>"
 
-let reject_prefix = "yuka.reject:"
-
-let rejection message =
-  let n = String.length reject_prefix in
-  if String.length message >= n && String.sub message 0 n = reject_prefix then
-    Some (String.sub message n (String.length message - n))
-  else None
+let reject_prefix = Types.reject_prefix
+let rejection = Types.rejection
 
 let pending_id = function
   | Types.Pending_await { id; _ } | Types.Pending_async { id; _ } -> id
@@ -82,8 +77,11 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ~timeout ~sleep build ~on_s
   session.current <- current;
   session.id_prefix <- id_prefix;
   let shell = Printer.print session (fun () -> build ()) in
+  let fills =
+    List.exists (function Types.Pending_await _ -> true | Types.Pending_async _ -> false) session.pending
+  in
   let result, resolve, fail = Async.make () in
-  let chain = ref (on_shell shell) in
+  let chain = ref (on_shell ~fills shell) in
   let emit f = chain := Async.bind !chain f in
   let outstanding = ref [] in
   let finished = ref false in
@@ -102,7 +100,8 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ~timeout ~sleep build ~on_s
     if not !finished then begin
       finished := true;
       on_timeout := None;
-      fail (Web.exn_to_string exn)
+      let message = Web.exn_to_string exn in
+      Async.on_settled !chain (fun _ -> fail message)
     end
   in
   let remove id =
@@ -138,15 +137,7 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ~timeout ~sleep build ~on_s
       let json : Json.t =
         match status with
         | Async.Done v -> `Assoc [ ("ok", v) ]
-        | Async.Failed m ->
-            let message =
-              match rejection m with
-              | Some message -> message
-              | None ->
-                  !log_error ("async value " ^ id ^ " failed: " ^ m);
-                  "failed"
-            in
-            `Assoc [ ("error", `String message) ]
+        | Async.Failed m -> `Assoc [ ("error", `String (Types.async_error id m)) ]
         | Async.Pending -> `Assoc [ ("error", `String "pending") ]
       in
       emit (fun () -> on_value id json);
@@ -191,9 +182,9 @@ let stream ?head:head_html ?early ?import_map ?(timeout = 10.) ?title ?styles
   let ( >>= ) = Async.bind in
   drive ?preload ~timeout ~sleep
     (fun () -> build ())
-    ~on_shell:(fun shell ->
+    ~on_shell:(fun ~fills shell ->
       write
-        (head ~extra:fill_script ?head:head_html ?early ?import_map ?title
+        (head ~extra:(if fills then fill_script else "") ?head:head_html ?early ?import_map ?title
            ?styles ?scripts ())
       >>= fun () -> write shell)
     ~on_fill:(fun id _ links html -> write (links ^ fill_chunk id html))
@@ -241,7 +232,7 @@ let settled ?(timeout = 10.) ?preload ?entry ?current ?id_prefix ~sleep build =
     (fun () -> !document ^ Buffer.contents values)
     (drive ?preload ?entry ?current ?id_prefix ~timeout ~sleep
        (fun () -> build ())
-       ~on_shell:(fun shell ->
+       ~on_shell:(fun ~fills:_ shell ->
          document := shell;
          Async.resolved ())
        ~on_fill:(fun id inside links html ->

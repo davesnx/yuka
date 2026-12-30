@@ -8,6 +8,7 @@ let routes =
     <Route name=Plain path="/plain" page=Pages.plain />
     <Route name=Islands path="/islands" page=Pages.islands />
     <Route name=Slow path="/slow" page=Pages.slow />
+    <Route name=Twice path="/twice" page=Pages.twice />
     <Route name=Broken path="/broken" page=Pages.broken />
     <Route name=Boom path="/boom" page=Pages.boom loader=Loaders.exploding />
     <Group path="/team/:team<Params.Team>" layout=Layouts.team guard=Guards.outer
@@ -26,6 +27,7 @@ let routes =
       </Group>
     </Group>
     <Endpoint name=Feed path="/feed.xml" method_=`GET handler=Api.feed />
+    <Endpoint name=Later path="/later" method_=`GET handler=Api.later />
     <Action name=Clear_feed path="/feed.xml" method_=`DELETE handler=Api.clear
       cache=Immutable />
     <Route path="/old" redirect=(Permanent "/") />

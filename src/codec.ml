@@ -87,7 +87,7 @@ let async c : 'a Async.t t =
         let assoc extra : Json.t = `Assoc (("$async", `String id) :: extra) in
         match Async.status j with
         | Async.Done v -> assoc [ ("ok", v) ]
-        | Async.Failed m -> assoc [ ("error", `String m) ]
+        | Async.Failed m -> assoc [ ("error", `String (async_error id m)) ]
         | Async.Pending -> (
             match !current_session with
             | Some s when streaming ->

@@ -46,6 +46,36 @@ end
 
 module H = Server.Make (Test_adapter)
 
+let held_writes : (string * (unit -> unit)) list ref = ref []
+let stream_ended = ref false
+let late_writes = ref 0
+
+module Held_adapter = struct
+  include Test_adapter
+
+  type response = { reply : reply; ended : unit Async.t }
+
+  let respond (r : Server.http_response) =
+    match r.body with
+    | Server.String s ->
+        Async.resolved
+          { reply = { status = r.status; headers = r.headers; body = s }; ended = Async.resolved () }
+    | Server.Stream f ->
+        let ended =
+          f (fun s ->
+              if !stream_ended then incr late_writes;
+              let a, resolve, _ = Async.make () in
+              held_writes := !held_writes @ [ (s, fun () -> resolve ()) ];
+              a)
+        in
+        Async.on_settled ended (fun _ -> stream_ended := true);
+        Async.resolved { reply = { status = r.status; headers = r.headers; body = "" }; ended }
+
+  let file _ ~root:_ ~path:_ ~headers:_ = assert false
+end
+
+module Held = Server.Make (Held_adapter)
+
 let modules =
   Server.modules ~dir:"js" ~entry:"./app/main.js" ~manifest:{|{"A":"./a.js"}|}
     ~packages:[ "pkg" ]
@@ -104,6 +134,27 @@ let check_true msg b = Alcotest.(check bool) msg true b
 
 let assets =
   [
+    ( "HEAD answers have no body",
+      fun () ->
+        List.iter
+          (fun (target, status) ->
+            let r = get ~meth:`HEAD target in
+            check_status r status;
+            Alcotest.(check string) ("no body for " ^ target) "" r.body)
+          [ ("/_yuka/%2e%2e/x", 404); ("/_yuka/action/x", 405); ("/team/a/rename", 405); ("/nowhere", 404) ] );
+    ( "a public prefix with no segment is rejected",
+      fun () ->
+        List.iter
+          (fun prefix ->
+            match Server.config ~public:[ (prefix, "pub") ] () with
+            | _ -> Alcotest.failf "prefix %S accepted" prefix
+            | exception Invalid_argument _ -> ())
+          [ "/"; ""; "//" ] );
+    ( "a metafile without outputs is rejected",
+      fun () ->
+        match Server.bundle ~dir:"b" ~entry:"main.js" ~manifest:"{}" ~metafile:"{}" with
+        | _ -> Alcotest.fail "accepted"
+        | exception Invalid_argument m -> check_true "context" (contains m "metafile") );
     ( "asset miss is 404 no-store and never routed",
       fun () ->
         let r = get "/_yuka/nope.js" in
@@ -392,6 +443,29 @@ let guards =
 
 let loaders =
   [
+    ( "a fallback that fails still answers 500",
+      fun () ->
+        let a = call (request "/later") in
+        Server.log_error := (fun _ -> failwith "log down");
+        App.finish_slow "explode";
+        match Async.status a with
+        | Async.Done r ->
+            check_status r 500;
+            Alcotest.(check string) "plain" "Internal Server Error" r.body
+        | _ -> Alcotest.fail "the request hangs" );
+    ( "loader-free layers are built once",
+      fun () ->
+        let first_layer route =
+          match Cycle_server.Routes_server.resolve (request "/") route with
+          | Server.Page { load; _ } -> (
+              match Async.status (load ()) with
+              | Async.Done (Ok plan) -> List.hd plan.layers
+              | _ -> Alcotest.fail "no plan")
+          | Server.Handler _ -> Alcotest.fail "not a page"
+        in
+        let a = first_layer Cycle_shared.Routes.Plain in
+        let b = first_layer Cycle_shared.Routes.Home in
+        check_true "same value" (a == b) );
     ( "loaders start before either resolves",
       fun () ->
         let a = call (request "/team/wait/1") in
@@ -430,11 +504,76 @@ let loaders =
 
 let render =
   [
+    ( "a failed render waits for the writes in flight",
+      fun () ->
+        held_writes := [];
+        let a = Held.handler config Cycle_server.Routes_server.app (request "/slow") in
+        let ended =
+          match Async.status a with
+          | Async.Done r ->
+              check_status r.Held_adapter.reply 200;
+              r.ended
+          | _ -> Alcotest.fail "no response"
+        in
+        App.finish_slow "explode";
+        Alcotest.(check int) "one write held" 1 (List.length !held_writes);
+        check_true "not ended while a write is held" (Async.status ended = Async.Pending);
+        List.iter (fun (_, resolve) -> resolve ()) !held_writes;
+        check_true "ended" (Async.status ended = Async.Done ());
+        Alcotest.(check int) "one log" 1 (List.length !logged) );
+    ( "a failed render writes nothing after the stream ended",
+      fun () ->
+        held_writes := [];
+        stream_ended := false;
+        late_writes := 0;
+        let a = Held.handler config Cycle_server.Routes_server.app (request "/twice") in
+        let ended =
+          match Async.status a with
+          | Async.Done r -> r.Held_adapter.ended
+          | _ -> Alcotest.fail "no response"
+        in
+        App.finish_slow "ready";
+        App.finish_second "explode";
+        let rec release n =
+          match !held_writes with
+          | [] -> n
+          | (_, resolve) :: rest ->
+              held_writes := rest;
+              resolve ();
+              if !held_writes <> [] then
+                check_true "not ended while a write is held" (Async.status ended = Async.Pending);
+              release (n + 1)
+        in
+        let written = release 0 in
+        Alcotest.(check int) "shell and the first fill" 2 written;
+        Alcotest.(check int) "no write after the end" 0 !late_writes;
+        check_true "ended" (Async.status ended = Async.Done ()) );
+    ( "no aria-current inside an island",
+      fun () ->
+        let r = get "/islands" in
+        Alcotest.(check int) "only the layout link" 1 (count r.body "aria-current");
+        check_true "outside the island" (index r.body "aria-current" < index r.body "<yuka-island") );
     ( "no module script without islands",
       fun () ->
         let r = get "/plain" in
         check_true "no script" (not (contains r.body "<script type=\"module\""));
         check_true "import map stays" (contains r.body "importmap") );
+    ( "0 bytes of JavaScript without islands or fills",
+      fun () ->
+        let r = get "/plain" in
+        Alcotest.(check int) "only the import map script" 1 (count r.body "<script");
+        check_true "import map" (contains r.body {|<script type="importmap">|});
+        check_true "no fill script" (not (contains r.body "__yukaFill"));
+        check_true "no preload" (not (contains r.body "modulepreload")) );
+    ( "the fill script is sent when a fill is pending",
+      fun () ->
+        let a = call (request "/slow") in
+        App.finish_slow "ready";
+        match Async.status a with
+        | Async.Done r ->
+            check_true "fill script" (contains r.body Server.fill_script);
+            check_true "before the shell" (index r.body Server.fill_script < index r.body "wait")
+        | _ -> Alcotest.fail "not done" );
     ( "one module script, before the first island",
       fun () ->
         let r = get "/islands" in

@@ -122,10 +122,8 @@ type assets = {
   immutable : string -> bool;
 }
 
-let strip_dot path = Server.normalize path
-
 let modules ~dir ~entry ~manifest ~packages =
-  let entry = strip_dot entry in
+  let entry = Server.normalize entry in
   let base =
     match String.rindex_opt entry '/' with
     | Some i -> "/_yuka/" ^ String.sub entry 0 (i + 1)
@@ -143,12 +141,13 @@ let outputs metafile =
   match Json.of_string metafile with
   | Ok (`Assoc top) -> (
       match List.assoc_opt "outputs" top with
-      | Some (`Assoc outs) -> List.map (fun (file, _) -> strip_dot file) outs
-      | _ -> [])
-  | _ -> []
+      | Some (`Assoc outs) -> List.map (fun (file, _) -> Server.normalize file) outs
+      | _ -> invalid_arg "Yuka.Server.bundle: metafile has no outputs object")
+  | Ok _ -> invalid_arg "Yuka.Server.bundle: metafile is not an object"
+  | Error m -> invalid_arg ("Yuka.Server.bundle: bad metafile JSON: " ^ m)
 
 let bundle ~dir ~entry ~manifest ~metafile =
-  let entry = strip_dot entry in
+  let entry = Server.normalize entry in
   let hashed = List.filter (fun f -> not (String.equal f entry)) (outputs metafile) in
   {
     dir;
@@ -166,12 +165,18 @@ type config = {
   timeout : float;
 }
 
-let segments_of text = List.filter (fun s -> s <> "") (String.split_on_char '/' text)
+let public_prefix (prefix, dir) =
+  match Router.split_path prefix with
+  | [] ->
+      invalid_arg
+        ("Yuka.Server.config: public prefix " ^ Printf.sprintf "%S" prefix
+       ^ " has no segment; it would hide every route")
+  | segments -> (segments, dir)
 
 let config ?assets ?(public = []) ?(styles = []) ?(head = "") ?(timeout = 10.) () =
   {
     assets;
-    public = List.map (fun (prefix, dir) -> (segments_of prefix, dir)) public;
+    public = List.map public_prefix public;
     styles;
     head;
     timeout;
@@ -187,46 +192,6 @@ type request = {
 type outcome =
   | Respond of response
   | File of { root : string; path : string; headers : (string * string) list }
-
-let hex = function
-  | '0' .. '9' as c -> Some (Char.code c - 48)
-  | 'a' .. 'f' as c -> Some (Char.code c - 87)
-  | 'A' .. 'F' as c -> Some (Char.code c - 55)
-  | _ -> None
-
-let decode ~plus text =
-  let n = String.length text in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    (match text.[!i] with
-    | '%' when !i + 2 < n -> (
-        match (hex text.[!i + 1], hex text.[!i + 2]) with
-        | Some h, Some l ->
-            Buffer.add_char b (Char.chr ((h * 16) + l));
-            i := !i + 2
-        | _ -> Buffer.add_char b '%')
-    | '+' when plus -> Buffer.add_char b ' '
-    | c -> Buffer.add_char b c);
-    incr i
-  done;
-  Buffer.contents b
-
-let cut text c =
-  match String.index_opt text c with
-  | Some i -> (String.sub text 0 i, Some (String.sub text (i + 1) (String.length text - i - 1)))
-  | None -> (text, None)
-
-let query_pairs = function
-  | None | Some "" -> []
-  | Some q ->
-      List.filter_map
-        (fun pair ->
-          if pair = "" then None
-          else
-            let k, v = cut pair '=' in
-            Some (decode ~plus:true k, decode ~plus:true (Option.value v ~default:"")))
-        (String.split_on_char '&' q)
 
 let method_name : Router.meth -> string = function
   | `GET -> "GET"
@@ -322,12 +287,16 @@ let render env ~status ~headers layers (page : page) =
       (fun body -> { status; headers; body = String (head "" ^ body ^ "</body></html>") })
       (Server.settled ?preload ?entry ~current ~timeout ~sleep:env.sleep build)
   else
-    let writer = ref (fun _ -> Async.resolved ()) in
-    let ready, attach, _ = Async.make () in
+    let early = Buffer.create 4096 in
+    let writer =
+      ref (fun text ->
+          Buffer.add_string early text;
+          Async.resolved ())
+    in
     let write text = !writer text in
     let finished =
       Server.drive ?preload ?entry ~current ~timeout ~sleep:env.sleep build
-        ~on_shell:(fun shell -> Async.bind ready (fun () -> write (head Server.fill_script ^ shell)))
+        ~on_shell:(fun ~fills shell -> write (head (if fills then Server.fill_script else "") ^ shell))
         ~on_fill:(fun id _ links html -> write (links ^ Server.fill_chunk id html))
         ~on_value:(fun id json -> write (Server.value_script id json))
     in
@@ -335,28 +304,42 @@ let render env ~status ~headers layers (page : page) =
     | Async.Failed m -> Async.failed m
     | _ ->
     let stream w =
-      writer := w;
-      attach ();
+      let flushed = w (Buffer.contents early) in
+      writer := (fun text -> Async.bind flushed (fun () -> w text));
       let result, resolve, _ = Async.make () in
       Async.on_settled finished (function
-        | Async.Done () -> Async.on_settled (w "</body></html>") (fun _ -> resolve ())
+        | Async.Done () -> Async.on_settled (write "</body></html>") (fun _ -> resolve ())
         | Async.Failed m ->
             !Server.log_error m;
-            resolve ()
+            Async.on_settled flushed (fun _ -> resolve ())
         | Async.Pending -> ());
       result
     in
     Async.resolved { status; headers; body = Stream stream }
 
-let recover a f =
+let internal_error () = plain 500 "Internal Server Error" []
+let log_quietly m = try !Server.log_error m with _ -> ()
+
+let recover_with ~last a f =
   let r, resolve, _ = Async.make () in
+  let give_up m =
+    log_quietly m;
+    resolve (last ())
+  in
   Async.on_settled a (function
     | Async.Done v -> resolve v
-    | Async.Failed m -> Async.on_settled (f m) (function Async.Done v -> resolve v | _ -> ())
+    | Async.Failed m -> (
+        match f m with
+        | b ->
+            Async.on_settled b (function
+              | Async.Done v -> resolve v
+              | Async.Failed m -> give_up m
+              | Async.Pending -> ())
+        | exception e -> give_up (Web.exn_to_string e))
     | Async.Pending -> ());
   r
 
-let internal_error () = plain 500 "Internal Server Error" []
+let recover a f = recover_with ~last:internal_error a f
 
 let error_page env (fallback : fallback) =
   let headers = html_headers env.root_headers [ no_store ] in
@@ -415,7 +398,7 @@ let valid_file_segment s =
   && not (String.exists (fun c -> c = '/' || c = '\\' || c = '\000') s)
 
 let file_path raw =
-  let parts = List.map (decode ~plus:false) raw in
+  let parts = List.map (Router.decode ~plus:false) raw in
   if parts <> [] && List.for_all valid_file_segment parts then Some (String.concat "/" parts)
   else None
 
@@ -441,7 +424,7 @@ let action (r : request) raw =
                   headers = [ ("content-type", "application/json"); no_store ];
                   body = String json;
                 })
-            (Server.handle_action ~name:(decode ~plus:false name)
+            (Server.handle_action ~name:(Router.decode ~plus:false name)
                ~content_type:(r.header "content-type") ~origin:(r.header "origin")
                ~host:(r.header "host") ~body))
   | [ _ ], _ -> reply (plain 405 "Method Not Allowed" [ ("allow", "POST") ])
@@ -454,10 +437,10 @@ let rec strip_prefix prefix parts =
   | _ -> None
 
 let route env (App a) req (r : request) ~path ~raw ~query =
-  let segments = List.map (decode ~plus:false) raw in
+  let segments = List.map (Router.decode ~plus:false) raw in
   let suffix = match query with Some q when q <> "" -> "?" ^ q | _ -> "" in
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
-  match a.find r.meth segments (query_pairs query) with
+  match a.find r.meth segments (Router.query r.target) with
   | Router.Redirect { permanent; location } ->
       reply (empty (if permanent then 308 else 307) [ ("location", location ^ suffix) ])
   | Router.Missing -> page_or_error (not_found_page env a.missing path)
@@ -506,13 +489,11 @@ let route env (App a) req (r : request) ~path ~raw ~query =
                                 else set_header no_store merged
                               else rule_cache rules merged
                             in
-                            let body = if env.head_only then String "" else resp.body in
-                            Async.resolved { resp with headers; body }))
+                            Async.resolved { resp with headers }))
                       (fail_page env a.missing))))
 
 let handle config (App a as app) ~sleep req (r : request) =
-  let without_fragment, _ = cut r.target '#' in
-  let path, query = cut without_fragment '?' in
+  let path, query = Router.split_target r.target in
   let env =
     {
       config;
@@ -524,12 +505,12 @@ let handle config (App a as app) ~sleep req (r : request) =
     }
   in
   let parts = String.split_on_char '/' path in
-  let raw = List.filter (fun s -> s <> "") parts in
+  let raw = Router.split_path path in
   let public =
     List.find_map
       (fun (prefix, dir) ->
         match strip_prefix prefix raw with
-        | Some rest when prefix <> [] -> Some (dir, rest)
+        | Some rest -> Some (dir, rest)
         | _ -> None)
       config.public
   in
@@ -560,11 +541,22 @@ let handle config (App a as app) ~sleep req (r : request) =
         else route env app req r ~path ~raw ~query
     | _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
   in
-  match run () with
-  | a -> recover a (fun m -> !Server.log_error m; reply (internal_error ()))
-  | exception e ->
-      !Server.log_error (Web.exn_to_string e);
-      reply (internal_error ())
+  let bodyless = function
+    | Respond r when env.head_only -> Respond { r with body = String "" }
+    | outcome -> outcome
+  in
+  let last () = Respond (internal_error ()) in
+  let answer =
+    match run () with
+    | a ->
+        recover_with ~last a (fun m ->
+            !Server.log_error m;
+            reply (internal_error ()))
+    | exception e ->
+        log_quietly (Web.exn_to_string e);
+        Async.resolved (last ())
+  in
+  Async.map bodyless answer
 
 type http_response = response
 

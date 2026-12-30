@@ -48,7 +48,7 @@ not_found below a loader but outside data layouts is fine
     {
       Yuka.Server.layers =
         [
-          { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+          layer_0;
         ];
       not_found = (fun target -> P.missing ~target ());
       error = Yuka.Server.default_error;
@@ -69,11 +69,13 @@ the param is bound
   > EOF
   $ grep -c '^let fallback' out.ml
   1
+  $ grep 'let layer_0' out.ml
+        let layer_0 = { Yuka.Server.key = Stdlib.String.concat "/" [ "L0"; Yuka.Router.encode team ]; wrap = (fun children -> L.team ~children ()) } in
   $ grep -A 8 'fallback = {' out.ml
             fallback = {
               Yuka.Server.layers =
                 [
-                  { Yuka.Server.key = Stdlib.String.concat "/" [ "L0"; Yuka.Router.encode team ]; wrap = (fun children -> L.team ~children ()) };
+                  layer_0;
                 ];
               not_found = (fun target -> NF.page ~target ());
               error = Yuka.Server.default_error;

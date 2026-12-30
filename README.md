@@ -262,7 +262,8 @@ route start together.
 nodes, 405 with `Allow`, `OPTIONS`, guards, loaders, then the page. A server
 implements `Yuka.Server.ADAPTER` (request fields, `respond`, `file`, its
 promise type) and gets a handler from `Yuka.Server.Make`. The page has no
-module script unless it has an island. Each layout's children are inside
+module script unless it has an island, and no inline script unless an
+`Await` is still pending when the shell is sent. Each layout's children are inside
 `<yuka-outlet data-k="KEY" style="display:contents">`, and a link to the
 current path gets `aria-current="page"`.
 

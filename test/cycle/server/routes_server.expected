@@ -16,11 +16,14 @@ let rules_3 =
 let rules_4 =
   Yuka.Server.rules ~headers:[ [("x-frame-options", "DENY"); ("x-a", "root")] ] ~cache:(Immutable) ~prerender:false ()
 
+let layer_0 : Yuka.Server.layer =
+  { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) }
+
 let fallback_0 : Yuka.Server.fallback =
   {
     Yuka.Server.layers =
       [
-        { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+        layer_0;
       ];
     not_found = (fun target -> Pages.not_found ~target ());
     error = (fun status -> Pages.error ~status ());
@@ -41,7 +44,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.home ();
                    }));
@@ -59,7 +62,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.plain ();
                    }));
@@ -77,7 +80,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.islands ();
                    }));
@@ -95,9 +98,27 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.slow ();
+                   }));
+        }
+  | Cycle_shared.Routes.Twice ->
+      Yuka.Server.Page
+        {
+          rules = rules_0;
+          guards = [];
+          fallback = fallback_0;
+          load =
+            (fun () ->
+              Yuka.Async.resolved
+                (Stdlib.Ok
+                   {
+                     Yuka.Server.layers =
+                       [
+                         layer_0;
+                       ];
+                     page = Pages.twice ();
                    }));
         }
   | Cycle_shared.Routes.Broken ->
@@ -113,7 +134,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.broken ();
                    }));
@@ -133,7 +154,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.boom ~exploding ();
                    })));
@@ -155,7 +176,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                          { Yuka.Server.key = Stdlib.String.concat "/" [ "L1"; Yuka.Router.encode (Params.Team.to_string team) ]; wrap = (fun children -> Layouts.team ~squad ~children ()) };
                        ];
                      page = Pages.member ~team ~user ~squad ~profile ();
@@ -190,7 +211,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
+                         layer_0;
                        ];
                      page = Pages.plain ();
                    }));
@@ -204,6 +225,7 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
           run = (fun () -> Api.asset req);
         }
   | Cycle_shared.Routes.Org_item { org; n } ->
+      let layer_2 = { Yuka.Server.key = Stdlib.String.concat "/" [ "L2"; Yuka.Router.encode org ]; wrap = (fun children -> Layouts.org ~children ()) } in
       Yuka.Server.Page
         {
           rules = rules_0;
@@ -211,8 +233,8 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
           fallback = {
             Yuka.Server.layers =
               [
-                { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
-                { Yuka.Server.key = Stdlib.String.concat "/" [ "L2"; Yuka.Router.encode org ]; wrap = (fun children -> Layouts.org ~children ()) };
+                layer_0;
+                layer_2;
               ];
             not_found = (fun target -> Pages.org_missing ~target ());
             error = (fun status -> Pages.error ~status ());
@@ -226,8 +248,8 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
                    {
                      Yuka.Server.layers =
                        [
-                         { Yuka.Server.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) };
-                         { Yuka.Server.key = Stdlib.String.concat "/" [ "L2"; Yuka.Router.encode org ]; wrap = (fun children -> Layouts.org ~children ()) };
+                         layer_0;
+                         layer_2;
                        ];
                      page = Pages.org_item ~org ~n ~org_item ();
                    })));
@@ -240,6 +262,14 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
           guards = [];
           run = (fun () -> Api.feed req);
         }
+  | Cycle_shared.Routes.Later ->
+      Yuka.Server.Handler
+        {
+          rules = rules_0;
+          same_origin = false;
+          guards = [];
+          run = (fun () -> Api.later req);
+        }
   | Cycle_shared.Routes.Clear_feed ->
       Yuka.Server.Handler
         {
@@ -250,6 +280,6 @@ let resolve req (route : Cycle_shared.Routes.t) : Yuka.Server.target =
         }
 
 let app =
-  Yuka.Server.app ~build:"120acee827013c2b15fe4da30d15d5dc"
+  Yuka.Server.app ~build:"126e3e13bd2c2f07f3a73f5272438ce2"
     ~headers:([("x-frame-options", "DENY"); ("x-a", "root")])
     ~find:Cycle_shared.Routes.find ~resolve ~missing:fallback_0

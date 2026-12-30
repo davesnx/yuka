@@ -35,10 +35,18 @@ let finish_slow v =
   let _, resolve, _ = !slow_state in
   resolve v
 
+let second_state : (string Async.t * (string -> unit) * (string -> unit)) ref =
+  ref (Async.make ())
+
+let finish_second v =
+  let _, resolve, _ = !second_state in
+  resolve v
+
 let reset () =
   events := [];
   waiting := [];
-  slow_state := Async.make ()
+  slow_state := Async.make ();
+  second_state := Async.make ()
 
 let el tag ?(attrs = []) children =
   Yuka.lower tag (List.map (fun (k, v) -> Yuka.attr k v) attrs) children
@@ -54,6 +62,7 @@ module Layouts = struct
             el "a" ~attrs:[ ("href", "/plain") ] [ text "plain" ];
             el "a" ~attrs:[ ("href", "/plain?x=1") ] [ text "plain x" ];
             el "a" ~attrs:[ ("href", "/") ] [ text "home" ];
+            el "a" ~attrs:[ ("href", "/islands") ] [ text "islands" ];
           ];
         children;
       ]
@@ -73,7 +82,8 @@ module Pages = struct
   let plain () = Server.page ~title:"Plain" (fun () -> el "p" [ text "plain" ])
 
   let island name =
-    Yuka.Client.island ~name ~props:`Null (fun () -> el "button" [ text name ])
+    Yuka.Client.island ~name ~props:`Null (fun () ->
+        el "button" [ el "a" ~attrs:[ ("href", "/islands") ] [ text name ] ])
 
   let islands () =
     Server.page ~title:"Islands" (fun () ->
@@ -85,6 +95,16 @@ module Pages = struct
           ~failed:(fun _ -> failwith "timeout secret")
           ~children:(fun v -> if v = "explode" then failwith "fill secret" else text v)
           ())
+
+  let twice () =
+    let await async =
+      Yuka.Await.make ~async ~loading:(text "wait")
+        ~failed:(fun _ -> failwith "timeout secret")
+        ~children:(fun v -> if v = "explode" then failwith "fill secret" else text v)
+        ()
+    in
+    let first, _, _ = !slow_state and second, _, _ = !second_state in
+    Server.page ~title:"Twice" (fun () -> el "main" [ await first; await second ])
 
   let broken () = Server.page ~title:"Broken" (fun () -> failwith "shell secret")
   let boom ~exploding () = Server.page (fun () -> text exploding)
@@ -164,6 +184,10 @@ module Api = struct
     Server.text
       ~headers:[ ("Cache-Control", "no-cache"); ("X-Frame-Options", "SAMEORIGIN") ]
       "feed"
+
+  let later _req =
+    Async.bind (slow ()) (fun v ->
+        if v = "explode" then Async.failed "handler secret" else Server.text v)
 
   let clear _req = Server.text "cleared"
   let asset _req = Server.text "asset"
