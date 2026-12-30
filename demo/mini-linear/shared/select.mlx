@@ -183,7 +183,7 @@ module Popup = struct
         if Yuka.State.get ctx.opened then
           Yuka.fragment
             [
-              <div class_=Css.backdrop
+              <div class_=Css.backdrop aria_hidden=true
                 on_click=(fun event ->
                   Yuka.Event.stop_propagation event;
                   ctx.close ~refocus:false) />;

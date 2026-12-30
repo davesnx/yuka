@@ -7,6 +7,18 @@ val with_owner : (unit -> 'a) -> 'a * (unit -> unit)
     so call the returned function yourself. An exception in an effect of the
     new owner goes to the same {!Catch} or island as the current owner. *)
 
+val owner_debug_name : string -> unit
+(** [owner_debug_name name] gives a name to the current owner: that of the
+    {!with_owner} body, effect, hole, list row, island or {!render} tree
+    that calls it. A component has no owner of its own, so a call in a
+    component body names the owner around the component. A dev message
+    about a named effect or State gives the names of its owners, from the
+    outside in, as [effect `save` in `Page` > `Editor` raised an
+    exception]. Outside an owner it does nothing. In a production bundle
+    (see {!render}) it does nothing and the name is not kept. *)
+
+module Dev = Dev_api
+
 module State = State
 
 val batch : (unit -> 'a) -> 'a
@@ -21,71 +33,7 @@ val batch : (unit -> 'a) -> 'a
     raises, its writes still update the DOM, then its exception and any
     exception of the update go to the {!Catch} or island around it. *)
 
-module Effect : sig
-  val after : ?cleanup:('r -> unit) -> (unit -> 'r) -> unit
-  (** Runs the body after the DOM is up to date, and again after each change
-      of a State it read with [State.get]. Use it for code that reads or
-      changes the DOM, and for most other effects. The first run waits for the
-      end of the current {!batch} or update; {!render}, hydration and the
-      creation of a list row run in one, so the first run of an effect created
-      in a component finds the elements of the component in the document.
-      Outside a batch or an update, as at the top level of {!with_owner}, the first
-      run is at once. A later run comes after the holes, the attributes, the
-      lists and the {!before} effects that the same change runs. An effect
-      whose owner is disposed before its first run never runs.
-
-      During a server render it does nothing: the body and [cleanup] do not
-      run. Before each re-run and when its owner is disposed, [cleanup]
-      receives the result of the previous run, and effects created inside the
-      previous run are disposed. [cleanup] is not tracked: [State.get] in it
-      gives the current value, and a change of that State runs nothing
-      again. Inside a {!Catch} or an island, an exception
-      in the body, or in a cleanup that runs during a State change or an
-      event handler, goes to that boundary. A cleanup that raises when its
-      owner is disposed by a direct call (the function returned by {!with_owner},
-      or {!stop}) raises to that caller. Elsewhere, an exception in one
-      effect does not stop other effects; the first one is raised again after
-      all pending effects ran. If effects and memos keep changing States they
-      read for more than 100 update rounds, the pending work is dropped and
-      [Failure] is raised.
-
-      An effect whose run raised is not stopped: it runs again at the next
-      change of a State or a memo that it read, also one that it read in an
-      earlier run and did not reach in the run that raised.
-
-      An effect belongs to the component, the effect or the {!with_owner}
-      that creates it. One created in an event handler or a {!batch} with no
-      owner never stops: in a dev build, the browser console shows a warning
-      when it reads a State or has a [cleanup]. An effect with no owner
-      outside a batch, as at the top level of a module or in a timer, also
-      never stops, with no warning. *)
-
-  val before : ?cleanup:('r -> unit) -> (unit -> 'r) -> unit
-  (** As {!after}, with other timing. The first run is at once, in the
-      component body, before the elements of the component exist. A later run
-      comes in the same round as the holes, attributes and lists of the same
-      change, before the {!after} effects. Use it to compute a value that
-      the markup of the component needs.
-
-      The order in that round: an effect or a hole created inside another
-      effect or hole runs after it. Among the others, one that reads a memo
-      runs after one that reads only States, and then the one created last
-      runs first. The holes of a component are created after the effects of
-      its body, and the effects of a child component after those of its
-      parent. So a later run can come after a hole of the same component,
-      and after a [before] effect of a child component: do not use it to
-      read the DOM before a change.
-
-      An exception in the first run, outside a {!Catch} or an island, stops
-      the effect and is raised to the caller. *)
-
-  val on_change :
-    ?equal:('a -> 'a -> bool) -> ('a, _) State.signal -> (prev:'a -> next:'a -> unit) -> unit
-  (** Calls the function when the value changes, with the previous and the
-      next value, with the timing of {!after}: the DOM is up to date. Not
-      called for the value at creation, and never during a server render.
-      Default [equal]: as in {!State.make}. *)
-end
+module Effect = Effect_api
 
 type trigger = [ `Idle | `Visible | `Interaction ]
 (** An event that starts an island: the browser is idle, the island is
@@ -143,9 +91,11 @@ module Json : sig
       error. *)
 end
 
-module Async = Async
+module Async = Async_api
 
 module Codec = Codec
+
+module Locale = Locale
 
 type server
 (** The kind of an element that only the server prints. *)
@@ -215,6 +165,29 @@ val attr : string -> string -> 'kind attribute
     or [=] raises [Invalid_argument] (in the browser here, on the server
     when printed). *)
 
+val view_transition : (unit -> unit) -> unit
+(** [view_transition body] runs [body] in a {!batch} inside
+    [document.startViewTransition], so the browser animates from the old
+    page to the page that the writes of [body] make. [body] runs later, when
+    the browser calls it, not before [view_transition] returns. An exception
+    of [body] is thrown again in a task, as an uncaught error, and does not
+    go to a {!Catch} or island. Where [document.startViewTransition] does not
+    exist, and on the server, [view_transition body] is [batch body]: [body]
+    runs at once and its exception goes to the caller.
+
+    Give each element that must move on its own a name with
+    {!view_transition_name}, for example each row of a list that a sort
+    changes. *)
+
+val view_transition_name : string -> string
+(** [view_transition_name name] is ["view-transition-name:" ^ name], a
+    declaration for a [style] attribute:
+    [<li style=(Yuka.view_transition_name ("row-" ^ id))>]. Join it with
+    other declarations with [";"]. When two elements on the page have the
+    same name, the browser skips the transition and only applies the
+    update. [name] starts with a letter or [_], and the other characters
+    are letters, digits, [_] or [-], else [Invalid_argument]. *)
+
 val hole : (unit -> client element) -> client element
 (** A part that changes after the first render. The function runs once; it
     runs again when a State it read changes, and its output replaces the old
@@ -224,6 +197,21 @@ val hole_attr : string -> (unit -> string option) -> client attribute
 (** An attribute whose value changes. [None] removes the attribute. On the
     client, [value], [checked] and [selected] are set as properties. A URL
     attribute gets the check of {!attr} on each value. *)
+
+val prop : string -> 'a Codec.t -> (unit -> 'a) -> client attribute
+(** [prop name codec f]: a JavaScript property of the element, not an
+    attribute. In the browser, Yuka sets [element.name] to the JSON value
+    of [f ()], written with [codec] (an object, an array, a string, a
+    number, a boolean or [null]). It sets the property when it mounts or
+    hydrates the element, and again when a State that [f] reads changes.
+    Each change sets a new value. The server prints nothing for it and does
+    not call [f].
+
+    Use it in the attributes of {!val-element}. A [name] that {!attr}
+    refuses, [innerHTML] or [outerHTML] (any case) raises
+    [Invalid_argument]. On an element with no [-] in its tag, a URL name of
+    {!attr} (as [href] or [src]), [srcdoc] of [iframe] and [href] of [base]
+    raise [Invalid_argument] when the element mounts. *)
 
 val with_unique_id : (string -> 'k element) -> 'k element
 (** [with_unique_id (fun id -> element)]: [element] with an [id] for [for],
@@ -254,7 +242,7 @@ val with_unique_id : (string -> 'k element) -> 'k element
 module Await : sig
   val make :
     async:'a Async.t ->
-    loading:'k element ->
+    ?loading:'k element ->
     ?failed:(string -> 'k element) ->
     ?blocking:[ `Yes | `No | `Timeout of float ] ->
     children:('a -> 'k element) ->
@@ -291,8 +279,16 @@ module Await : sig
       browser shows that view in place of [loading], on a first load
       and on a client navigation, and an async value of an island that did
       not come fails with ["broken"]. If [failed] raises, the view is
-      empty. *)
+      empty.
+
+      With no [loading], the value joins the nearest {!Pending} above it:
+      the [Pending] shows its fallback, or keeps its old view, until this
+      value is settled too. With no [loading] and no [Pending] above, the
+      [Await] shows nothing until the value is settled, and a dev build
+      writes a console error. *)
 end
+
+module Pending = Pending
 
 module Catch : sig
   val make :
@@ -403,6 +399,7 @@ module Show : sig
     status:(unit -> 'a Status.t) ->
     loading:'k element ->
     ?failed:(Status.error -> 'k element) ->
+    ?exit:(Web.DOM.element -> unit Async.t) ->
     children:('a -> 'k element) ->
     unit ->
     'k element
@@ -411,20 +408,48 @@ module Show : sig
       [children data], so data stays on screen while it loads again; [Idle]
       and [Loading None] show [loading]; [Failed] shows [failed error]
       (default: nothing). The children render again only when the data
-      changes, by the default equality of {!State.make}. *)
+      changes, by the default equality of {!State.make}.
+
+      With [exit] (see {!each}), the old content stays until its [Async]
+      settles, and the new content shows at once, after it. *)
 end
 
 val on : string -> (Event.t -> unit) -> client attribute
-(** [on "click" handler]. *)
+(** [on "click" handler]. One listener on the document for each event name
+    runs the handlers from the target to the outer elements. Only [focus],
+    [blur], [mouseenter], [mouseleave], [load], [error] and [scroll] listen
+    on the element. An event that does not bubble, such as a [CustomEvent]
+    with no [bubbles: true], does not get to the document: use
+    {!on_element} for it. *)
 
-val each : 'a State.List.t -> ('a State.t -> client element) -> client element
+val on_element : string -> (Event.t -> unit) -> client attribute
+(** [on_element "card-select" handler] listens on the element, for an
+    event that does not bubble. When the event bubbles, the handler runs
+    before the {!on} handlers of the outer elements, and
+    {!Event.stop_propagation} stops them. It also runs before the {!on}
+    handlers of the elements inside it, since those run when the event
+    gets to the document, and its {!Event.stop_propagation} stops them
+    too. *)
+
+val each :
+  ?exit:(Web.DOM.element -> unit Async.t) -> 'a State.List.t -> ('a State.t -> client element) -> client element
 (** [each todos (fun todo -> ...)] gives each row its writable State.
     Read it in markup with [State.get] and edit it with [State.set] or
     [State.update]. An edit runs only the item's readers. A move keeps
-    the row's DOM nodes and effects. *)
+    the row's DOM nodes and effects.
+
+    With [exit], a removed row stays on the page for an exit animation: the
+    browser calls [exit] with the element of the row and removes the row when
+    the [Async] settles, as [Done] or [Failed]. Until then the row is live:
+    its holes and handlers work. Only a row of one element waits; a row of
+    more than one node goes at once. An exception in [exit] removes the row at
+    once. An item that comes back with the same key during its exit gets a new
+    row. When the list itself goes away, its rows go at once. The server does
+    not call [exit]. *)
 
 val each_array :
   ?equal:('a -> 'a -> bool) ->
+  ?exit:(Web.DOM.element -> unit Async.t) ->
   key:('a -> string) ->
   (unit -> 'a array) ->
   ('a -> client element) ->
@@ -438,7 +463,7 @@ val each_array :
     while it renders: it keeps the items, not the array, so a later write
     into that array changes nothing on the page. To show a change, give a
     new array ({!State.set} with the same array is no change). For a list,
-    [fun () -> Array.of_list (State.get items)]. *)
+    [fun () -> Array.of_list (State.get items)]. [exit] is as in {!each}. *)
 
 type stylesheet
 (** A CSS file of a module, made by [module Css = [%yuka.css "file.css"]].
@@ -452,6 +477,32 @@ val use_css : stylesheet -> 'k element -> 'k element
     [<yuka-island>]. In the browser, a [link] is added to [<head>] if the
     document has none for this sheet. The ppx calls it in every function
     named [make] that comes after [[%yuka.css]] in the same file. *)
+
+module Image : sig
+  type t = { src : string; width : int; height : int; srcset : (string * int) list }
+  (** An image file. [src] is its URL, [width] and [height] its size in
+      pixels, and [srcset] each copy of it (URL and width in pixels, the
+      file itself included), from the smallest. The generator
+      [yuka assets] writes one value per file of a directory. *)
+end
+
+module Img : sig
+  val make :
+    src:Image.t ->
+    alt:string ->
+    ?sizes:string ->
+    ?loading:[ `Lazy | `Eager ] ->
+    ?class_:string ->
+    unit ->
+    'k element
+  (** [<Yuka.Img src=Images.hero alt="..." />]: an [<img>] with [src],
+      [alt], [width] and [height] of the image, with the base path in each
+      URL (the browser keeps the space
+      before the file loads), [srcset] when [src.srcset] is not empty,
+      [sizes], [loading] (default [`Lazy]) and [decoding="async"]. [alt] is
+      required: give [alt=""] for an image that only decorates. Use
+      [loading=`Eager] for an image that is visible when the page opens. *)
+end
 
 module Client : sig
   type registry
@@ -601,6 +652,11 @@ end
 module Live = Live
 
 module Form = Form
+
+module Runtime_form_upload = Upload
+(** [make limits]: the file fields of a form, each with its [max_bytes].
+    A module alias, so that only the code of a form with a file field
+    loads the browser upload code. *)
 
 module Browser = Browser
 
@@ -756,9 +812,11 @@ val runtime_registry :
     as with [~navigation:false]. *)
 
 val runtime_form_fields :
+  ?uploads:Runtime_form_upload.t ->
   names:('f * string) list ->
   decode:('f runtime_form_decoding -> ('i, 'f Form.errors) result) ->
   encode:('i -> (string * string) list) ->
+  unit ->
   ('i, 'f) Form.t
 
 val runtime_form_field : 'f runtime_form_decoding -> 'f -> string -> 'a Form.field_kind -> 'a option
@@ -802,23 +860,38 @@ module Private : sig
         key : 'a -> string;
         equal : 'a -> 'a -> bool;
         render : 'a -> node;
+        exit : (Web.DOM.element -> unit Async.t) option;
       }
         -> node
     | Catch of {
         children : unit -> node;
         fallback : error:string -> reset:(unit -> unit) -> node;
-        client : Obj.t option -> node;
+        client : Obj.t -> node;
       }
     | Provide of {
         add : env -> env;
         children : unit -> node;
-        client : Obj.t option -> node;
+        client : Obj.t -> node;
+        pending : pending_region option;
       }
+
+  and pending_region = { fallback : node; build : env -> boundary * env * node }
+
+  and boundary = {
+    bind : env -> env;
+    built : unit -> unit;
+    idle : unit -> bool;
+    on_idle : (unit -> unit) -> unit;
+    on_switch : (unit -> unit) -> unit;
+    reveal : unit -> unit;
+    mark : unit -> unit -> bool;
+  }
 
   and attr =
     | Static of string * string
     | Dynamic of string * (unit -> string option)
     | Handler of string * (Event.t -> unit)
+    | Element_handler of string * (Event.t -> unit)
 
   and template = runtime_template
   and part = Child of node | Attribute of attr | No_attribute
@@ -887,10 +960,11 @@ module Private : sig
     state:(unit -> string) -> sleep:(float -> unit Async.t) -> (string -> unit Async.t) -> unit Async.t
   (** The body of [/_yuka/dev] for a state function (tests). *)
 
-  val dev_script : ?base:string -> string -> string
+  val dev_script : ?base:string -> ?islands:string list -> string -> string
   (** The script that a page gets with [Server.config ~dev:true], for the
-      state JSON given (tests). [base] (default [""]) is the base of the
-      config: the script listens on [base/_yuka/dev]. *)
+      state JSON given and the URLs of the island modules (tests). [base]
+      (default [""]) is the base of the config: the script listens on
+      [base/_yuka/dev]. *)
 
   val element : node -> 'kind element
 
@@ -926,6 +1000,9 @@ module Private : sig
       it puts each such template that is left in place of the [loading]
       content of its [await], and fails each async value that did not come
       with ["broken"]. *)
+
+  val fill_script_with : string option -> string
+  (** {!fill_script} with [nonce="N"] for [Some N]. *)
 
   type session
   (** One server render. Counts ids and collects pending parts. *)
@@ -1371,12 +1448,16 @@ val render :
     [Yuka-Outlet: KEY] answer it stops only the islands inside that outlet
     (and aborts their action calls), replaces its content, sets
     [document.title] from [Yuka-Title] (the raw value if it does not
-    decode), and sets [aria-current="page"] on the links outside the outlet
+    decode), sets the [<html>] attributes from [Yuka-Html] and the head
+    tags with [data-yuka-head] from the [<template data-yuka-head>] of the
+    answer (see [Server.page]), and sets [aria-current="page"] on the links outside the outlet
     and outside islands whose [href] is the new path and that have no
     [aria-current], removing it from the others that have [page]; islands
     outside the outlet keep running. If that outlet is not on the page, it
     does [location.assign]. Without [Yuka-Outlet] it stops every island and
-    replaces [<body>] and [document.title] with those of the response. Then it starts
+    replaces [<body>], [document.title] and the head tags with
+    [data-yuka-head] with those of the response and sets the attributes
+    of its [<html>]. Then it starts
     the new islands, pushes a history entry (after the page loaded; when
     the new URL without its fragment is the URL shown, it replaces the
     current entry) and scrolls to the fragment or to the top. It then writes the new
@@ -1538,7 +1619,7 @@ module Server : sig
       - [/_yuka/csrf]: a fresh CSRF token for the live socket.
       - [/_yuka/css/FILE]: the sheets of [[%yuka.css]] (when [config] has
         [css]).
-      - [/_yuka/dev]: the dev reload events (when [config] has [~dev:true]).
+      - [/_yuka/dev]: the dev events (when [config] has [~dev:true]).
       - [/_yuka/live]: the WebSocket of {!Yuka.Live}.
       - [/_yuka/app/FILE]: the client JavaScript of [assets].
 
@@ -1604,6 +1685,28 @@ module Server : sig
         [Error `Too_large], also when an earlier call with a larger limit
         read it. After a call gave [Error `Too_large], each later call gives
         [Error `Too_large] too, because the read stopped at that limit. *)
+
+    val add_header : request -> string * string -> unit
+    (** [add_header request (name, value)] adds a header to the answer of
+        the request, from a guard, a loader, an action, a form action or a
+        handler. With {!Cookie.set}, it sets a cookie there.
+
+        - The header replaces one of the same name that the rules or the
+          handler gave. A [set-cookie] is always added, and a [vary] is
+          joined with the [vary] of the answer.
+        - An answer with a [set-cookie] from here gets
+          [cache-control: private, no-store], unless its [cache-control]
+          already has [private] or [no-store].
+        - A [cache-control] from here does not replace one with [no-store]
+          or [private] that Yuka gave, for example to a page that uses
+          live data or to an error page. A shared one ([public] or
+          [s-maxage]) on a page that renders a [Live.make] becomes
+          [private, no-store].
+        - A {!keep} rule does not keep a page whose loader or render calls
+          this. A guard runs for each request, so it can call it.
+        - After the head of the answer was sent (in the content of a
+          streamed [Await]), it logs a warning and adds nothing. A request
+          of {!Testing.request} ignores it. *)
 
     val json :
       ?limit:int ->
@@ -1676,6 +1779,20 @@ module Server : sig
         On the server, [Action.call] during a render gets the rendered
         request; outside a request it gets a request with no header and no
         session. *)
+
+    val invalidate : request -> ?input:'i -> ('i, _, [ `Query ]) Action.t -> unit
+    (** [invalidate request ~input query], in an implementation, says that
+        the action changed the answer of [query] for [input]; without
+        [~input], for every input. It is the server side of
+        {!Remote.invalidate}: the answer of the action names the query
+        ([{"ok": output, "invalidate": [[name, input]]}]), and in the
+        browser the mounted {!Remote.make} uses of it send the query again,
+        one request for each input. The island that calls the action does
+        not need to know which queries show the data. It also drops the
+        {!keep} pages whose render ran the query, at once, so call it
+        after the change is written, and before the [Async] of the
+        implementation is done. A query that a loader calls is not seen: use
+        {!revalidate} for the pages of that loader. A failed action sends nothing to the browser. *)
 
     val reject : string -> 'a Async.t
     (** A failed [Async] that refuses the input: the action call answers
@@ -1846,9 +1963,15 @@ module Server : sig
         [Error], a decode error or {!Action.reject}. The form field
         [_yuka_action] names the action, so a post to any [GET] page can run
         any form action: the function checks permissions itself, as for
-        {!Action.implement}. Only [application/x-www-form-urlencoded] posts
-        reach a form action; a [multipart/form-data] post (a file input) is
-        a 405. The 303, 403 and 413 carry the page's rule headers. A
+        {!Action.implement}. [application/x-www-form-urlencoded] and
+        [multipart/form-data] posts reach a form action; another type is a
+        405. A [multipart/form-data] body (a form with a {!Yuka.Form.file}
+        field) can be 1 MiB plus the largest sum of the [max_bytes] of the
+        file fields of a registered form; the cycle stops to read at that
+        limit (413), and a part that does not parse is a 400. A file over
+        its [max_bytes] is a field error (422). The island path also takes
+        a [multipart/form-data] post of a form action, with the same limit,
+        and answers JSON. The 303, 403 and 413 carry the page's rule headers. A
         [redirect output] that is not a path ([/x], not [//x]) or an [http:] or
         [https:] URL of the request [Host] or of [config ~origins] (the
         island answer too), or that holds a control character (below space,
@@ -1885,13 +2008,79 @@ module Server : sig
         (** The error page, status 500. The message goes to [log],
             never to the page. *)
 
-  type page
-  (** What a page function returns: a title, extra head HTML and the body. *)
+  (** The head tags of a page that Yuka owns: title, description, robots,
+      canonical, alternates, Open Graph, Twitter and JSON-LD. A page gives
+      one with [page ~head]; a [~head] attachment of [Router.make] or
+      [Router.group] in [Routes.ml] gives the defaults of the routes below
+      it. *)
+  module Head : sig
+    type t
 
-  val page : ?title:string -> ?head:string -> (unit -> server element) -> page
+    val make :
+      ?title:string ->
+      ?description:string ->
+      ?canonical:string ->
+      ?robots:string ->
+      ?og:(string * string) list ->
+      ?twitter:(string * string) list ->
+      ?alternates:(string * string) list ->
+      ?json_ld:Json.t list ->
+      unit ->
+      t
+    (** Each value is escaped when it is printed. In this order:
+        - [description], [robots]: [<meta name="description" content="...">].
+        - [canonical]: [<link rel="canonical" href="...">].
+        - [alternates]: [(hreflang, href)] pairs,
+          [<link rel="alternate" hreflang="..." href="...">].
+        - [og]: [("title", "Post")] gives
+          [<meta property="og:title" content="Post">].
+        - [twitter]: [("card", "summary")] gives
+          [<meta name="twitter:card" content="summary">].
+        - [json_ld]: one [<script type="application/ld+json">] for each
+          value, with [<] written as [\u003c].
+
+        Each tag has the attribute [data-yuka-head]. [title] is the
+        [<title>].
+
+        A head below replaces the one above it, from the root to the
+        page: [title], [description], [canonical] and [robots] replace the
+        value above when they are given. In [og], [twitter] and
+        [alternates], a name replaces all the pairs of that name above; a
+        name repeated in one list is kept (two [og:image]). [json_ld] adds
+        to the values above. *)
+  end
+
+  type page
+  (** What a page function returns: its head, the [<html>] attributes
+      and the body. *)
+
+  val page :
+    ?title:string ->
+    ?lang:string ->
+    ?html_attributes:(string * string) list ->
+    ?head:Head.t ->
+    (unit -> server element) ->
+    page
   (** [page ~title body]. The cycle calls [body] when it renders, for
-      [HEAD] too (to send the length of the [GET] answer). [head] is raw
-      HTML added to the document head. *)
+      [HEAD] too (to send the length of the [GET] answer). [title]
+      replaces the title of [head]. The tags of [head], merged with the
+      [~head] attachments of the route (see {!Head.make}), come after
+      [<meta name="viewport" content="width=device-width, initial-scale=1">],
+      which every document has, and after the [head] of {!config}.
+
+      A client navigation replaces the tags with [data-yuka-head] in
+      [<head>] with those of the new page: from the new document, or, for
+      an outlet answer, from a [<template data-yuka-head>] at the start of
+      the answer. An overlay answer does not change them.
+
+      [lang] and [html_attributes] are the attributes of [<html>], in this
+      order: [page ~lang:"es" ~html_attributes:[ ("class", "dark") ]]
+      prints [<html lang="es" class="dark">]. The values are escaped. An
+      attribute name that is not valid raises [Invalid_argument], and the
+      page is the error page. A client navigation sets these attributes on
+      the [<html>] of the page, from the new document or, for an outlet
+      answer, from the header [Yuka-Html]. It does not remove an attribute
+      that the new page does not give: give the same names on each page. *)
 
   type cache
   (** The [cache-control] value of a route rule. In [Routes.ml], the
@@ -1909,6 +2098,46 @@ module Server : sig
 
   val public : ?s_max_age:int -> max_age:int -> unit -> cache
   (** [public, max-age=N], and [, s-maxage=M] when given. *)
+
+  val keep : ?max_age:int -> cache -> cache
+  (** [keep c] sends the [cache-control] of [c] and also keeps the rendered
+      page in the server process: [~cache:(keep no_cache)]. The first [GET]
+      or [HEAD] of a path and query renders the page, settled, and keeps the
+      answer; the next ones get it: their guards run, the loaders and the
+      page do not. The [Yuka-Navigate] and [Yuka-Overlay] headers and the
+      build are part of the key. On a [Router.get] handler, it is [c].
+
+      With [~max_age], an answer older than that many seconds is still sent,
+      and the cycle renders the page again in the background for the next
+      requests: [~cache:(keep ~max_age:60 no_cache)]. It does so at most
+      once each [max_age] seconds for an answer, after the old answer is
+      sent. When that render fails or is not a 200, the old answer stays.
+      When it is a 200 that cannot be kept (it reads the request or is
+      larger than [config ~keep_bytes]), the old answer is dropped. Without
+      it, an answer has no age limit.
+
+      An answer is dropped by {!revalidate} of its path, and by
+      {!Action.invalidate} of a query that its render ran. It is kept only
+      when it is a 200 and is the same for every user: the cycle does not
+      keep an answer whose loaders or page read a header, a cookie or the
+      session with {!Request}, or render a {!Yuka.Live.make} (it logs one
+      [`Warn] for the path), or log an [`Error], or reach [config ~timeout].
+      The guards are not checked: a guard can read the session to refuse the
+      page. The request of the server that an adapter gives (as
+      [Yuka_server.request]) is not seen either: do not use it in a kept
+      page. With [config ~csp], each answer gets its own nonce. Nothing is
+      kept with [config ~dev] or in a prerender.
+
+      A process keeps at most [config ~keep_bytes], and drops the oldest
+      answers first. Each config has its own answers. On many servers, each
+      process renders the page once, and a drop reaches only the process
+      that runs it. *)
+
+  val revalidate : string -> unit
+  (** [revalidate url] drops the {!keep} answers of the path of [url], for
+      every query: [revalidate (Routes.href (Product { id }))]. The next
+      request renders the page again. An answer whose render started before
+      the call is not kept. *)
 
   type body =
     | String of string
@@ -1991,7 +2220,72 @@ module Server : sig
       [public, max-age=31536000, immutable]; other files get {!no_cache}. [Error] with a message
       when [manifest] or [metafile] is not valid JSON of that shape. *)
 
+  type event =
+    | Route of { request : request; seconds : float }
+        (** The router found what the path matches (a route, a redirect, a
+            miss). *)
+    | Guards of { request : request; seconds : float; passed : bool }
+        (** All guards of a route, when it has one or more. [passed] is
+            false when a guard stopped the request or failed. *)
+    | Loaders of { request : request; seconds : float; ok : bool }
+        (** All loaders of a page, which run at the same time, and the
+            plan of the page. [ok] is false when a loader stopped the
+            request or failed. *)
+    | Action of { request : request; name : string; seconds : float; status : int }
+        (** An action call ([/_yuka/action/<name>]) or a form post. [status]:
+            the status of the action answer; for a form post, 303 when it
+            saved, 422 when it refused the values, 500 when it failed. *)
+    | Render_start of { request : request }
+        (** A page render starts: the page, a 404 page or a 500 page. *)
+    | Render_end of { request : request; status : int; seconds : float; ok : bool }
+        (** The answer of the render is ready to send: the shell of a
+            streamed page, or the full text. [ok] is false when the render
+            failed (then an error page renders). *)
+    | Stream_end of { request : request; seconds : float; ok : bool }
+        (** The last write of a streamed page, [seconds] after
+            [Render_start]. [ok] is false when a fill failed or a write
+            failed. Only a streamed page has it. *)
+    | Live_connect of { request : request; sockets : int }
+        (** The node accepted a live socket. [sockets]: the open sockets
+            of the node, this one included. *)
+    | Publish of { topic : string }
+        (** {!Live.publish} or {!Live.changed} on a node that a handler
+            with [on_event] used. It has no request. *)
+  (** The steps of the request cycle, for [on_event] of {!val-config}.
+      [seconds] is the duration of the step (wall clock). The events of a
+      request have the same [request] value (compare with [==]): use it
+      to group them, and {!Request.header} to read a trace header. *)
+
   type config
+
+  val bots : string list
+  (** The default [bots] of {!config}:
+      [["bot"; "crawl"; "spider"; "slurp"; "facebookexternalhit"; "whatsapp"]]. *)
+
+  type font
+
+  val font :
+    ?weight:string ->
+    ?style:[ `Normal | `Italic ] ->
+    ?display:[ `Optional | `Swap ] ->
+    ?preload:bool ->
+    family:string ->
+    string ->
+    font
+  (** [font ~family:"Inter" ~weight:"100 900" Images.inter] is a WOFF2 file
+      for [config ~fonts], which puts its [@font-face] rule and its preload
+      in the head of each page. The last argument is its URL, as
+      [yuka assets] writes it.
+
+      [weight] (default ["400"]) is one weight, or the range of a variable
+      font. With [display] [`Optional] (the default), the browser shows the
+      fallback font when the file does not arrive in about 0.1 seconds, and
+      uses the file from the next page, so the text does not move. [`Swap]
+      changes the font when the file arrives, and the text can move. Give
+      [~preload:false] for a file that few pages use.
+
+      Raises [Invalid_argument] when [family], [weight] or the URL has a
+      character that is not expected there. *)
 
   val config :
     ?base:string ->
@@ -2000,11 +2294,18 @@ module Server : sig
     ?prerendered:string ->
     ?styles:string list ->
     ?css:(string * string) list ->
+    ?images:string ->
+    ?fonts:font list ->
     ?head:string ->
     ?timeout:float ->
+    ?bots:string list ->
     ?dev:bool ->
     ?origins:string list ->
     ?log:(log_level -> string -> unit) ->
+    ?csp:[ `Nonce | `Hash ] ->
+    ?before:(request -> response option Async.t) ->
+    ?on_event:(event -> unit) ->
+    ?keep_bytes:int ->
     unit ->
     config
   (** [base] (default [""]: none) serves the app under a path prefix, as
@@ -2023,7 +2324,7 @@ module Server : sig
       - What the cycle writes has the base: the client script, the import
         map and the [modulepreload] links, the [[%yuka.css]] links, the
         locations of a [Router.redirect], of a trailing-slash 308 and of a
-        form that saved without [?redirect], the dev reload script, the
+        form that saved without [?redirect], the dev script, the
         speculation rules, and the [aria-current] check. Every page gets
         [<meta name="yuka-base" content="BASE">]; the browser reads it for
         the action, CSRF and live socket URLs, {!Router.url}, the route of
@@ -2043,18 +2344,35 @@ module Server : sig
       [HEAD] of a page whose rules say [prerender], without a query and
       without [Yuka-Navigate], is answered with its file there when the file
       exists ({!Prerender.file}), after the guards and instead of the
-      loaders. [styles] are stylesheet URLs and [head] raw HTML for the head
-      of every page. [css] lists the sheets of [[%yuka.css]], as file name
+      loaders. [styles] are stylesheet URLs, [fonts] are fonts (see {!font})
+      and [head] raw HTML for the head of every page. [css] lists the sheets of [[%yuka.css]], as file name
       and text; the generator [yuka css] writes it ([Yuka_css.sheets]). The
       cycle serves each at [/_yuka/css/FILE] with [public, max-age=31536000, immutable] (the name
       has a hash of the text); another path under [/_yuka/css/] is a 404
-      with [no-store]. [timeout] (default 10 seconds) bounds a streamed
-      render.
+      with [no-store]. [images] is the directory that [yuka assets --out]
+      wrote: the cycle serves its files at [/_yuka/img/FILE] with
+      {!immutable} (each name has a hash of the content); another path
+      under [/_yuka/img/] is a 404 with [no-store]. [timeout] (default 10
+      seconds) bounds a streamed render.
+
+      [bots] (default {!bots}) lists parts of a [User-Agent], compared
+      without case. A full page for a request whose [User-Agent] contains
+      one of them is not streamed: the cycle waits until each [Await] is
+      filled or [timeout] ends, and sends the settled document in one
+      string, without the fill script and without fallbacks. A crawler
+      that does not run JavaScript thus reads the values. A full page whose
+      [Cache-Control] lets a shared cache keep it ([public] or [s-maxage])
+      is also settled for every request: a shared cache keeps the same
+      document for a bot and for a person, and the page needs no
+      [Vary: User-Agent]. Other pages stream. With [~bots:[]], only those
+      shared-cache pages are settled.
 
       [dev] (default false) is for [yuka dev] only: the cycle answers
       [GET /_yuka/dev] with Server-Sent Events of the state file named by
-      the environment variable [YUKA_DEV_FILE], full pages get the reload
-      script in their head, and [prerendered] is not used. Never set it in
+      the environment variable [YUKA_DEV_FILE], full pages get the dev
+      script in their head (it reloads the page, or swaps its markup after a
+      server-only build), a 500 page shows the error message in place of the
+      [~error] page of the app, and [prerendered] is not used. Never set it in
       production: [/_yuka/dev] streams that file. A prerender turns it off
       ({!Prerender.config}).
 
@@ -2073,7 +2391,53 @@ module Server : sig
       header) or [`Warn], and the {!Yuka.Console} calls of a server render
       of a request. Without it, the adapter may give its own log
       ({!Adapter.default_log}); else messages go to the default sink: one
-      line on stderr, [yuka: LEVEL MESSAGE], without [`Debug]. *)
+      line on stderr, [yuka: LEVEL MESSAGE], without [`Debug].
+
+      [keep_bytes] (default 64 MiB) bounds the pages that {!keep} rules keep
+      in the process.
+
+      [csp] (default none): with [`Nonce], each full page that the cycle
+      renders gets a new random nonce, and the header
+      [Content-Security-Policy: script-src 'nonce-N' 'strict-dynamic';
+      object-src 'none'; base-uri 'none']. Each script that Yuka prints in
+      the page has [nonce="N"]: the module scripts, the import map, the
+      streamed fills, the speculation rules, the dev script, a JavaScript
+      [<script>], import map or speculation rules of the page tree, and each
+      [<script] start tag in [head]. JSON scripts do not get it. A
+      navigation answer has no nonce and no header: the client does not run
+      the scripts of an answer. A prerendered file and a prerender do not
+      get a nonce ({!Prerender.config}).
+
+      With [`Hash], the cycle does the same as with [`Nonce], and a
+      prerender writes the policy into each page that it renders: a
+      [<meta http-equiv="Content-Security-Policy">] after the viewport
+      meta, with ['sha256-H'] of the text of each inline JavaScript
+      [<script>], import map and speculation rules of the page in place of
+      the nonce. The module script of the page is an inline script that
+      adds it, so ['strict-dynamic'] lets it load. A prerendered file does
+      not change from one request to the next, so a cache can keep it.
+
+      [before] runs first for each request under [base]: pages, handlers,
+      actions, files and the live socket. [Some response] is the answer,
+      and nothing else runs: a maintenance page, a rate limit, a sign-in
+      redirect for the whole app. [None] lets the cycle answer, with the
+      headers that [before] gave to {!Request.add_header}; the answer that
+      opens the live socket does not carry them, and a warning says so.
+      When it fails,
+      the answer is a plain 500. A prerender does not run it. For a check
+      of some routes, use [~guard].
+
+      [on_event] gets each {!type-event} of a request, in order, when the
+      step ends ([Render_start] when it starts). It runs on the request
+      path: keep it short, and send the events elsewhere to do slow work.
+      When it raises, the cycle sends the exception to [log] as [`Error]
+      and the request continues. Without [on_event] and without [dev],
+      the cycle does not read the clock and makes no event.
+
+      With [dev], each answer has a [server-timing] header with the
+      durations in milliseconds of the steps before the answer: [route],
+      [guard], [loader], [action] and [render]. Browser developer tools
+      show it. *)
 
   val set_default_log : (log_level -> string -> unit) -> unit
   (** Replaces the default sink: where messages go outside a request (a
@@ -2165,7 +2529,8 @@ module Server : sig
             action call ([POST] with a JSON body; answers as described for
             {!Action.reject}), else 405. From the headers first: the origin
             (403, see [config ~origins]), the action name (404) and the
-            content type (415); then at most 1 MiB of body (413).
+            content type (415); then at most 1 MiB of body (413). The
+            answers have the root rule headers.
             [/_yuka/csrf]: for [GET] and [HEAD] with the same origin rule,
             [{"csrf":TOKEN}] from {!Backend.csrf_token} with [no-store] (the live
             client renews an expired token with it); 403 for another
@@ -2298,9 +2663,14 @@ module Server : sig
       [Yuka_dream.prerender] run them with a server. *)
 
   module Prerender : sig
-    val config : config -> config
+    val config : sha256:(string -> string) -> config -> config
     (** The config a prerender renders with: [dev] off, whatever [~dev]
-        says, so no static file gets the dev script or the dev state; and a
+        says, so no static file gets the dev script or the dev state; [csp]
+        off, so no static file has a nonce that every visitor shares; with
+        [~csp:`Hash], each page gets a policy with the hashes of its inline
+        scripts, made with [sha256] (the 32 bytes of the SHA-256 digest of
+        a string, not encoded), and the page is complete before it is given:
+        it does not stream; and a
         page that renders a {!Yuka.Live.make} gives the 500 page and a log
         message instead of a file, since its state depends on the request.
         {!missing_page} uses it too. *)
@@ -2331,6 +2701,15 @@ module Server : sig
         entities decoded, query and fragment removed, once each, in order.
         A link to another origin ([//host]) is not one. *)
 
+    val sitemap : site:string -> (string list -> string, string) result
+    (** [sitemap ~site] gives the function that writes the [sitemap.xml]
+        text of request targets ({!target}), in order: one [<url>] for each
+        target, with [<loc>] [site ^ target]. A byte that is a space, a
+        control byte or not ASCII is percent-encoded, and [&], [<], [>] and
+        the two quote marks are XML entities. [Error] when [site] is not an
+        origin: [http://] or [https://] and a host, with no path, such as
+        [https://example.com]. A slash at its end is removed. *)
+
     val file : string -> string option
     (** The file of a path, relative to the output directory: [/] gives
         [index.html], [/a/b] gives [a/b/index.html], and a last segment
@@ -2349,8 +2728,8 @@ module Server : sig
 
     val served_dirs : config -> (string * string) list
     (** The URL prefixes and directories that the cycle serves files from:
-        [("/_yuka/app", dir)] of [assets], then each [public] prefix. A
-        prerender copies them. *)
+        [("/_yuka/app", dir)] of [assets], [("/_yuka/img", images)], then
+        each [public] prefix. A prerender copies them. *)
   end
 
   (**/**)
@@ -2368,9 +2747,13 @@ module Server : sig
       prerender:bool ->
       unit ->
       rules
-    (** [headers] holds one list per node from the root down. A header name
-        (case-insensitive) of a later list replaces that name of the
-        earlier ones; a name repeated in one list is kept. *)
+    (** [headers] holds one list per node from the root down, after the
+        default list [x-content-type-options: nosniff],
+        [referrer-policy: strict-origin-when-cross-origin] and
+        [x-frame-options: SAMEORIGIN]. A header name (case-insensitive) of
+        a later list replaces that name of the earlier ones; a name
+        repeated in one list is kept. A header with an empty value is not
+        sent. *)
 
     type layer = { key : string; wrap : server element -> server element }
     (** A layout on the path of a route. [key] names its outlet: a client
@@ -2407,6 +2790,10 @@ module Server : sig
     (** An [<h1>Internal Server Error</h1>] page, for a [Routes.ml] without
         [error]. *)
 
+    val with_heads : Head.t list -> page -> page
+    (** The page with the [~head] attachments of its route, outermost
+        first, merged below its own head. *)
+
     (** What a matched route runs. *)
     type target =
       | Page of {
@@ -2440,7 +2827,9 @@ module Server : sig
       missing:fallback ->
       app
     (** [build] is a digest of the route tree. [headers] are the rule
-        headers of the root, sent with every 404 and 500 page. [prerender]
+        headers of the root, after the defaults of {!rules}, sent with
+        every 404 and 500 page and every answer of
+        [/_yuka/action/<name>]. [prerender]
         lists the paths where {!Prerender.seeds} starts. [pages] are the
         rules of the page routes; each page prints the highest prefetch
         level among them. [missing] gives the page when no route matches. *)

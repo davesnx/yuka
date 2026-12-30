@@ -49,7 +49,7 @@ let read_error ~loc = function
         "Yuka: a prop reads one time; pass the State (<Label text=name />), or use State.peek."
 
 let hidden = ""
-let yuka_modules = [ "Await"; "Catch"; "Client"; "Context"; "Form"; "Show"; "Status" ]
+let yuka_modules = [ "Await"; "Catch"; "Client"; "Context"; "Form"; "Pending"; "Show"; "Status" ]
 
 let scoped f =
   let saved_bound = !bound and saved_scope = !scope in
@@ -190,7 +190,7 @@ let check_open ~loc kind (o : open_declaration) =
   Option.iter (fun path -> alias_error ~loc (kind ^ path) "the open") (yuka_state_path o.popen_expr)
 
 let special_form = function
-  | Ldot (Lident (("Await" | "Show" | "Catch" | "Client") as m), "createElement")
+  | Ldot (Lident (("Await" | "Show" | "Catch" | "Pending" | "Client") as m), "createElement")
     when !scope.opens_yuka && not (own_module m) ->
       Ldot (Ldot (Lident "Yuka", m), "createElement")
   | Ldot (Ldot (Lident "Context", "Provide"), "createElement") when !scope.opens_yuka && not (own_module "Context") ->
@@ -877,6 +877,79 @@ let template ~self ~loc ~fnloc tag args =
   | Some clones -> emit_template ~loc built parts clones
   | None -> lower_shape ~loc parts built
 
+let interactive = function
+  | "a" | "area" | "button" | "details" | "input" | "option" | "select" | "summary" | "textarea" -> true
+  | _ -> false
+
+let labelable = function
+  | "button" | "input" | "meter" | "output" | "progress" | "select" | "textarea" -> true
+  | _ -> false
+
+let focused_by_container props =
+  match List.assoc_opt (Labelled "role") props with
+  | Some { pexp_desc = Pexp_variant (("option" | "menuitem" | "menuitemcheckbox" | "menuitemradio" | "treeitem" | "gridcell" | "row" | "tab"), None); _ } -> true
+  | _ -> false
+
+let has_control children =
+  let found = ref false in
+  let finder =
+    object
+      inherit Ast_traverse.iter as super
+
+      method! expression e =
+        match e.pexp_desc with
+        | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident tag; _ }; _ }, _) when is_jsx e && not (labelable tag) ->
+            super#expression e
+        | Pexp_apply ({ pexp_desc = Pexp_ident _; _ }, _) when is_jsx e -> found := true
+        | _ -> super#expression e
+    end
+  in
+  List.iter
+    (fun c ->
+      match c.pexp_desc with
+      | Pexp_ident _ -> found := true
+      | Pexp_apply _ when not (is_jsx c) -> found := true
+      | _ -> finder#expression c)
+    children;
+  !found
+
+let rec a11y_warnings ~loc tag args =
+  let props, children = split_args args in
+  let has name = List.exists (fun (l, _) -> l = Labelled name || l = Optional name) props in
+  let own =
+    List.filter_map Fun.id
+      [ (if tag = "img" && not (has "alt") then
+           Some "<img> has no alt. Add alt=\"...\" that tells what the image shows, or alt=\"\" when the image is decoration."
+         else None);
+        (if
+           has "on_click" && Html.is_html_element tag && (not (interactive tag)) && (not (has "aria_hidden"))
+           && (not (has "role" && has "tabindex" && (has "on_keydown" || has "on_keyup")))
+           && not (focused_by_container props)
+         then
+           Some
+             (Printf.sprintf
+                "<%s> has on_click but a keyboard cannot use it. Use <button>, or add role, tabindex and on_keydown that acts on Enter and Space." tag)
+         else None);
+        (if tag = "label" && (not (has "for_")) && not (has_control children) then
+           Some "<label> has no control. Add for_=\"id\", or put the control in the label."
+         else None) ]
+  in
+  List.map (fun m -> (loc, "[yuka] " ^ m)) own
+  @ List.concat_map
+      (fun c ->
+        match c.pexp_desc with
+        | Pexp_apply ({ pexp_desc = Pexp_ident { txt = Lident tag; _ }; _ }, args) when is_jsx c ->
+            a11y_warnings ~loc:c.pexp_loc tag args
+        | _ -> [])
+      children
+
+let with_warnings warnings e =
+  let warning (loc, message) =
+    attribute ~loc ~name:{ txt = "ocaml.ppwarning"; loc }
+      ~payload:(PStr [ pstr_eval ~loc (estring ~loc message) [] ])
+  in
+  { e with pexp_attributes = e.pexp_attributes @ List.rev_map warning warnings }
+
 let rewrite_jsx self e =
   let loc = e.pexp_loc in
   let e = strip_jsx e in
@@ -886,8 +959,8 @@ let rewrite_jsx self e =
       match special_form fn with
       | Lident tag when raw_text_element tag ->
           if not (Html.is_html_element tag) then Location.raise_errorf ~loc:fnloc "[yuka] HTML tag '%s' does not exist." tag;
-          lower_element ~self ~loc ~fnloc tag args
-      | Lident tag -> template ~self ~loc ~fnloc tag args
+          with_warnings (a11y_warnings ~loc tag args) (lower_element ~self ~loc ~fnloc tag args)
+      | Lident tag -> with_warnings (a11y_warnings ~loc tag args) (template ~self ~loc ~fnloc tag args)
       | Ldot (Ldot (Lident "Yuka", ("Await" | "Show" as m)), "createElement") ->
           let first, takes = if m = "Await" then ("async", "async, loading, failed and blocking") else ("status", "status, loading and failed") in
           let find name =
@@ -908,7 +981,13 @@ let rewrite_jsx self e =
             | _ ->
                 Location.raise_errorf ~loc:fnloc "[yuka] Yuka.%s needs the prop '%s'" m name
           in
-          let source = required first and loading = required "loading" in
+          let source = required first in
+          let loading =
+            match find "loading" with
+            | Some (Labelled _, v) -> Some v
+            | _ when m = "Await" -> None
+            | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.%s needs the prop '%s'" m "loading"
+          in
           let failed =
             match find "failed" with
             | Some (l, v) -> [ (l, hole_scope (fun () -> self#expression v)) ]
@@ -929,10 +1008,26 @@ let rewrite_jsx self e =
           pexp_apply ~loc
             (pexp_ident ~loc:fnloc
                { txt = Ldot (Ldot (Lident "Yuka", m), "make"); loc = fnloc })
-            ([ (Labelled first, prop_scope (fun () -> self#expression source));
-               (Labelled "loading", rewrite_child ~self loading) ]
+            ((Labelled first, prop_scope (fun () -> self#expression source))
+             :: (match loading with Some v -> [ (Labelled "loading", rewrite_child ~self v) ] | None -> [])
             @ failed @ blocking
             @ [ (Labelled "children", body); (Nolabel, [%expr ()]) ])
+      | Ldot (Ldot (Lident "Yuka", "Pending"), "createElement") ->
+          let fallback =
+            match props with
+            | [ (Labelled "fallback", v) ] -> rewrite_child ~self v
+            | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Pending takes one prop, fallback"
+          in
+          let children =
+            match children with
+            | [ ({ pexp_desc = Pexp_function _; _ } as f) ] -> self#expression f
+            | _ -> (
+                match List.map (rewrite_child ~self) children with
+                | [] -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Pending needs children"
+                | [ k ] -> [%expr fun () -> [%e k]]
+                | ks -> [%expr fun () -> Yuka.fragment [%e list_expr ~loc ks]])
+          in
+          [%expr Yuka.Pending.make ~fallback:[%e fallback] ~children:[%e children] ()]
       | Ldot (Ldot (Lident "Yuka", "Catch"), "createElement") ->
           let fallback =
             match props with

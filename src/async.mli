@@ -33,3 +33,7 @@ val watch : 'a t -> 'a status State.read
 (**/**)
 
 val guard : ('a -> 'b t) -> 'a -> 'b t
+
+type waiter = { wait : 'a. 'a t -> ('a -> unit) -> bool }
+
+val waiter : waiter ref

@@ -296,3 +296,7 @@ let non_ascii_hole = <div aria_é=(if State.get on then "a" else "b") />
 let non_ascii_call = <div data_é=(Model.slug item) />
 
 let non_ascii_optional = <div ?data_é />
+
+let await_no_loading = <Yuka.Await async=comments>(fun v -> <b>"x"</b>)</Yuka.Await>
+let pending = <Yuka.Pending fallback=(<p>"wait"</p>)><Panel /><b>"x"</b></Yuka.Pending>
+let pending_fn = <Yuka.Pending fallback="wait">(fun () -> let s = State.make 0 in <b>(State.get s)</b>)</Yuka.Pending>

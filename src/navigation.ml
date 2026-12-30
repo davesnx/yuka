@@ -50,6 +50,8 @@ let outlet header =
   | Some key -> Some (Array.find_opt (fun o -> is key (Web.DOM.Element.getAttribute "data-k" o)) (outlets ()))
   | None -> None
 
+let filled_title = ref ""
+
 let fill el header text =
   let title =
     match header "yuka-title" with
@@ -60,12 +62,15 @@ let fill el header text =
   Navigation_web.adopt_stylesheets ();
   Web.DOM.Element.setInnerHTML el text;
   Navigation_web.adopt_stylesheets ();
-  Option.iter Navigation_web.set_title title
+  Option.iter Navigation_web.set_title title;
+  filled_title := Navigation_web.title ();
+  Option.iter Navigation_web.set_html (header "yuka-html")
 
 let swap target final header text =
   match target with
   | Some el ->
       fill el header text;
+      Navigation_web.set_head el;
       mark_links el (Navigation_web.path_of final)
   | None ->
       Client.stop ();
@@ -641,7 +646,7 @@ let on_popstate _ =
         hide ();
         unfollow (fun _ -> false);
         if closing then Platform.show o.route else if elsewhere then Platform.moved ();
-        Navigation_web.set_title o.title;
+        if String.equal (Navigation_web.title ()) !filled_title then Navigation_web.set_title o.title;
         Navigation_web.refocus o.focus;
         on_out ())
       shown;

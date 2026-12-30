@@ -86,6 +86,44 @@ let restore_console : unit -> unit = [%mel.raw "function () { if (globalThis.__e
 let console_errors : unit -> string =
   [%mel.raw "function () { return (globalThis.__errors || []).join(' | ') }"]
 
+let stub_upload : unit -> unit =
+  [%mel.raw
+    {|function () {
+  globalThis.__saved = [globalThis.FormData, window.FormData, globalThis.XMLHttpRequest];
+  globalThis.__uploads = [];
+  function Data() {}
+  Data.prototype.forEach = function (f) { f("c", "caption"); f({ name: "a.txt", type: "text/plain", size: 3 }, "photo"); };
+  Data.prototype.append = function () {};
+  globalThis.FormData = window.FormData = Data;
+  globalThis.XMLHttpRequest = function () { this.upload = {}; this.aborted = 0; globalThis.__uploads.push(this); };
+  globalThis.XMLHttpRequest.prototype.open = function () {};
+  globalThis.__onsend = null;
+  globalThis.XMLHttpRequest.prototype.send = function () { if (globalThis.__onsend) globalThis.__onsend(); };
+  globalThis.XMLHttpRequest.prototype.abort = function () { this.aborted++; this.onabort(); };
+}|}]
+
+let restore_upload : unit -> unit =
+  [%mel.raw
+    "function () { const s = globalThis.__saved; globalThis.FormData = s[0]; window.FormData = s[1]; globalThis.XMLHttpRequest = s[2] }"]
+
+let on_upload_send : (unit -> unit) -> unit = [%mel.raw "function (f) { globalThis.__onsend = function () { f() } }"]
+
+let upload_aborts : unit -> string =
+  [%mel.raw "function () { return globalThis.__uploads.map(function (r) { return r.aborted }).join(',') }"]
+
+let upload_load : int -> string -> unit =
+  [%mel.raw "function (i, body) { const r = globalThis.__uploads[i]; r.status = 200; r.responseText = body; r.onload() }"]
+
+let upload_view () =
+  Form.make ~action:upload ~on_ok:ignore
+    ~children:(fun form ->
+      fragment
+        [
+          element "input" [ attr "name" "caption" ] [];
+          element "i" [] [ hole (fun () -> text (if State.get (Form.pending form) then "pending" else "idle")) ];
+        ])
+    ()
+
 let after_ms : int -> (unit -> unit) -> unit =
   [%mel.raw "function (ms, f) { setTimeout(function () { f() }, ms) }"]
 
@@ -150,6 +188,23 @@ let locked_view () =
     [ hole_attr "disabled" (fun () -> match State.get pending with [] -> None | _ -> Some "") ]
     [ view () ]
 
+let signup_view () =
+  Form.make ~action:sign_up
+    ~children:(fun form ->
+      fragment
+        [
+          element "input" [ attr "name" "email"; attr "value" (Form.value form `Email) ] [];
+          element "input" [ attr "name" "name" ] [];
+          element "button" [ attr "type" "submit" ] [ text "Sign up" ];
+          Form.field_error_view form `Email (fun ~id m -> element "b" [ attr "id" id ] [ text m ]);
+        ])
+    ()
+
+let focus_input : string -> unit =
+  [%mel.raw "function (name) { document.querySelector('input[name=' + name + ']').focus() }"]
+
+let focus_button : unit -> unit = [%mel.raw "function () { document.querySelector('button').focus() }"]
+
 let tick = State.make 0
 
 let toggled_view () =
@@ -170,6 +225,8 @@ let entries =
     entry_of "Toggled" toggled_view;
     entry_of "Locked" locked_view;
     entry_of "Invalid" Forms_shared.Invalid.view;
+    entry_of "Signup" signup_view;
+    entry_of "Upload" upload_view;
   ]
 
 let island_of name view = runtime_island ~name ~props:`Null view
@@ -218,6 +275,50 @@ let start html =
 
 let async =
   [
+    ( "form: the move of the focus to the first bad field keeps the server error of the field it leaves",
+      fun finish ->
+        start (Server.to_string (fun () -> island_of "Signup" signup_view));
+        set_input "email" "a@b";
+        set_input "name" "root";
+        focus_input "name";
+        ignore (submit ());
+        respond 0 200 {|{"ok":{"errors":[["email","Already used"],["name","Reserved"]]}}|};
+        after_ms 20 (fun () ->
+            finish (fun () ->
+                check "email error" "Already used" (text_of "b");
+                check "email marked" "true" (attribute "input[name=email]" "aria-invalid");
+                check "focus" "email" (focused_name ());
+                check "name marked" "true" (attribute "input[name=name]" "aria-invalid");
+                Yuka.stop ())) );
+    ( "form: a field check shows on blur, with no request, and keeps the focus",
+      fun finish ->
+        start (Server.to_string (fun () -> island_of "Signup" signup_view));
+        focus_input "email";
+        set_input "email" "nope";
+        focus_input "name";
+        after_ms 10 (fun () ->
+            let shown = text_of "b" in
+            let invalid = attribute "input[name=email]" "aria-invalid" in
+            let focus = focused_name () in
+            focus_input "email";
+            set_input "email" "a@b";
+            focus_input "name";
+            after_ms 10 (fun () ->
+                let fixed = text_of "b" in
+                let fixed_mark = attribute "input[name=email]" "aria-invalid" in
+                focus_input "email";
+                set_input "email" "bad";
+                focus_button ();
+                after_ms 10 (fun () ->
+                finish (fun () ->
+                    check "error on blur" "Email is not valid" shown;
+                    check "marked" "true" invalid;
+                    check "focus stays on the next field" "name" focus;
+                    check "no fetch" "0" (string_of_int (fetches ()));
+                    check "fixed: no error" "none" fixed;
+                    check "fixed: no mark" "none" fixed_mark;
+                    check "to a button: no check, so the button does not move before the click" "none" (text_of "b");
+                    Yuka.stop ())))) );
     ( "form: a decode error shows at once, with no request",
       fun finish ->
         start (Server.to_string island);
@@ -588,4 +689,28 @@ let async =
             check "count error element" "Not a whole number" (text_of "#save_entry-k-count-error");
             check "same markup after hydration" html after;
             Yuka.stop ()) );
+    ( "form: Yuka.stop aborts an upload in flight, and not one that has its answer",
+      fun finish ->
+        stub_upload ();
+        start (Server.to_string (fun () -> island_of "Upload" upload_view));
+        ignore (submit ());
+        upload_load 0 {|{"ok":"a.txt"}|};
+        after_ms 10 (fun () ->
+            ignore (submit ());
+            let busy = text_of "i" in
+            Yuka.stop ();
+            let aborts = upload_aborts () in
+            restore_upload ();
+            finish (fun () ->
+                check "in flight" "pending" busy;
+                check "aborts" "0,1" aborts)) );
+    ( "form: an upload is aborted when Yuka.stop runs while it starts",
+      fun finish ->
+        stub_upload ();
+        start (Server.to_string (fun () -> island_of "Upload" upload_view));
+        on_upload_send Yuka.stop;
+        ignore (submit ());
+        let aborts = upload_aborts () in
+        restore_upload ();
+        finish (fun () -> check "aborts" "1" aborts) );
   ]

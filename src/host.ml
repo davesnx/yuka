@@ -15,13 +15,15 @@ let in_browser = false
 let browser_only () = invalid_arg "Yuka: browser only"
 
 let walk : node -> int array -> node array = fun _ _ -> browser_only ()
-let delete_between : node -> node -> node -> unit = fun _ _ _ -> browser_only ()
+let delete_between : node -> node -> unit = fun _ _ -> browser_only ()
 let set_string : node -> string -> string -> unit = fun _ _ _ -> browser_only ()
 let set_bool : node -> string -> bool -> unit = fun _ _ _ -> browser_only ()
 let set_prop : 'o -> string -> 'a -> unit = fun _ _ _ -> browser_only ()
 let get_prop : 'o -> string -> 'a option = fun _ _ -> browser_only ()
+let related_target : event -> node option = fun _ -> browser_only ()
 let set_flag : event -> string -> bool -> unit = fun _ _ _ -> browser_only ()
 let get_flag : event -> string -> bool option = fun _ _ -> browser_only ()
+let detail_json : event -> string option = fun _ -> browser_only ()
 let console_error : string -> unit = fun _ -> browser_only ()
 let console_warn : string -> unit = fun _ -> browser_only ()
 let console_info : string -> unit = fun _ -> browser_only ()
@@ -80,6 +82,10 @@ let has_intersection_observer : node -> bool = fun _ -> browser_only ()
 let on_idle : (unit -> unit) -> unit -> unit = fun _ _ -> browser_only ()
 let on_frame : (float -> unit) -> unit -> unit = fun _ _ -> browser_only ()
 let now : unit -> float = fun () -> browser_only ()
+let title : unit -> string = fun _ -> browser_only ()
+let set_title : string -> unit = fun _ -> browser_only ()
+let clock = Unix.gettimeofday
+let view_transition : (unit -> unit) -> unit = fun f -> f ()
 let set_timeout : int -> (unit -> unit) -> unit -> unit = fun _ _ () -> ()
 let microtask f = f ()
 let form_values : event -> (string * string) array = fun _ -> browser_only ()
@@ -370,6 +376,18 @@ let nonce () =
 let fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit = fun _ _ _ -> browser_only ()
 let add_stylesheet : string -> unit = fun _ -> browser_only ()
 let read_file path = try Some (In_channel.with_open_bin path In_channel.input_all) with Sys_error _ -> None
+
+let random_hex n =
+  let bytes = Bytes.create n in
+  let rec fill fd from =
+    from = n || match Unix.read fd bytes from (n - from) with 0 -> false | k -> fill fd (from + k)
+  in
+  match
+    let fd = Unix.openfile "/dev/urandom" [ O_RDONLY; O_CLOEXEC ] 0 in
+    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> fill fd 0)
+  with
+  | true -> Some (String.concat "" (List.init n (fun i -> Printf.sprintf "%02x" (Char.code (Bytes.get bytes i)))))
+  | false | (exception Unix.Unix_error _) -> None
 
 external get64_out : string -> int -> int64 = "%caml_string_get64u"
 (* The word-at-a-time paths read the padding of a string block, which is 8 bytes wide

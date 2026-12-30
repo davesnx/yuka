@@ -181,9 +181,9 @@ let check_out out config =
   | Some (_, dir) -> Error (Printf.sprintf "Yuka_dream.prerender: out %S is inside the served directory %S" out dir)
   | None -> Ok ()
 
-let write_pages ~out config app =
+let write_pages ~sitemap ~out config app =
   let ( let* ) = Lwt.bind in
-  let seen = Hashtbl.create 64 and queue = Queue.create () in
+  let seen = Hashtbl.create 64 and queue = Queue.create () and pages = ref [] and written = ref [ "404.html" ] in
   let add path =
     if not (Hashtbl.mem seen path) then begin
       Hashtbl.add seen path ();
@@ -191,6 +191,7 @@ let write_pages ~out config app =
     end
   in
   let warn path fmt = Printf.eprintf ("yuka-dream prerender: %s " ^^ fmt ^^ "\n%!") path in
+  let clash a b = String.starts_with ~prefix:(a ^ "/") b || String.starts_with ~prefix:(b ^ "/") a in
   let rec visit () =
     match Queue.take_opt queue with
     | None -> Lwt.return_unit
@@ -200,16 +201,22 @@ let write_pages ~out config app =
         let* body = Dream.body response in
         let ok = status >= 200 && status < 300 in
         match Yuka.Server.Prerender.file path with
+        | Some file when ok && List.exists (clash file) !written ->
+            warn path "and another page need the same name for a file and a directory, not written";
+            visit ()
         | Some file when ok ->
             write_file (Filename.concat out file) body;
-            if is_html response then
+            written := file :: !written;
+            if is_html response then begin
+              if file <> "404.html" then pages := path :: !pages;
               List.iter
                 (fun link ->
                   match Yuka.Server.Prerender.path config link with
                   | Some link when (not (Hashtbl.mem seen link)) && Yuka.Server.Prerender.prerenderable config app link ->
                       add link
                   | _ -> ())
-                (Yuka.Server.Prerender.links body);
+                (Yuka.Server.Prerender.links body)
+            end;
             visit ()
         | None when ok ->
             warn path "answered %d but cannot be a file name, not written" status;
@@ -227,10 +234,25 @@ let write_pages ~out config app =
   List.iter
     (fun (prefix, dir) -> copy dir (Filename.concat out (String.sub prefix 1 (String.length prefix - 1))))
     (Yuka.Server.Prerender.served_dirs config);
+  Option.iter
+    (fun sitemap ->
+      let file = Filename.concat out "sitemap.xml" in
+      if List.mem "sitemap.xml" !written then warn "/sitemap.xml" "is a page of the app, no sitemap written"
+      else if Sys.file_exists file && Sys.is_directory file then
+        warn "/sitemap.xml" "is a directory, no sitemap written"
+      else write_file file (sitemap (List.rev_map (Yuka.Server.Prerender.target config) !pages)))
+    sitemap;
   Lwt.return_unit
 
-let prerender ~out config app =
-  let config = Yuka.Server.Prerender.config config in
-  match check_out out config with
+let prerender ?site ~out config app =
+  let config =
+    Yuka.Server.Prerender.config ~sha256:(fun s -> Digestif.SHA256.(to_raw_string (digest_string s))) config
+  in
+  let sitemap =
+    match site with
+    | Some site -> Result.map Option.some (Yuka.Server.Prerender.sitemap ~site)
+    | None -> Ok None
+  in
+  match Result.bind sitemap (fun sitemap -> Result.map (fun () -> sitemap) (check_out out config)) with
   | Error _ as e -> Lwt.return e
-  | Ok () -> Lwt.map Result.ok (write_pages ~out config app)
+  | Ok sitemap -> Lwt.map Result.ok (write_pages ~sitemap ~out config app)

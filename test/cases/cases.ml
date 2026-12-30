@@ -256,6 +256,18 @@ let html_escaping () =
   check "attribute" "<a href=\"x&amp;y&quot;&lt;>\"></a>"
     (html (element "a" [ attr "href" "x&y\"<>" ] []))
 
+let html_custom_element () =
+  let label = State.make "Ada" in
+  check "custom tag, attributes and a handler"
+    {|<user-card name="Ada" data-id="7"><span slot="title">Hi</span></user-card>|}
+    (chtml
+       (element "user-card"
+          [ hole_attr "name" (fun () -> Some (State.get label));
+            attr "data-id" "7";
+            on "card-select" (fun _ -> ());
+            on_element "card-close" (fun _ -> ()) ]
+          [ element "span" [ attr "slot" "title" ] [ text "Hi" ] ]))
+
 let uri_component () =
   let show = function Some s -> s | None -> "None" in
   let encode s = show (Url.encode_uri_component s) and decode s = show (Url.decode_uri_component s) in
@@ -501,6 +513,17 @@ let html_effect_skipped () =
   let (), dispose = with_owner (fun () -> ignore (component ())) in
   dispose ();
   check "runs in mount" "2" (string_of_int !runs)
+
+let title_server_skipped () =
+  let reads = ref 0 in
+  let component () =
+    Browser.title (fun () ->
+        incr reads;
+        "t");
+    element "p" [] []
+  in
+  check "server render prints no title" "<p></p>" (Private.render_html (fun () -> Private.node (component ())));
+  check "server render does not call the function" "0" (string_of_int !reads)
 
 let show_json = Json.to_string
 
@@ -2440,15 +2463,62 @@ let nested_batches_old_source k () =
     (string_of_int v ^ " " ^ string_of_int !bs);
   dispose ()
 
+type pick = { id : int; label : string }
+
+let pick_codec =
+  Codec.make
+    ~encode:(fun p -> `Assoc [ ("id", `Int p.id); ("label", `String p.label) ])
+    ~decode:(function
+      | `Assoc fields -> (
+          match (List.assoc_opt "id" fields, List.assoc_opt "label" fields) with
+          | Some (`Int id), Some (`String label) -> Ok { id; label }
+          | _ -> Error "pick: expected id and label")
+      | _ -> Error "pick: expected an object")
+
+let on_pick seen =
+  on "pick" (fun e ->
+      seen :=
+        match Event.detail pick_codec e with
+        | Ok p -> string_of_int p.id ^ " " ^ p.label
+        | Error message -> "error: " ^ message)
+
+let view_transition_runs_body () =
+  let a = State.make 0 in
+  let runs = ref 0 in
+  let _, stop =
+    with_owner (fun () ->
+        Effect.before (fun () ->
+            ignore (State.get a);
+            incr runs))
+  in
+  view_transition (fun () ->
+      State.set a 1;
+      State.set a 2);
+  check "the body runs at once, in one batch" "2 2" (string_of_int (State.peek a) ^ " " ^ string_of_int !runs);
+  stop ()
+
+let view_transition_names () =
+  check "a name" "view-transition-name:row-1_a" (view_transition_name "row-1_a");
+  check "a name that starts with _" "view-transition-name:_x" (view_transition_name "_x");
+  List.iter
+    (fun bad ->
+      check ("refused: " ^ bad) "refused"
+        (match view_transition_name bad with _ -> "accepted" | exception Invalid_argument _ -> "refused"))
+    [ ""; "1a"; "-a"; "a b"; "a;color:red"; "a:b" ]
+
 let all =
   [
     ("catch: server fallback", catch_server_fallback);
+    ("html: custom element", html_custom_element);
+    ("view_transition: runs the body in a batch", view_transition_runs_body);
+    ("view_transition_name: checks the name", view_transition_names);
     ("catch: server children", catch_server_children);
     ("catch: server outside an island", catch_server_outside_island);
     ("catch: server nested", catch_server_nested);
     ("catch: server drops the islands of failed children", catch_server_keeps_islands);
     ("catch: server drops the fills of failed children", catch_server_drops_pending);
     ("show: server states", show_server);
+    ("Browser.title: nothing during a server render", title_server_skipped);
     ("catch: server select value", catch_server_select);
     ("memo is lazy without readers", memo_lazy_without_readers);
     ("memo diamond", memo_diamond);

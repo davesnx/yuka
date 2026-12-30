@@ -69,24 +69,42 @@ let hole_attr_unchecked name f =
   Host.refuse_url_name name;
   Dynamic (name, f)
 let on name handler = Handler (name, handler)
+let on_element name handler = Element_handler (name, handler)
 
-let each_array ?(equal = Signal.same) ~key items render =
-  Kind.of_node (Each { items; key; equal; render = Kind.fn render })
+let prop name codec f =
+  let lower = Host.lowercase name in
+  if (not (Url.valid_name name)) || lower = "innerhtml" || lower = "outerhtml" then
+    invalid_arg ("Yuka: refused property name " ^ name);
+  Client.use_props ();
+  Dynamic ("/" ^ name, fun () -> if Host.in_browser then Some (Json.to_string (Codec.encode codec (f ()))) else None)
 
-let each list render =
+let each_array ?(equal = Signal.same) ?exit ~key items render =
+  Kind.of_node (Each { items; key; equal; render = Kind.fn render; exit })
+
+let each ?exit list render =
   let items = State.List.items list in
   let key item = Signal.item_key (State.signal item) in
-  each_array ~key (fun () -> Array.of_list (State.get items)) render
+  each_array ?exit ~key (fun () -> Array.of_list (State.get items)) render
 
 module Await = struct
-  let make ~async ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?(blocking = `Timeout 0.1) ~children () =
+  let make ~async ?loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?(blocking = `Timeout 0.1) ~children () =
     Client.use_await ();
-    Kind.of_node (Await { async; loading = Kind.to_node loading; failed = Kind.fn failed; render = Kind.fn children; blocking })
+    let loading =
+      match loading with
+      | Some l -> Kind.to_node l
+      | None ->
+          if (not (!Async.waiter.wait async ignore)) && Dev.on && Async.status async = Async.Pending then
+            Host.console_error
+              "yuka: an Await with no loading has no Pending above it, so it shows nothing until its value is settled";
+          Fragment []
+    in
+    Kind.of_node (Await { async; loading; failed = Kind.fn failed; render = Kind.fn children; blocking })
 end
 
 module Catch = struct
   let make ~fallback ~children () =
-    let client at =
+    let client pos =
+      let at = Client.at pos in
       let outer = match !(Base.current_owner ()) with Some o -> o.catch | None -> None in
       let failed =
         match at with
@@ -160,7 +178,7 @@ let provide_bindings bindings children =
         Kind.to_node (Scheduler.untrack children))
   in
   Client.use_catch ();
-  Kind.of_node (Provide { add; children = Kind.fn children; client })
+  Kind.of_node (Provide { add; children = Kind.fn children; client; pending = None })
 
 module Context = struct
   type binding = Scheduler.binding
@@ -202,7 +220,7 @@ module Context = struct
 end
 
 module Show = struct
-  let make ~status ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ~children () =
+  let make ~status ~loading ?(failed = Kind.of_fn (fun _ -> Fragment [])) ?exit ~children () =
     let view =
       State.memo
         ~equal:(fun a b ->
@@ -217,11 +235,38 @@ module Show = struct
           | Idle | Loading None -> `Loading
           | Failed { error; _ } -> `Failed error)
     in
-    Kind.of_node
-      (Hole
-         (fun () ->
-           match State.get view with
-           | `Data d -> Kind.to_node (Scheduler.untrack (fun () -> children d))
-           | `Loading -> Kind.to_node loading
-           | `Failed e -> Kind.to_node (Scheduler.untrack (fun () -> failed e))))
+    let show = function
+      | `Data d -> Kind.to_node (Scheduler.untrack (fun () -> children d))
+      | `Loading -> Kind.to_node loading
+      | `Failed e -> Kind.to_node (Scheduler.untrack (fun () -> failed e))
+    in
+    match exit with
+    | None -> Kind.of_node (Hole (fun () -> show (State.get view)))
+    | Some _ ->
+        let n = ref 0 in
+        let items () =
+          incr n;
+          [| (string_of_int !n, State.get view) |]
+        in
+        Kind.of_node (Each { items; key = fst; equal = Signal.same; render = (fun (_, v) -> show v); exit })
+end
+
+module Image = struct
+  type t = { src : string; width : int; height : int; srcset : (string * int) list }
+end
+
+module Img = struct
+  let make ~(src : Image.t) ~alt ?sizes ?(loading = `Lazy) ?class_ () =
+    let srcset =
+      match src.srcset with
+      | [] -> []
+      | set -> [ attr "srcset" (String.concat ", " (List.map (fun (url, w) -> Site.url url ^ " " ^ string_of_int w ^ "w") set)) ]
+    in
+    let optional name = function Some v -> [ attr name v ] | None -> [] in
+    element "img"
+      ([ attr "src" (Site.url src.src); attr "alt" alt; attr "width" (string_of_int src.width); attr "height" (string_of_int src.height) ]
+      @ srcset @ optional "sizes" sizes
+      @ [ attr "loading" (match loading with `Lazy -> "lazy" | `Eager -> "eager"); attr "decoding" "async" ]
+      @ optional "class" class_)
+      []
 end

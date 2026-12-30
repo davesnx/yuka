@@ -3,6 +3,49 @@ open Types
 let stopped_key = "__yuka_stopped"
 let acted : (unit -> unit) ref = ref ignore
 let live_mark : ((string * Json.t) list -> unit) ref = ref ignore
+let answer_key name input = "r:" ^ name ^ " " ^ Json.to_key input
+let clock = ref 0
+
+let refreshed () : int Host.table =
+  match Host.get_prop Web.DOM.document "__yukaRefreshed" with
+  | Some t -> t
+  | None ->
+      let t = Host.table () in
+      Host.set_prop Web.DOM.document "__yukaRefreshed" t;
+      t
+
+let every_key = ""
+
+let mark subject =
+  if Host.in_browser then begin
+    let t = refreshed () in
+    incr clock;
+    let full = Host.table_size t >= 200 in
+    if full then Host.table_clear t;
+    Host.table_set t (if full then every_key else subject) !clock
+  end
+
+let refresh_uses : (string -> string option -> unit) ref = ref (fun _ _ -> ())
+
+let invalidated fields =
+  let one : Json.t -> unit = function
+    | `List (`String name :: input) ->
+        let key = match input with input :: _ -> Some (answer_key name input) | [] -> None in
+        mark (Option.value key ~default:name);
+        !refresh_uses name key
+    | _ -> ()
+  in
+  match List.assoc_opt "invalidate" fields with Some (`List all) -> List.iter one all | _ -> ()
+
+let succeeded fields callbacks =
+  !acted ();
+  !live_mark fields;
+  match callbacks () with
+  | () -> invalidated fields
+  | exception e ->
+      invalidated fields;
+      raise e
+
 let client_navigate : (replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit) option ref = ref None
 let reload () = Host.navigate true (Host.current_url ())
 let client_refresh = ref reload
@@ -10,7 +53,6 @@ let loaded = ref ""
 let no_swap (_ : Host.node option) = ()
 let swapped = ref no_swap
 type navigated = Region of Host.node | Part of string
-let clock = ref 0
 type render = { root : Host.node; sent : int; mutable waiting : (unit -> unit) list option }
 let render_key = "__yukaRender"
 let answered : (int -> navigated -> unit) ref = ref (fun _ _ -> ())

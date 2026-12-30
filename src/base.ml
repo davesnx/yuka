@@ -15,6 +15,7 @@ type owner = Scheduler.owner = {
 
 let current_owner : owner option ref = ref None
 let current_owner () = Scheduler.here current_owner (fun d -> d.owner)
+let () = if Dev.on then Dev.owners (fun [@u] () -> !(current_owner ()))
 
 let new_owner () =
   let current_owner = current_owner () in
@@ -116,6 +117,7 @@ let run_effect queue ?cleanup body =
     teardown ()
   in
   node.owner <- Some child;
+  if Dev.on then (match Dev.name_of body with Some s -> Dev.name node s | None -> ());
   if queue == Scheduler.late && !(Scheduler.depth ()) > 0 then begin
     node.state <- 2;
     let late = Scheduler.mine queue in
@@ -151,7 +153,7 @@ let warn_ownerless cleanup body =
   if !(current_owner ()) != None || !(Scheduler.depth ()) = 0 then body
   else
     let created = ref (Some (Dev.ownerless_effect ())) in
-    fun () ->
+    let warned () =
       let result = body () in
       (match (!created, !(Scheduler.listener ())) with
       | Some error, Some node when cleanup != None || node.head != None ->
@@ -159,6 +161,9 @@ let warn_ownerless cleanup body =
           Dev.warn_ownerless error
       | _ -> ());
       result
+    in
+    (match Dev.name_of body with Some name -> Dev.name warned name | None -> ());
+    warned
 
 module Effect = struct
   let before ?cleanup body =

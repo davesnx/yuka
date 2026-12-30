@@ -104,6 +104,20 @@ let[@client] make ~(tags : Model.Tag.t list) ?(limit : int = 3) () =
   `alt_key`, `meta_key`) and the pointer position in the viewport
   (`client_x`, `client_y`). `prevent_default` and `stop_propagation`
   act on it.
+- `on_click` and `Yuka.on "click"` listen on the document, one listener
+  for each event name. The handlers run from the target to the outer
+  elements. `stop_propagation`, or a handler that raises, stops the
+  handlers of the outer elements. Only `focus`, `blur`, `mouseenter`,
+  `mouseleave`, `load`, `error` and `scroll` listen on the element.
+- An event that does not bubble does not get to the document, so a
+  handler from `Yuka.on` never runs for it. A custom element can send such
+  an event: `new CustomEvent("card-select")` has `bubbles: false`. Use
+  `Yuka.on_element "card-select" handler`: it listens on the element. When
+  the event bubbles, this handler runs before the event gets to the
+  document, thus before the `Yuka.on` handlers of the outer elements, and
+  its `stop_propagation` stops them. It also runs before the `Yuka.on`
+  handlers of the elements inside it, and its `stop_propagation` stops
+  those too.
 - A hole is a part of the markup that updates when a State it reads
   changes. The ppx makes a hole of each child or attribute of an HTML tag
   that is not a constant: `hidden=(Yuka.State.get all)` and the list that
@@ -113,6 +127,36 @@ let[@client] make ~(tags : Model.Tag.t list) ?(limit : int = 3) () =
   `State.update` on it raises `Invalid_argument`.
 
 [`state.md`](state.md) explains State, memos and effects.
+
+## Custom events
+
+A custom element or a script can send a `CustomEvent` with a value in
+`detail`. `Yuka.Event.detail codec event` reads that value with a codec.
+It gives `Error message` when the value does not decode, when the event
+has no `detail`, or when `JSON.stringify` cannot write it. The value goes
+through JSON, so a `Date` becomes a string. Attach the handler with
+`Yuka.on "name"`. Yuka listens for events on the document, so send the
+event with `bubbles: true`, and from inside a shadow root also with
+`composed: true`:
+`new CustomEvent("pick", { bubbles: true, composed: true, detail })`.
+This code compiles in a library with `(modes native melange)`, so you do
+not need a `.melange.ml` file. The handler runs only in the browser.
+
+```ocaml
+(* shared/picker.ml *)
+type pick = { id : int; label : string } [@@deriving codec]
+
+let view () =
+  let picked = Yuka.State.make "nothing" in
+  Yuka.element "color-picker"
+    [
+      Yuka.on "pick" (fun event ->
+          match Yuka.Event.detail pick_codec event with
+          | Ok pick -> Yuka.State.set picked pick.label
+          | Error message -> Yuka.State.set picked message);
+    ]
+    [ Yuka.hole (fun () -> Yuka.text (Yuka.State.get picked)) ]
+```
 
 ## Ids for labels
 
@@ -145,6 +189,48 @@ attribute inside that reads a State is a hole of its own and updates. An element
 island has started (a new list row, an `Await` value that arrives later)
 gets a new id, which the server never printed.
 
+## Custom elements
+
+A custom element has a `-` in its tag, as `user-card`. `.mlx` does not
+parse such a tag, and the ppx accepts only HTML and SVG tags. Make the
+element with `Yuka.element`, and its attributes with `Yuka.attr`,
+`Yuka.hole_attr`, `Yuka.prop` and `Yuka.on`. Put it in markup as a child:
+
+```ocaml
+(* shared/model.ml *)
+module User = struct
+  type t = { name : string; id : int } [@@deriving codec]
+end
+```
+
+```ocaml
+(* shared/card.mlx *)
+let[@client] make ~(user : Model.User.t) () =
+  let user = Yuka.State.make user and picked = Yuka.State.make 0 in
+  <div>
+    (Yuka.element "user-card"
+       [ Yuka.attr "label" "Owner";
+         Yuka.prop "user" Model.User.codec (fun () -> Yuka.State.get user);
+         Yuka.on "card-select" (fun _ -> Yuka.State.update picked succ) ]
+       [ Yuka.hole (fun () -> Yuka.int (Yuka.State.get picked)) ])
+  </div>
+```
+
+- The server prints the tag, the attributes and the children. The browser
+  keeps that element when it hydrates.
+- `Yuka.prop "user" codec f` sets the JavaScript property `user` of the
+  element, not an attribute. The value is the JSON of `f ()`, written with
+  the codec: here the object `{"name": ..., "id": ...}`. Yuka sets it when
+  it hydrates or mounts the element, and again when a State that `f`
+  reads changes. The server prints nothing for it. `innerHTML`,
+  `outerHTML` and the names that start with `on` are refused. On an
+  element with no `-` in its tag, the URL attributes of `Yuka.attr` (as
+  `href` or `src`) are refused too.
+- `Yuka.on "card-select"` receives a custom event. Yuka listens for it on
+  the document, so the element must dispatch it with `bubbles: true`.
+  For a custom event that does not bubble, use `Yuka.on_element`. Read
+  the data of the event with `Yuka.Event.detail`.
+
 ## Form errors
 
 [Data](data.md#form-errors) explains how `Yuka.Form` shows field errors
@@ -157,7 +243,7 @@ The `start` prop says when the browser downloads and starts the island:
 | `start` | Download | Start |
 |---|---|---|
 | `` `Load `` (default) | when the page opens | when the page opens |
-| `` `Idle `` | when the page opens | when the browser is idle |
+| `` `Idle `` | when the page opens | when the browser is idle, or after 2 seconds |
 | `` `Visible `` | when the page opens | when the island is visible |
 | `` `Interaction `` | when the page opens | at the first pointer, focus or touch event inside it |
 | `` `Lazy trigger `` | at `trigger` | at `trigger` |

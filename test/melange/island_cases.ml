@@ -334,7 +334,7 @@ let fill_runs () =
   Dom_cases.set_html body (shell ^ {|<template data-yuka-fill="|} ^ id ^ {|">|} ^ chunk ^ "</template>");
   eval_in doc ({|window.__yukaFill("|} ^ id ^ {|")|});
   check "filled"
-    "<div>x<!--[s1--><section><!--[-->4<!--]--><!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
+    "<div>x<!--[--><section><!--[-->4<!--]--><!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
     (Dom_cases.html body);
   ignore a
 
@@ -359,7 +359,7 @@ let fill_script_removed () =
   run_scripts doc
     ({|<template data-yuka-fill="|} ^ id ^ {|">|} ^ chunk ^ {|</template><script>__yukaFill("|} ^ id ^ {|")</script>|});
   check "no template, no script"
-    "<div>x<!--[s1--><section><!--[-->4<!--]--><!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
+    "<div>x<!--[--><section><!--[-->4<!--]--><!--[--><i>z</i><!--]-->t</section><!--]--><p></p></div>"
     (Dom_cases.html (doc_body doc))
 
 let parsed : Dom_cases.node -> unit =
@@ -383,7 +383,7 @@ let first_load_broken () =
   check "a fill removes its failed view" "3" (ints (Array.length (Dom_cases.query_all body "template")));
   parsed doc;
   check "each pending await shows its failed view, an island one too, and its async value fails"
-    ({|<div><!--[--><b>F1</b><!--]--><!--[--><!--]--><!--[s3-->D3<!--]--></div>|}
+    ({|<div><!--[--><b>F1</b><!--]--><!--[--><!--]--><!--[-->D3<!--]--></div>|}
     ^ {|<yuka-island data-id="i1"><!--[--><b>F4</b><!--]--></yuka-island>|}
     ^ {|<script type="application/json" data-yuka-props="i1">{"$async":"a1"}</script>|}
     ^ {|<script type="application/json" data-yuka-props="i2">{"$async":"a2","ok":1}</script>|}
@@ -398,7 +398,7 @@ let first_load_broken () =
   eval_in doc {|window.__yukaFill("s1")|};
   parsed doc;
   check "a complete stream changes nothing at the end"
-    {|<div><!--[s1-->D1<!--]--></div><script type="application/json" data-yuka-props="i1">{"$async":"a1"}</script>|}
+    {|<div><!--[-->D1<!--]--></div><script type="application/json" data-yuka-props="i1">{"$async":"a1"}</script>|}
     (Dom_cases.html body)
 
 let fill_then_hydrate () =
@@ -554,7 +554,7 @@ let stub_browser : unit -> unit =
   [%mel.raw
     {|function () {
   globalThis.__idle = [];
-  window.requestIdleCallback = function (f) { globalThis.__idle.push(f); return globalThis.__idle.length - 1; };
+  window.requestIdleCallback = function (f, options) { globalThis.__idle.push(f); globalThis.__idleTimeout = options && options.timeout; return globalThis.__idle.length - 1; };
   window.cancelIdleCallback = function (id) { globalThis.__idle[id] = null; };
   globalThis.__io = null;
   window.IntersectionObserver = function (cb) { this.cb = cb; this.targets = []; this.disconnected = false; globalThis.__io = this; };
@@ -562,6 +562,7 @@ let stub_browser : unit -> unit =
   window.IntersectionObserver.prototype.disconnect = function () { this.disconnected = true; };
 }|}]
 
+let idle_timeout : unit -> int = [%mel.raw "function () { return globalThis.__idleTimeout || 0 }"]
 let unstub_idle : unit -> unit = [%mel.raw "function () { delete window.requestIdleCallback }"]
 let unstub_io : unit -> unit = [%mel.raw "function () { delete window.IntersectionObserver }"]
 let run_idle : unit -> int = [%mel.raw "function () { const l = globalThis.__idle; globalThis.__idle = []; const live = l.filter(function (f) { return f }); live.forEach(function (f) { f() }); return live.length }"]
@@ -596,6 +597,7 @@ let strategy_idle () =
   start_islands [ counter_entry ];
   Dom_cases.click (btn c);
   check "not started before idle" "0" (spans c);
+  check "starts after 2 seconds when the browser is never idle" "2000" (ints (idle_timeout ()));
   check "one callback" "1" (ints (run_idle ()));
   Dom_cases.click (btn c);
   check "the click before idle is replayed, the new one is live" "2" (spans c)

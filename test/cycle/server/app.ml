@@ -89,6 +89,18 @@ module Layouts = struct
 
   let team ~team:_ ~squad ~children () =
     el "section" ~attrs:[ ("class", "team") ] [ text ("squad " ^ squad); children ]
+
+end
+
+module Heads = struct
+  let org ~org () =
+    Server.Head.make ~title:("Org " ^ org) ~description:("Org <" ^ org ^ "> & co")
+      ~og:[ ("title", "Org"); ("image", "/a.png"); ("image", "/b.png") ]
+      ~twitter:[ ("card", "summary") ]
+      ~json_ld:[ `Assoc [ ("@type", `String "Organization"); ("name", `String "</script><b>") ] ]
+      ()
+
+  let x ~org:_ () = Server.Head.make ~robots:"noindex" ~canonical:"https://example.com/x?a=1&b=\"2\"" ()
 end
 
 let jot_form key =
@@ -115,7 +127,40 @@ let () =
       incr mine_loads;
       Async.return ("secret of " ^ key))
 
+let kept_loads = ref 0
+let kept_padding = ref ""
+let kept_header : (string * string) option ref = ref None
+let stock_level : (int, string) result ref = ref (Ok 5)
+let stock = Yuka.Action.query ~name:"stock" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
+let restock = Yuka.Action.mutation ~name:"restock" ~input:Yuka.Codec.int ~output:Yuka.Codec.unit
+
+let () =
+  Server.Action.implement stock (fun _ _ ->
+      match !stock_level with Ok n -> Async.return n | Error m -> Async.failed m);
+  Server.Action.implement restock (fun request n ->
+      Server.Action.invalidate request ~input:n stock;
+      Async.return ())
+
+let label_input = ref ""
+let label = Yuka.Action.query ~name:"label" ~input:Yuka.Codec.string ~output:Yuka.Codec.unit
+let () = Server.Action.implement label (fun _ _ -> Async.return ())
+
 module Pages = struct
+  let kept ~n ~kept () =
+    Server.page ~title:"Kept" (fun () ->
+        if !label_input <> "" then ignore (Yuka.Remote.make label (fun () -> !label_input));
+        let left = Yuka.Remote.make stock (fun () -> n) in
+        el "p"
+          [
+            text kept;
+            text (match Yuka.Status.data (Yuka.State.get (Yuka.Remote.state left)) with
+                 | Some n -> " stock " ^ string_of_int n
+                 | None -> " no stock");
+          ])
+
+  let kept_old ~n:_ ~kept_old () = Server.page ~title:"Old" (fun () -> el "p" [ text (kept_old ^ !kept_padding) ])
+  let kept_private ~kept_private () = Server.page ~title:"Kept" (fun () -> el "p" [ text kept_private ])
+
   let team_form ~team:_ ~squad:_ () = Server.page ~title:"Team form" (fun () -> jot_form "team")
 
   let entry () =
@@ -132,6 +177,23 @@ module Pages = struct
                     Yuka.Form.field_error_view form `Title (fun ~id:_ m -> el "p" [ text ("title error: " ^ m) ]);
                     Yuka.Form.field_error_view form `Count (fun ~id:_ m -> el "p" [ text ("count error: " ^ m) ]);
                     Yuka.Form.form_errors_view form (fun m -> el "p" [ text ("form error: " ^ m) ]);
+                  ])
+              ();
+            Yuka.Form.make ~action:sign_up
+              ~children:(fun form ->
+                el "div"
+                  [
+                    el "input" ~attrs:[ ("name", "email"); ("value", Yuka.Form.value form `Email) ] [];
+                    Yuka.Form.field_error_view form `Email (fun ~id:_ m -> el "p" [ text ("email error: " ^ m) ]);
+                  ])
+              ();
+            Yuka.Form.make ~action:upload
+              ~children:(fun form ->
+                el "div"
+                  [
+                    el "input" ~attrs:[ ("name", "caption"); ("value", Yuka.Form.value form `Caption) ] [];
+                    el "input" ~attrs:[ ("name", "photo"); ("type", "file") ] [];
+                    Yuka.Form.field_error_view form `Photo (fun ~id:_ m -> el "p" [ text ("photo error: " ^ m) ]);
                   ])
               ();
             jot_form "one";
@@ -155,8 +217,18 @@ module Pages = struct
   let plain () = Server.page ~title:"Plain" (fun () -> el "p" [ text "plain" ])
 
   let find ~q ~tag () =
-    Server.page ~title:"Caf\xc3\xa9 \xe2\x9c\x93" (fun () ->
+    Server.page ~title:"Caf\xc3\xa9 \xe2\x9c\x93" ~lang:"es" ~html_attributes:[ ("data-theme", "a\"b") ] (fun () ->
         text (Option.value q ~default:"-" ^ "|" ^ String.concat "," tag))
+
+  let hello ~locale () =
+    let open I18n_shared in
+    Server.page ~lang:(Messages.tag locale) ~title:(Messages.title locale) (fun () ->
+        el "main"
+          [ el "h1" [ text (Messages.hello locale ~name:"Ada") ];
+            Yuka.runtime_island ~name:"Greeting" ~props:(Yuka.Codec.encode Messages.locale_codec locale) (fun () ->
+                el "div"
+                  [ el "p" [ text (Messages.hello locale ~name:"island") ];
+                    el "span" [ text (Format_samples.line locale) ] ]) ])
 
   let island name =
     Yuka.runtime_island ~name ~props:`Null (fun () ->
@@ -195,6 +267,10 @@ module Pages = struct
             if v = "explode" then failwith "fill secret"
             else if v = "island" then island "Late"
             else if v = "live" then live_island ()
+            else if v = "scripts" then
+              Yuka.fragment
+                [ el "script" [ text "window.a=1" ];
+                  el "script" ~attrs:[ ("type", "application/json") ] [ text "{}" ] ]
             else text v)
           ())
 
@@ -227,7 +303,13 @@ module Pages = struct
              [ team; string_of_int user; squad; profile ]))
 
   let org_item ~org ~n ~org_item () =
-    Server.page (fun () ->
+    Server.page
+      ~head:
+        (Server.Head.make ~description:"Item" ~og:[ ("title", "Item \"2\"") ]
+           ~alternates:[ ("es", "/es/x") ]
+           ~json_ld:[ `Assoc [ ("@type", `String "Article") ] ]
+           ())
+      (fun () ->
         let item = text (String.concat " " [ org; string_of_int n; org_item ]) in
         if !typed_links then el "p" [ item; el "a" ~attrs:[ ("href", Routes.org_item ~org ~n ()) ] [ text "self" ] ]
         else item)
@@ -250,6 +332,20 @@ end
 let last_request : Server.request option ref = ref None
 
 module Loaders = struct
+  let kept req ~n =
+    incr kept_loads;
+    Option.iter (Server.Request.add_header req) !kept_header;
+    if n = 0 then later () else Async.return (Ok ("product " ^ string_of_int n))
+
+  let kept_old _req ~n:_ =
+    incr kept_loads;
+    let load = "load " ^ string_of_int !kept_loads in
+    match !stock_level with Ok _ -> Async.return (Ok load) | Error m -> Async.return (Error (Server.Fail m))
+
+  let kept_private req =
+    incr kept_loads;
+    Async.return (Ok (Option.value (Server.Request.session req) ~default:"-"))
+
   let squad_version = ref ""
 
   let squad _req ~team =
@@ -441,6 +537,12 @@ let () =
       | "nope" -> Server.Action.reject "Refused"
       | "boom" -> failwith "secret boom"
       | t -> Async.return (Ok t));
+  Server.Form.implement upload (fun _ u ->
+      saved := String.concat "|" [ u.caption; u.photo.filename; u.photo.content_type; u.photo.content ] :: !saved;
+      Async.return (Ok u.photo.filename));
+  Server.Form.implement sign_up (fun _ s ->
+      saved := ("sign up " ^ s.email) :: !saved;
+      Async.return (Ok s.email));
   Server.Form.implement jot (fun _ n ->
       saved := ("jot " ^ n.body) :: !saved;
       if n.body = "x" then Async.return (Error [ (Some `Body, "Too short") ])

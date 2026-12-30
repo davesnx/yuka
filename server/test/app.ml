@@ -1,13 +1,15 @@
 let el tag ?(attrs = []) children =
   Yuka.element tag (List.map (fun (k, v) -> Yuka.attr k v) attrs) children
 
+let extra_links : string list ref = ref []
 let link href = el "a" ~attrs:[ ("href", href) ] [ Yuka.text href ]
 let root ~children () = el "div" ~attrs:[ ("class", "root") ] [ children ]
 
 let home () =
   Yuka.Server.page ~title:"Home" (fun () ->
       el "main"
-        [
+        (List.map link !extra_links
+        @ [
           link (Yuka.Router.url "/post/hello");
           link (Yuka.Router.url "/post/missing");
           link (Yuka.Router.url "/secret");
@@ -19,7 +21,7 @@ let home () =
           link (Yuka.Router.url "/_yuka/app.js");
           link (Yuka.Router.url "/guide");
           link (Yuka.Router.url "/a%2Fb");
-        ])
+        ]))
 
 let docs () = Yuka.Server.page ~title:"Docs" (fun () -> el "p" [ Yuka.text "docs" ])
 
@@ -82,6 +84,8 @@ let target req =
     (Yuka.Server.Request.target req ^ " " ^ match Yuka_server.request req with None -> "no ache request" | Some _ -> "ache")
 
 let session req = Yuka.Server.text (Option.value (Yuka.Server.Request.session req) ~default:"none")
+
+let request_id req = Yuka.Server.text (Option.value (Yuka_server.request_id req) ~default:"none")
 
 let sum req =
   Yuka.Async.bind (Yuka.Server.Request.json req Yuka.Codec.(list int)) (function

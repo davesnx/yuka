@@ -273,7 +273,8 @@ function of the form:
 - `Yuka.Form.value form field` is the value that the user sent, after a
   failed post (422); else `""`.
 - In an island, a submit decodes the fields in the browser first (an
-  error shows at once, with no request), then calls the action.
+  error shows at once, with no request), then calls the action. When a
+  field loses the focus, the browser decodes it and shows its errors.
   `Yuka.Form.pending form` is a read-only State, true while it waits; `disabled` above
   updates with it. On
   `Ok output`, `on_ok output` runs, or else the page follows the redirect
@@ -282,6 +283,81 @@ function of the form:
   and keeps the history entry, the scroll position and the focus.
 - Two forms of one action on a page need different `key`s:
   `<Yuka.Form action key="top">`.
+
+### Field checks
+
+`[@check f]` on a field adds a check to the field. `f` gets the read
+value and gives `Ok ()` or `Error message`. The check runs each time the
+form decodes: in the browser, when the field loses the focus and at
+submit, and on the server, before the implementation. So the browser and
+the server give the same message:
+
+```ocaml
+(* shared/actions.ml *)
+let email_check email = if String.contains email '@' then Ok () else Error "Email is not valid"
+
+type sign_up = { email : string; [@check email_check] name : string } [@@deriving form]
+```
+
+- In an island, when a field loses the focus, the form reads that field
+  again and shows its errors, with no request. The focus does not move.
+  This also removes an error of the server for that field, if the field
+  now reads with no error. When the focus goes to a button, the form does
+  not check: an error that shows above the button can move it before the
+  click ends. The submit then checks every field.
+- With no JavaScript, a post with a failed check answers 422 with the
+  message, and the implementation does not run.
+- An action call (`/_yuka/action/NAME`) with a failed check answers the
+  field errors, as the implementation does.
+- The check runs only when the field reads: a missing field shows
+  "Missing".
+
+### File fields
+
+A field of type `Yuka.Form.file` is a file input. It needs
+`[@max_bytes n]`, the largest file in bytes. Use
+`Yuka.Form.file option` for a file that the user can leave out:
+
+```ocaml
+(* shared/attach_form.mlx *)
+type attachment = { note : string; file : Yuka.Form.file; [@max_bytes 64_000] } [@@deriving form]
+
+let attach = Yuka.Form.action ~name:"attach" ~fields:attachment_form ~output:Yuka.Codec.string
+```
+
+On the server, the implementation gets the file as a record:
+`filename` (the name the browser gives, with no path), `content_type`,
+`size` and `content` (the bytes):
+
+```ocaml
+(* server/handlers.ml *)
+Yuka.Server.Form.implement Attach_form.attach (fun _request { note; file } ->
+    Yuka.Async.return (Ok (note ^ ": " ^ file.filename ^ ", " ^ string_of_int file.size ^ " bytes")))
+```
+
+- `<Yuka.Form action>` prints `enctype="multipart/form-data"` when the
+  form has a file field. Write the input as
+  `<input type_=`file name="file" />`.
+- A file with more than `max_bytes` bytes gives the field error
+  "File is too large (at most N bytes)". No file gives "Missing".
+- With no JavaScript, the browser posts the form as `multipart/form-data`.
+  The server reads at most 1 MiB plus the largest sum of `max_bytes` of
+  a form with file fields, and stops to read at that limit (413). A file
+  larger than its `max_bytes`, in a body inside that limit, gives a 422
+  page with the field error.
+- In an island, the submit checks the size of the file in the browser,
+  so a file that is too large shows the error with no request. Then the
+  island sends the form as `multipart/form-data` to `/_yuka/action/NAME`
+  with an `XMLHttpRequest`, because `fetch` gives no upload progress.
+  `Yuka.Form.progress form` is a read-only State: `Some fraction` (from
+  `0.` to `1.`), the part of the body that the browser sent. It stays
+  `Some 1.` while the server works, and is `None` when the answer is
+  handled.
+- In the browser, the `content` of the file is `""`: the browser sends
+  the file. `Yuka.Form.encode` writes no value for a file, so
+  `Yuka.Action.call` cannot send one.
+- The browser code of the upload is only in the JavaScript of a form
+  with a file field.
 
 ### Form errors
 
@@ -461,6 +537,22 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
   them, no use of the input reads an answer sent before them, also not one
   of an older navigation or prefetch. This includes a use that starts
   later: it waits on the request in flight or sends one.
+- An action on the server says which queries it changed, so the island
+  that calls it does not need to know who shows the data:
+
+  ```ocaml
+  Yuka.Server.Action.implement Issue.rename (fun request { id; title } ->
+      Store.rename id title;
+      Yuka.Server.Action.invalidate request ~input:id Issue.get;
+      Yuka.Server.Action.invalidate request Issue.list;
+      Yuka.Async.return ())
+  ```
+
+  With `~input`, only the uses with that input send the query again;
+  without it, every use does. A failed action sends nothing to the
+  browser. The call also drops the kept pages that ran the query (see
+  "Kept pages" in [Router](router.md)), so call it after the change is
+  written.
 - `Yuka.Remote.optimistic` shows a change at once and removes it when
   the action fails. When the action succeeds, the change stays, also when
   a navigation sent before that brings an older answer.
@@ -600,6 +692,13 @@ first byte up to that largest limit later.
 A page whose `Cache-Control` is shared (`public` or `s-maxage`) does not
 stream: the server sends it when every `Await` has settled, whatever
 `blocking` says.
+
+A crawler that does not run JavaScript would see only `loading` in a
+streamed page. So the server also does not stream to a request whose
+`User-Agent` contains one of the `bots` of `Yuka.Server.config`, compared
+without case. The default is `Yuka.Server.bots`: `bot`, `crawl`, `spider`,
+`slurp`, `facebookexternalhit` and `whatsapp`. Give your own list with
+`~bots:[ ... ]`; `~bots:[]` turns this off.
 In a server render, `message` is the message of a
 `Yuka.Server.Action.reject`, else `"server error"`, so the HTML never has
 the detail of a failure.
@@ -608,6 +707,84 @@ When the connection breaks before a pending value comes, the `Await`
 shows `failed "broken"`, on a first load and on a client navigation.
 The server sends that view with the page, so keep `failed` small. The
 values that came stay. See [Router](router.md) for `Yuka.Browser.stream`.
+
+`loading` is optional. With no `loading`, the value joins the nearest
+`<Yuka.Pending>` above it (see the next section). With no `loading` and no
+`Pending` above, the `Await` shows nothing until the value is ready, and a
+dev build writes a console error.
+
+## Wait for many values: Pending
+
+`<Yuka.Pending>` makes many values that load change the page one time.
+Use it when one input, for example a filter, starts more than one query.
+Here an island makes the `filter` State and gives it to this component:
+
+```ocaml
+let results ~filter () =
+  <Yuka.Pending fallback=(<p>"Loading..."</p>)>
+    (fun () ->
+      let issues = Yuka.Async.memo (fun () -> Yuka.Action.call Issues.search (Yuka.State.get filter)) in
+      let counts = Yuka.Async.memo (fun () -> Yuka.Action.call Issues.counts (Yuka.State.get filter)) in
+      let busy = Yuka.Pending.busy () in
+      <div class_=(if Yuka.State.get busy then "busy" else "")>
+        <Counts status=(fun () -> Yuka.State.get counts) />
+        <Issue_list status=(fun () -> Yuka.State.get issues) />
+      </div>)
+  </Yuka.Pending>
+```
+
+The child is a function, `(fun () -> ...)`; it runs one time. Markup
+children are also correct (`<Yuka.Pending fallback>
+<Panel /></Yuka.Pending>`): the ppx puts them in a function. But a markup
+child that is not a constant is a hole, and a source that a hole makes
+starts only when the hole runs. On the server that is too late to hold
+the boundary, so make the sources in the function.
+
+A source is a value that loads under the `Pending`: a `Yuka.Async.memo`, a
+`Yuka.Remote.make`, or an `<Yuka.Await>` with no `loading`. A source joins
+the nearest `Pending` above it.
+
+- `fallback` shows until every source has its first value. Then the
+  children show. In the browser, the children are made off the page and
+  move in at that time.
+- After that, when the filter changes, the old view stays. When the last
+  source has its new value, all new values show in one step. A failure
+  changes with the others.
+- A hole whose new content makes new sources keeps its old content until
+  they are ready. During that time the old content stays live: it
+  updates and its event handlers run.
+- A row that `Yuka.each` adds after the children show is mounted at
+  once, with the loading state of its own sources. Its sources hold the
+  other new values of the `Pending` until they are ready. To change the
+  rows in one step, load their data in the list's source.
+- A State that is not a source changes at once. The filter input above
+  shows the new text at once. To keep a part in step with the data, read
+  the input from the data: for example, make the memo give the filter
+  together with the rows.
+- `Yuka.Pending.busy ()` gives a `bool` State of the nearest `Pending`: it
+  is `true` from the time a source starts to load until the view changes.
+  Call it when the children, a hole or a row are made. Outside a
+  `Pending` it stays `false`, and a dev build writes a console error.
+- Each `Pending` changes alone. An inner `Pending` waits only for its own
+  sources. On the first load, an inner `Pending` that is ready before the
+  outer one shows its content when the outer one shows its children.
+- An `<Yuka.Await>` with its own `loading` is not a source. It shows its
+  own `loading`, as before.
+
+On the server, the children are made one time. When every source is
+ready at the end of the render, the children print in place. Else a
+streamed page sends `fallback` first and the children later, in one part.
+The page waits up to 0.1 seconds for the sources before it sends
+`fallback`, as it does for an `<Yuka.Await>`. A page that is not streamed,
+for example for a bot, waits for the sources up to the request timeout and
+has the children in place. A source that a hole makes
+only when that part prints does not hold the part: it shows its own
+state.
+
+At hydration, when every source has its value, the children use the
+server HTML, as usual. When a source is still loading in the browser,
+the server HTML stays as it is, with no event handlers, until the sources
+are ready; then the new nodes replace it one time.
 
 ## Errors: Catch
 

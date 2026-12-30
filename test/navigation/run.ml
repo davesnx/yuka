@@ -857,6 +857,31 @@ let kept_remote_adopts_answer finish =
           check "still no fetch" "2" (ints (calls ()));
           finish ()))
 
+let keep_html_attr : unit -> unit = [%mel.raw "function () { document.documentElement.setAttribute('data-mode', 'keep') }"]
+
+let html_attributes finish =
+  setup (page {|<a id="l" href="/one">one</a>|});
+  keep_html_attr ();
+  plain_start ();
+  ignore (click "#l" "");
+  resolve_call 0 {|<!doctype html><html lang="fr" dir="rtl"><head><title>One</title></head><body><main>one</main></body></html>|} "";
+  tick (fun () ->
+      check "document: lang" "fr" (attr "html" "lang");
+      check "document: dir" "rtl" (attr "html" "dir");
+      check "document: other attribute kept" "keep" (attr "html" "data-mode");
+      setup "";
+      outlet_page ();
+      keep_html_attr ();
+      render ~islands:(runtime_registry [ probe_entry ]) ();
+      ignore (click "#two" "");
+      resolve_headers 0 "<p>new</p>" 200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1"); ("yuka-html", "%20lang%3D%22es%22%20class%3D%22a%26quot%3Bb%22") |];
+      tick (fun () ->
+          check "outlet: lang" "es" (attr "html" "lang");
+          check "outlet: escaped value" {|a"b|} (attr "html" "class");
+          check "outlet: other attribute kept" "keep" (attr "html" "data-mode");
+          finish ()))
+
 let count_selector : string -> int = [%mel.raw "function (sel) { return document.querySelectorAll(sel).length }"]
 
 let resolve_stream : int -> (string * string) array -> unit =
@@ -1877,6 +1902,262 @@ let action_survives_own_render finish =
       check "one action call" "1" (ints (calls ()));
       check "the call is not aborted by that render" "false" (bools (call_aborted 0));
       finish ())
+
+let dev_island n =
+  {|<yuka-island data-name="Rerender" data-id="i1" style="display:contents"><!--[--><button id="b">0</button><!--]--></yuka-island><script type="application/json" data-yuka-props="i1">|}
+  ^ ints n ^ "</script>"
+
+let dev_markup title text island =
+  doc title
+    ({|<nav><a id="home" href="/">home</a></nav><main><h1 id="h">|} ^ text ^ "</h1>" ^ island ^ "</main>")
+
+let dev_swap_page () =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<nav><a id="home" href="/">home</a></nav><main><h1 id="h">old</h1>|} ^ dev_island 1 ^ "</main>");
+  render ~islands:(runtime_registry [ rerender_entry ]) ();
+  ignore (click "#b" "");
+  run_dev (Private.dev_script {|{"session":"a","build":2,"page":1,"server":1,"error":null}|});
+  dev_send {|{"session":"a","build":3,"page":1,"server":3,"error":null}|}
+
+let dev_swap finish =
+  dev_swap_page ();
+  tick (fun () ->
+      check "the island has state" "1" (attr_text "#b");
+      let i = calls () - 1 in
+      check "a server build fetches the page" "http://localhost/start?x=1" (call_url i);
+      check "as a client navigation of the whole page" "-" (call_header i);
+      resolve_headers i (dev_markup "new" "new" (dev_island 1)) 200 [| ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "no reload" "" (log_read ());
+          check "the markup is swapped" "new" (attr_text "#h");
+          check "the title follows" "new" (title ());
+          check "the island outside the change keeps its state" "1" (attr_text "#b");
+          check "the panel button stays" "Yuka" (attr_text "#yuka-dev-toggle");
+          finish ()))
+
+let move_to : string -> unit = [%mel.raw "function (url) { window.history.pushState(null, '', url) }"]
+
+let dev_swap_moved finish =
+  dev_swap_page ();
+  tick (fun () ->
+      let i = calls () - 1 in
+      move_to "/other";
+      resolve_headers i (dev_markup "new" "new" (dev_island 1)) 200 [| ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "the answer for the page left behind is not used" "old" (attr_text "#h");
+          check "the page now shown is fetched" "http://localhost/other" (call_url (calls () - 1));
+          finish ()))
+
+let dev_swap_island finish =
+  dev_swap_page ();
+  tick (fun () ->
+      resolve_headers (calls () - 1) (dev_markup "new" "new" (dev_island 2)) 200 [| ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "new island props: a reload" "assign" (log_read ());
+          check "nothing swapped" "old" (attr_text "#h");
+          finish ()))
+
+let dev_swap_build finish =
+  dev_swap_page ();
+  tick (fun () ->
+      resolve_headers (calls () - 1) (dev_markup "new" "new" (dev_island 1)) 200 [| ("yuka-build", "b2") |];
+      tick (fun () ->
+          check "a new client build: a reload" "assign" (log_read ());
+          check "nothing swapped" "old" (attr_text "#h");
+          finish ()))
+
+let dev_swap_down finish =
+  dev_swap_page ();
+  tick (fun () ->
+      reject_call (calls () - 1);
+      tick (fun () ->
+          check "no answer: a reload" "assign" (log_read ());
+          finish ()))
+
+let dev_swap_error finish =
+  dev_page ();
+  dev_send {|{"session":"a","build":3,"page":1,"server":3,"error":"File a.ml: Error"}|};
+  check "the overlay shows the error" "File a.ml: Error" (attr_text "#yuka-dev-error");
+  check "no fetch while the build fails" "0" (ints (calls ()));
+  finish ()
+
+external register : m -> runtime_entry = "register" [@@mel.get]
+
+let here : string -> string = [%mel.raw {|function (f) { return require("path").join(__dirname, f) }|}]
+
+let hot_import : string array -> (string -> unit) -> unit =
+  [%mel.raw
+    {|function (files, k) {
+  var p = require("path"), f = globalThis.__yuka_dev.hot;
+  if (typeof f !== "function") return k("no hot hook");
+  f(files.map(function (x) { return p.join(__dirname, x) })).then(function (r) { k(String(r)) }, function (e) { k("hot: " + e.message) });
+}|}]
+
+let hot_files files k = hot_import files (fun r -> try k r with e -> !fail_hook e)
+
+let catch_warnings : unit -> unit =
+  [%mel.raw
+    {|function () {
+  if (!globalThis.__warnSaved) globalThis.__warnSaved = console.warn;
+  var w = globalThis.__warnSaved;
+  globalThis.__warn = [];
+  console.warn = function (m) { if (String(m).indexOf("yuka") === 0) globalThis.__warn.push(String(m)); else w.apply(console, arguments) };
+}|}]
+
+let warned : unit -> string = [%mel.raw {|function () { return globalThis.__warn.join("|") }|}]
+
+let hot_island =
+  {|<yuka-island data-name="Hot" data-id="i1" style="display:contents"><!--[--><button id="hb" data-run="0">a 0 0 </button><!--]--></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
+
+let hot_start k =
+  setup "";
+  catch_warnings ();
+  set_body
+    ("<main>" ^ hot_island
+   ^ {|<yuka-island data-name="Rerender" data-id="i2" style="display:contents"><!--[--><button id="b">0</button><!--]--></yuka-island><script type="application/json" data-yuka-props="i2">1</script>|}
+   ^ "</main>");
+  let registry =
+    Yuka.runtime_registry
+      ~lazy_entries:
+        [ runtime_lazy_entry ~name:"Hot" (fun () -> runtime_promise_map register (import (here "hot_a.js"))) ]
+      [ rerender_entry ]
+  in
+  render ~islands:registry ~navigation:false ();
+  until "the island loads" (fun () -> attr_text "#hb" = "a 0 0 ")
+    (fun () ->
+      ignore (click "#hb" "");
+      ignore (click "#b" "");
+      until "the island has state" (fun () -> attr_text "#hb" = "a 1 1 x")
+        (fun () ->
+          check "the other island has state" "1" (attr_text "#b");
+          k registry)
+        100)
+    100
+
+let hot_keeps finish =
+  hot_start (fun _ ->
+      hot_files [| "hot_b.js" |] (fun swapped ->
+          check "an island module is swapped" "true" swapped;
+          check "new markup; kept States keep their values, the other State starts again" "b 1 0 x" (attr_text "#hb");
+          check "the other island keeps its state" "1" (attr_text "#b");
+          check "a kept State of a hole that ran again keeps its last value" "1" (attr "#hb" "data-run");
+          check "no warning, also no hydration mismatch" "" (warned ());
+          ignore (click "#hb" "");
+          tick (fun () ->
+              check "the new island runs" "b 2 1 xx" (attr_text "#hb");
+              finish ())))
+
+let hot_type finish =
+  hot_start (fun _ ->
+      hot_files [| "hot_c.js" |] (fun swapped ->
+          check "an island module is swapped" "true" swapped;
+          check "a kept State whose type changed starts again; the next one keeps its value" "c - 0 x"
+            (attr_text "#hb");
+          check "a warning names the island and the State" "true"
+            (bools (String.starts_with ~prefix:"yuka dev: island Hot: kept State 1 starts again: " (warned ())));
+          finish ()))
+
+let hot_not_island finish =
+  hot_start (fun _ ->
+      hot_files [| "hot_b.js"; "hot_plain.js" |] (fun swapped ->
+          check "a module that is not an island: no swap" "false" swapped;
+          check "the island keeps its code and state" "a 1 1 x" (attr_text "#hb");
+          finish ()))
+
+let hot_fails finish =
+  hot_start (fun _ ->
+      hot_files [| "hot_fail.js" |] (fun swapped ->
+          check "an island that fails to start again: the swap fails, so the page reloads" "false" swapped;
+          finish ()))
+
+let hot_next_start finish =
+  hot_start (fun registry ->
+      hot_files [| "hot_b.js" |] (fun swapped ->
+          check "an island module is swapped" "true" swapped;
+          Yuka.stop ();
+          set_body ("<main>" ^ hot_island ^ "</main>");
+          render ~islands:registry ~navigation:false ();
+          until "a later start of the island uses the new module" (fun () -> attr_text "#hb" = "b 0 0 ") finish 100))
+
+let fake_hot : bool -> unit =
+  [%mel.raw
+    {|function (answer) {
+  globalThis.__hot = [];
+  window.__yuka_dev = { hot: function (urls) { globalThis.__hot.push(urls.join(",")); return Promise.resolve(answer) } };
+}|}]
+
+let hot_calls : unit -> string = [%mel.raw {|function () { return globalThis.__hot.join("|") }|}]
+
+let dev_hot_page answer =
+  setup "";
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<nav><a id="home" href="/">home</a></nav><main><h1 id="h">old</h1>|} ^ dev_island 1 ^ "</main>");
+  render ~islands:(runtime_registry [ rerender_entry ]) ();
+  fake_hot answer;
+  run_dev
+    (Private.dev_script ~islands:[ "/_yuka/app/demo/client/../shared/hot.js" ]
+       {|{"session":"a","build":2,"page":1,"server":1,"files":[],"error":null}|})
+
+let dev_hot finish =
+  dev_hot_page true;
+  dev_send
+    {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js","demo/static/s.css"],"error":null}|};
+  tick (fun () ->
+      check "the changed island module is imported again at a new URL" "/_yuka/app/demo/shared/hot.js?v=3"
+        (hot_calls ());
+      let i = calls () - 1 in
+      check "then the page is fetched" "-" (call_header i);
+      resolve_headers i (dev_markup "new" "new" (dev_island 1)) 200 [| ("yuka-build", "b2") |];
+      tick (fun () ->
+          check "no reload" "" (log_read ());
+          check "the markup is swapped" "new" (attr_text "#h");
+          check "the page takes the new build" "b2" (attr "meta[name=yuka-build]" "content");
+          finish ()))
+
+let dev_hot_other finish =
+  dev_hot_page true;
+  dev_send
+    {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js","demo/client/main.js"],"error":null}|};
+  check "a changed module that is not an island reloads" "assign" (log_read ());
+  check "nothing is imported" "" (hot_calls ());
+  finish ()
+
+let dev_hot_refused finish =
+  dev_hot_page false;
+  dev_send {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  tick (fun () ->
+      check "the module is imported" "/_yuka/app/demo/shared/hot.js?v=3" (hot_calls ());
+      check "the runtime refuses it: a reload" "assign" (log_read ());
+      finish ())
+
+let dev_hot_missed finish =
+  dev_hot_page true;
+  dev_send {|{"session":"a","build":4,"from":3,"page":4,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  check "a tab that missed a client build reloads" "assign" (log_read ());
+  check "nothing is imported" "" (hot_calls ());
+  finish ()
+
+let dev_hot_twice finish =
+  dev_hot_page true;
+  dev_send {|{"session":"a","build":3,"from":1,"page":3,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  dev_send {|{"session":"a","build":4,"from":3,"page":4,"server":1,"files":["demo/shared/hot.js"],"error":null}|};
+  check "a client build during the swap of the last one reloads" "assign" (log_read ());
+  check "one import" "/_yuka/app/demo/shared/hot.js?v=3" (hot_calls ());
+  tick finish
+
+let dev_swap_server_children finish =
+  dev_swap_page ();
+  tick (fun () ->
+      let island =
+        {|<yuka-island data-name="Rerender" data-id="i1" style="display:contents"><!--[--><button id="b">0</button><!--[$--><p>new</p><!--]--><!--]--></yuka-island><script type="application/json" data-yuka-props="i1">1</script>|}
+      in
+      resolve_headers (calls () - 1) (dev_markup "new" "new" island) 200 [| ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "an island with children from the server: a reload" "assign" (log_read ());
+          finish ()))
 
 let not_a_page status type_ finish =
   setup (page {|<a id="a" href="/a">a</a>|});
@@ -5430,6 +5711,116 @@ let outer_waits_through how close expected finish =
               check "the end of its stream" expected (outer () ^ ", " ^ ints (calls ()));
               finish ())))
 
+let head_tags : unit -> string =
+  [%mel.raw
+    {|function () { return Array.from(document.head.querySelectorAll("meta[name=description],meta[name=other]"), function (m) { return m.getAttribute("name") + "=" + m.getAttribute("content") + (m.hasAttribute("data-yuka-head") ? "*" : ""); }).join(" ") }|}]
+
+let add_head : string -> unit = [%mel.raw "function (h) { document.head.insertAdjacentHTML('beforeend', h) }"]
+
+let head_tags_replaced finish =
+  setup (page {|<a id="l" href="/one">one</a>|});
+  add_head {|<meta name="description" content="old" data-yuka-head><meta name="other" content="kept">|};
+  plain_start ();
+  ignore (click "#l" "");
+  resolve_call 0
+    {|<!doctype html><html><head><title>One</title><meta name="other" content="not copied"><meta name="description" content="one" data-yuka-head></head><body><main>one</main></body></html>|}
+    "";
+  tick (fun () ->
+      check "document: owned tags replaced, others kept" "other=kept description=one*" (head_tags ());
+      setup "";
+      outlet_page ();
+      add_head {|<meta name="description" content="old" data-yuka-head><meta name="other" content="kept">|};
+      render ~islands:(runtime_registry [ probe_entry ]) ();
+      ignore (click "#two" "");
+      resolve_headers 0
+        {|<template data-yuka-head><meta name="description" content="two" data-yuka-head></template><p id="new">new</p>|}
+        200
+        [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "outlet: owned tags replaced, others kept" "other=kept description=two*" (head_tags ());
+          check "outlet: template removed" "0" (ints (count_selector "template"));
+          check "outlet: content" "new" (attr_text "#new");
+          ignore (click "#home" "");
+          resolve_headers 1 "<p>home</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Home"); ("yuka-build", "b1") |];
+          tick (fun () ->
+              check "outlet without a template: owned tags removed" "other=kept" (head_tags ());
+              finish ())))
+
+let title_count = State.make 0
+
+let titled_entry =
+  runtime_entry ~name:"Titled" (fun json ->
+      Result.map
+        (fun name () ->
+          Browser.title (fun () -> name ^ " " ^ ints (State.get title_count));
+          element "span" [] [ text "t" ])
+        (Codec.decode Codec.string json))
+
+let titled id name =
+  {|<yuka-island data-name="Titled" data-id="|} ^ id
+  ^ {|" style="display:contents"><span>t</span></yuka-island><script type="application/json" data-yuka-props="|}
+  ^ id ^ {|">"|} ^ name ^ {|"</script>|}
+
+let title_page island_outside island_inside =
+  set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
+  set_body
+    ({|<nav><a id="two" href="/two">two</a><a id="three" href="/three">three</a></nav>|} ^ island_outside
+   ^ {|<yuka-outlet data-k="L0" style="display:contents"><p id="old">old</p>|} ^ island_inside ^ "</yuka-outlet>")
+
+let island_title finish =
+  Yuka.stop ();
+  State.set title_count 0;
+  setup "";
+  title_page "" (titled "i1" "inner");
+  render ~islands:(runtime_registry [ titled_entry ]) ();
+  check "outlet island: sets the title at start" "inner 0" (title ());
+  State.set title_count 1;
+  check "outlet island: a State change sets the title" "inner 1" (title ());
+  ignore (click "#two" "");
+  resolve_headers 0 "<p>two</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+  tick (fun () ->
+      check "outlet island: the navigation sets the title of the new page" "Two" (title ());
+      State.set title_count 2;
+      check "outlet island: a disposed island does not set the title" "Two" (title ());
+      Yuka.stop ();
+      State.set title_count 0;
+      setup "";
+      title_page (titled "i1" "layout") "";
+      render ~islands:(runtime_registry [ titled_entry ]) ();
+      check "layout island: sets the title at start" "layout 0" (title ());
+      ignore (click "#two" "");
+      resolve_headers 0 "<p>two</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Two"); ("yuka-build", "b1") |];
+      tick (fun () ->
+          check "layout island: the navigation sets the title of the new page" "Two" (title ());
+          State.set title_count 1;
+          check "layout island: the next State change sets the title again" "layout 1" (title ());
+          ignore (click "#three" "");
+          resolve_headers 1 "<p>three</p>" 200 [| ("yuka-outlet", "L0"); ("yuka-title", "Three"); ("yuka-build", "b1") |];
+          tick (fun () ->
+              check "layout island: the next navigation sets the title again" "Three" (title ());
+              finish ())))
+
+let layout_title_under_overlay finish =
+  Yuka.stop ();
+  State.set title_count 0;
+  setup "";
+  title_page (titled "i1" "layout") "";
+  render ~islands:(runtime_registry [ titled_entry ]) ();
+  ignore (click "#two" "");
+  overlay_answer 0 {|<p id="over">over</p>|};
+  tick (fun () ->
+      check "the overlay sets its title" "Two" (title ());
+      back (fun () ->
+          check "Back gives the title of the background" "layout 0" (title ());
+          ignore (click "#two" "");
+          overlay_answer 1 {|<p id="over">over</p>|};
+          tick (fun () ->
+              State.set title_count 1;
+              check "a layout island sets the title under an overlay" "layout 1" (title ());
+              back (fun () ->
+                  check "Back keeps the newer title of the layout" "layout 1" (title ());
+                  finish ()))))
+
 let all =
   [
     ("navigate before start", navigate_before_start);
@@ -5443,6 +5834,23 @@ let all =
     ("dev: a new session reloads", dev_session);
     ("dev: a build error shows an overlay", dev_error);
     ("dev: the scroll position comes back after the reload", after_scroll);
+    ("dev: a server build swaps the page and keeps the islands", dev_swap);
+    ("dev: a server build answer for a page left behind is fetched again", dev_swap_moved);
+    ("dev: a server build that changes an island reloads", dev_swap_island);
+    ("dev: a server build with a new client build reloads", dev_swap_build);
+    ("dev: a server build with no answer reloads", dev_swap_down);
+    ("dev: a build error with a server build shows the overlay", dev_swap_error);
+    ("dev: a client build of island modules swaps them and the page", dev_hot);
+    ("dev: a client build of another module reloads", dev_hot_other);
+    ("dev: a client build that the runtime refuses reloads", dev_hot_refused);
+    ("dev: a tab that missed a client build reloads", dev_hot_missed);
+    ("dev: a client build during a swap reloads", dev_hot_twice);
+    ("dev: a server build of an island with server children reloads", dev_swap_server_children);
+    ("hot: a new island module starts again and keeps its kept States", hot_keeps);
+    ("hot: a kept State of a changed type starts again", hot_type);
+    ("hot: a module that is not an island swaps nothing", hot_not_island);
+    ("hot: an island that fails to start again fails the swap", hot_fails);
+    ("hot: a later start of the island uses the new module", hot_next_start);
     ("css: sheets of a partial navigation move to the head", partial_css);
     ("css: sheets of a full swap move to the head", full_swap_css);
     ("css: sheets of the first page move to the head at start", first_load_css);
@@ -5521,6 +5929,10 @@ let all =
     ("an outer island waits through a newer navigation (overlay), and its stream breaks", outer_waits_through `Overlay (fun () -> push_error 0) "loading, 3");
     ("an outer island waits through a newer navigation (failed) and reads its answer", outer_waits_through `Failed (fun () -> push_text 0 (part_line "" (apps_answer {|{"ok":"NEW"}|})); push_text 0 "[]\n"; push_end 0) "ready NEW, 2");
     ("an outer island waits through a newer navigation (failed), and its stream breaks", outer_waits_through `Failed (fun () -> push_error 0) "loading, 3");
+    ("a navigation answer sets the attributes of <html>", html_attributes);
+    ("a navigation answer replaces the head tags with data-yuka-head", head_tags_replaced);
+    ("Browser.title: a State change sets the title, a navigation sets the title of the new page", island_title);
+    ("Browser.title: a layout island that sets the title under an overlay keeps it on Back", layout_title_under_overlay);
     ("overlay: shown over the page, Back removes it with no request, Forward shows it", overlay);
     ("overlay: Routes.current and the focus follow the overlay", route_overlay);
     ("overlay: replaced from inside, Browser.back loads the background, a background link closes it", overlay_replaced);

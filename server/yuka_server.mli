@@ -71,6 +71,77 @@ module Signed_cookie : sig
       when its signature is not valid. *)
 end
 
+(** A message for the next page that a person sees, such as "Saved" after a
+    form: an action sets it, and the loader of the page after the redirect
+    takes it. It is in a signed cookie ([yuka-flash], with [HttpOnly], and
+    [Secure] when the sessions have it) that lives one hour. The browser can
+    read the value in its tools: do not put a secret in it. *)
+module Flash : sig
+  val set : sessions -> Yuka.Server.request -> string -> (unit, string) result
+  (** Sets the message, with {!Yuka.Server.Request.add_header}: call it in
+      a guard, a loader, an action, a form action or a handler. A second
+      message replaces the first. [Error] when the cookie is longer than
+      4096 bytes or the message is not valid UTF-8. For more than a text,
+      encode a value with a codec. *)
+
+  val take : sessions -> Yuka.Server.request -> string option
+  (** The message of an earlier request, and removes it, so the next page
+      does not show it again. Call it in a loader or a guard. [None]
+      without a message, when its signature is not valid, and for a
+      prefetch, which leaves the message for the page that the person
+      opens. *)
+end
+
+(** The variables of the process environment that the app reads, as one
+    typed value that is checked when the server starts:
+
+    {[
+      type t = { secret : string; port : int; sentry : string option }
+
+      let env =
+        Yuka_server.Env.(
+          read
+            (let+ secret = required "YUKA_SECRET" string
+             and+ port = default "PORT" int 8080
+             and+ sentry = optional "SENTRY_DSN" string in
+             { secret; port; sentry }))
+    ]}
+
+    A variable with an empty value counts as not set. *)
+module Env : sig
+  type 'a t
+  (** How to read a value from one or more variables. *)
+
+  val required : string -> 'a Yuka.Router.Param.t -> 'a t
+  (** An error when the variable is not set or does not decode. *)
+
+  val optional : string -> 'a Yuka.Router.Param.t -> 'a option t
+  (** [None] when the variable is not set; an error when it does not
+      decode. *)
+
+  val default : string -> 'a Yuka.Router.Param.t -> 'a -> 'a t
+  (** The given value when the variable is not set; an error when it does
+      not decode. *)
+
+  val string : string Yuka.Router.Param.t
+  val int : int Yuka.Router.Param.t
+
+  val bool : bool Yuka.Router.Param.t
+  (** ["true"] and ["false"]. For another type, write a
+      {!Yuka.Router.Param.make}. *)
+
+  val ( let+ ) : 'a t -> ('a -> 'b) -> 'b t
+  val ( and+ ) : 'a t -> 'b t -> ('a * 'b) t
+
+  val read : 'a t -> ('a, string) result
+  (** Reads the variables. [Error] has one line for each variable that is
+      wrong, not only the first. It names the variable and does not show
+      its value, which can be a secret. *)
+
+  val read_exn : 'a t -> 'a
+  (** As {!read}, but raises [Invalid_argument] with the message. *)
+end
+
 type connection
 (** One accepted socket. *)
 
@@ -84,6 +155,7 @@ val handler :
   ?node:Yuka.Server.Live.node ->
   ?sessions:sessions ->
   ?log_requests:bool ->
+  ?trust_proxy:bool ->
   Yuka.Server.config ->
   Yuka.Server.app ->
   handler
@@ -96,9 +168,16 @@ val handler :
     Log: messages go to the [log] of the config, else to the default sink
     of Yuka ({!Yuka.Server.set_default_log}). With [log_requests] (default:
     [true]), each request gives one line at [`Info] when its answer ends:
-    the method, the path without the query, the status and the time in
-    milliseconds. A failure after the head of an answer was sent goes to
+    the method, the path without the query, the status, the time in
+    milliseconds and the request id. A failure after the head of an answer was sent goes to
     the log at [`Error]; a client that left during an answer at [`Debug].
+
+    Request id: each answer of the cycle has an [x-request-id] header (the
+    101 of a live socket has none), and {!request_id}
+    gives the id to the app. It is 32 random hex digits. With [trust_proxy]
+    (default: [false]), the [x-request-id] of the request is used when it
+    has 1 to 128 characters of [A-Z a-z 0-9 - _ . ~ + / =]: set it only
+    behind a proxy that writes or removes this header.
 
     Framing: ache reads the request. A request with both
     [Transfer-Encoding] and [Content-Length], or with a [Content-Length]
@@ -200,6 +279,7 @@ val run :
   ?sessions:sessions ->
   ?node:Yuka.Server.Live.node ->
   ?log_requests:bool ->
+  ?trust_proxy:bool ->
   ?write_timeout:float ->
   ?live_timeout:float ->
   ?max_connections:int ->
@@ -259,7 +339,7 @@ val run :
     does, and when [workers] is less than 1. *)
 
 val prerender :
-  out:string -> Yuka.Server.config -> Yuka.Server.app -> (unit, string) result Lwt.t
+  ?site:string -> out:string -> Yuka.Server.config -> Yuka.Server.app -> (unit, string) result Lwt.t
 (** Writes the pages of the app to the directory [out], with no socket:
 
     - It starts from [Yuka.Server.Prerender.seeds] and renders each path
@@ -276,15 +356,21 @@ val prerender :
       ([Yuka.Server.Prerender.target]) and follows only links under it
       ([Yuka.Server.Prerender.path]); file names do not have the base, so
       [out] is the site to serve at the base.
+    - With [site], the origin of the site such as [https://example.com],
+      it writes [sitemap.xml] ([Yuka.Server.Prerender.sitemap]) with each
+      HTML page that it wrote, in the order of the crawl. Files that are
+      not HTML ([feed.xml]) and [404.html] are not in it. When a page of
+      the app is [/sitemap.xml], that page stays, and a warning is printed.
 
     A request of a prerender has no headers, no session and no CSRF token.
     It renders with [Yuka.Server.Prerender.config]: dev mode is off, and a
     page that renders a [Yuka.Live.make] is a 500 with a log message, so it
-    is not written. A file in the [prerendered] directory of the config is
+    is not written. With [~csp:`Hash], each page has the policy with the
+    hashes of its inline scripts. A file in the [prerendered] directory of the config is
     not read. Files already in [out] are replaced; running it twice gives
     the same files. Gives [Error] with a message that names the directory,
     and writes nothing, when [out] is inside a directory of
-    [Yuka.Server.Prerender.served_dirs].
+    [Yuka.Server.Prerender.served_dirs], or when [site] is not an origin.
 
     {!handler} with [prerendered] set to [out] serves the pages it wrote. *)
 
@@ -293,6 +379,10 @@ val request : Yuka.Server.request -> Ache.Request_descriptor.t option
     guard, handler or action that needs it. [None] for a request of
     {!prerender}, from another adapter or from
     [Yuka.Server.Testing.request]. *)
+
+val request_id : Yuka.Server.request -> string option
+(** The id of a request that {!handler} made, as in its log line and in the
+    [x-request-id] header of its answer. [None] as for {!request}. *)
 
 val to_async : 'a Lwt.t -> 'a Yuka.Async.t
 (** A failed promise gives a failed [Async] with the exception text. *)

@@ -18,6 +18,10 @@ let[@client] make ~(workspace : Workspace.t) ~children () =
         table)
   in
   let held : held option Yuka.State.t = Yuka.State.make ~equal:( = ) None in
+  let is_held =
+    Yuka.State.select
+      (Yuka.State.memo (fun () -> match Yuka.State.get held with Some held -> held.id | None -> ""))
+  in
   let zoom = Yuka.State.make 50 in
   let pan = Yuka.State.make ~equal:( = ) (16., 16.) in
   let draft = Yuka.State.make "" in
@@ -84,8 +88,8 @@ let[@client] make ~(workspace : Workspace.t) ~children () =
   let item (item : Board.item) : Yuka.client Yuka.element =
     let spot =
       Yuka.State.memo ~equal:( = ) (fun () ->
-          match Yuka.State.get held with
-          | Some held when held.id = item.id -> (held.x, held.y, true)
+          match if is_held item.id then Yuka.State.get held else None with
+          | Some held -> (held.x, held.y, true)
           | _ -> (
               match Hashtbl.find_opt (Yuka.State.get spots) item.id with
               | Some (x, y) -> (x, y, false)

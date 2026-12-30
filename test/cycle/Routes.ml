@@ -52,6 +52,7 @@ let routes =
       Router.route Live_page ~path:"/live" ~page:App.Pages.live;
       Router.route Live_public ~path:"/live-public" ~page:App.Pages.live
         ~cache:(public ~max_age:60 ());
+      Router.route Live_uncached ~path:"/live-uncached" ~page:App.Pages.live ~cache:uncached;
       Router.route Plain_public ~path:"/plain-public" ~page:plain ~cache:minute ~prefetch:`Visible;
       Router.group ~path:"/echo" ~search:{ lang = default string "en" }
         [
@@ -59,15 +60,17 @@ let routes =
             ~search:{ q = optional string; n = default int 1; tag = many string };
           Router.post Echo_post ~path:"/" ~handler:App.Api.echo_post;
         ];
+      Router.route Framed ~path:"/framed" ~page:plain
+        ~headers:[ ("X-Content-Type-Options", ""); ("referrer-policy", ""); ("x-frame-options", "") ];
       Router.get Cookies ~path:"/cookies" ~handler:App.Api.cookies;
       Router.get Bad_header ~path:"/bad-header" ~handler:App.Api.bad_header;
       Router.put Put_thing ~path:"/thing" ~handler:App.Api.thing
         ~guard:App.Guards.thing;
       Router.post Hook ~path:"/hook" ~handler:App.Api.hook
         ~cross_origin:true;
-      Router.group ~path:"/org/:org<string>" ~layout:App.Layouts.org
+      Router.group ~path:"/org/:org<string>" ~layout:App.Layouts.org ~head:App.Heads.org
         [
-          Router.group ~path:"/x" ~not_found:App.Pages.org_missing
+          Router.group ~path:"/x" ~not_found:App.Pages.org_missing ~head:App.Heads.x
             [
               Router.route Org_item ~path:"/:n<int>" ~page:App.Pages.org_item
                 ?overlay:App.Pages.org_dialog ~loader:App.Loaders.org_item;
@@ -76,8 +79,15 @@ let routes =
       Router.get Feed ~path:"/feed.xml" ~handler:App.Api.feed
         ~prerender:true;
       Router.get Later ~path:"/later" ~handler:App.Api.later;
+      Router.route Kept ~path:"/kept/:n<int>" ~page:App.Pages.kept ~loader:App.Loaders.kept ~cache:(keep no_cache);
+      Router.route Kept_old ~path:"/kept-old/:n<int>" ~page:App.Pages.kept_old ~loader:App.Loaders.kept_old ~cache:(keep ~max_age:0 no_cache);
+      Router.route Kept_hour ~path:"/kept-hour/:n<int>" ~page:App.Pages.kept_old ~loader:App.Loaders.kept_old ~cache:(keep ~max_age:3600 no_cache);
+      Router.route Kept_private ~path:"/kept-private" ~page:App.Pages.kept_private
+        ~loader:App.Loaders.kept_private ~cache:(keep no_cache);
       Router.delete Clear_feed ~path:"/feed.xml"
         ~handler:App.Api.clear;
+      Router.group ~path:"/:locale<I18n_shared.Messages.locale>"
+        [ Router.route Hello ~path:"/hello" ~page:App.Pages.hello ];
       Router.redirect ~path:"/old" ~to_:(Permanent "/");
       Router.redirect ~path:"/tmp/:x<string>" ~to_:(Temporary "/team/:x/json");
     ]
