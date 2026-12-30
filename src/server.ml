@@ -64,6 +64,31 @@ let pending_id = function
   | Types.Pending_await { id; _ } | Types.Pending_async { id; _ } -> id
   | Types.Pending_answer { key; _ } -> "answer:" ^ key
 
+let late_answers (session : Types.session) =
+  let current = Types.current_session () in
+  let previous = !current and depth = session.depth and answers = session.answers in
+  current := Some session;
+  session.depth <- 1;
+  session.answers <- [];
+  let restore () =
+    current := previous;
+    session.depth <- depth;
+    let late = session.answers in
+    session.answers <- answers;
+    Printer.answers_html late
+  in
+  match Answers.run_waiting session with
+  | () -> restore ()
+  | exception e ->
+      ignore (restore ());
+      raise e
+
+let end_session (session : Types.session) =
+  session.waiting <- [];
+  let owners = session.owners in
+  session.owners <- [];
+  List.iter Base.dispose_owner owners
+
 let drive ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ?context ~timeout ~sleep build ~on_shell
     ~on_fill ~on_value =
   let session = Printer.session ~streaming:true ~islands_only:true in
@@ -91,6 +116,7 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ?context ~timeo
     if not !finished then begin
       finished := true;
       on_timeout := None;
+      end_session session;
       Async.on_settled !chain (function
         | Async.Done () -> resolve (session.islands > 0)
         | Async.Failed m -> fail m
@@ -101,6 +127,7 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ?context ~timeo
     if not !finished then begin
       finished := true;
       on_timeout := None;
+      end_session session;
       let message = Web.exn_to_string exn in
       Async.on_settled !chain (fun _ -> fail message)
     end
@@ -155,8 +182,12 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ?context ~timeo
         | Async.Done j -> j
         | Async.Failed _ | Async.Pending -> timeout_answer ()
       in
-      emit (fun () -> on_value (Printer.answer_script key json));
-      check_done ()
+      match late_answers session with
+      | late ->
+          register ();
+          emit (fun () -> on_value (late ^ Printer.answer_script key json));
+          check_done ()
+      | exception exn -> abort exn
     end
   in
   let rec expire () =

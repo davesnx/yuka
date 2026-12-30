@@ -259,7 +259,33 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
 - `Idle` and `Loading None` show `loading`.
 - `Failed` shows `failed error` (default: nothing).
 
-`Yuka.Status.data status` gives the data as an option, for a memo.
+`Yuka.Status.data status` gives the data as an option, for a memo. It
+also gives the last data while a new load runs and after a failure.
+`Yuka.Status.ready status` gives the data of `Ready` only.
+
+## A query that depends on another
+
+When the input of a query comes from the answer of another query, read
+the first one with `Yuka.Status.ready` in `?enabled` and in the input:
+
+```ocaml
+let user = Yuka.Remote.make Queries.user (fun () -> Yuka.State.get selected) in
+let org =
+  Yuka.State.memo (fun () ->
+      Option.map (fun (u : Queries.user) -> u.org) (Yuka.Status.ready (Yuka.Remote.status user)))
+in
+let projects =
+  Yuka.Remote.make Queries.projects
+    ~enabled:(fun () -> Option.is_some (Yuka.State.get org))
+    (fun () -> Option.value (Yuka.State.get org) ~default:"")
+```
+
+- With `Yuka.Status.data`, a new `selected` keeps the old user while it
+  loads, so `projects` asks for the old org.
+- In a streamed server render, `projects` runs when the user answer
+  arrives, and its answer goes in the stream before the user answer. The
+  browser reads both answers and sends no request. Each query runs at
+  most once in a server render, and only until the stream ends.
 
 ## Live data
 

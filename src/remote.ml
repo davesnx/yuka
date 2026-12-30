@@ -39,17 +39,24 @@ let decode (q : (_, _, _) Action.t) last = function
       | Error m -> Status.Failed { error = Status.Protocol m; last })
   | Error error -> Status.Failed { error; last }
 
-let on_server ~enabled (q : (_, _, _) Action.t) args base =
-  if not (enabled ()) then State.set base Status.Idle
-  else
-    let input = Codec.encode (Action.input q) (args ()) in
-    let settled, resolve, _ = Async.make () in
-    let (_abort : unit -> unit) = !Bridge.send (Action.name q) input resolve in
-    match Async.status settled with
-    | Async.Done r ->
-        State.set base (decode q None r);
-        Answers.record (Answers.key (Action.name q) input) (Some r) settled
-    | _ -> Answers.record (Answers.key (Action.name q) input) None settled
+let run_on_server (q : (_, _, _) Action.t) args base =
+  let input = Codec.encode (Action.input q) (args ()) in
+  let settled, resolve, _ = Async.make () in
+  Async.on_settled settled (function
+    | Async.Done r -> State.set base (decode q None r)
+    | Async.Failed _ | Async.Pending -> ());
+  let (_abort : unit -> unit) = !Bridge.send (Action.name q) input resolve in
+  let key = Answers.key (Action.name q) input in
+  match Async.status settled with
+  | Async.Done r -> Answers.record key (Some r) settled
+  | _ -> Answers.record key None settled
+
+let on_server ~enabled q args base =
+  if enabled () then run_on_server q args base
+  else begin
+    State.set base Status.Idle;
+    Answers.wait (fun () -> enabled () && (run_on_server q args base; true))
+  end
 
 let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Query ]) Action.t)
     (args : unit -> 'i) : 'o t =
@@ -134,7 +141,6 @@ let make ?(retry = default_retry) ?(enabled = fun () -> true) (q : ('i, 'o, [ `Q
         end
         else begin
           current := None;
-          first := false;
           cancel ();
           State.set base Status.Idle
         end);

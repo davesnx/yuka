@@ -20,5 +20,10 @@ type 'a t =
 val data : 'a t -> 'a option
 (** [data] of [Ready], [last] of [Failed], the option of [Loading]. *)
 
+val ready : 'a t -> 'a option
+(** [data] of [Ready] only. Unlike {!data}, it gives [None] while a new load
+    runs and after a failure, so it never gives the data of an old input.
+    A query that depends on another reads it with [ready]. *)
+
 val error_to_string : error -> string
 (** [Rejected message] is [message]; the others are short English text. *)

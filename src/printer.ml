@@ -97,7 +97,7 @@ open Base
   let session ~streaming ~islands_only =
     { streaming; islands_only; islands = 0; asyncs = 0; awaits = 0; pending = []; preload = None;
       preloaded = []; depth = 0; queued = []; id_prefix = ""; entry = None;
-      current = None; in_fill = false; answers = []; answered = []; select_value = None; form = None;
+      current = None; in_fill = false; answers = []; answered = []; waiting = []; owners = []; select_value = None; form = None;
       csrf = None; sheets = []; held = []; context = None; shared = []; contexts = 0;
       id_scope = "p-"; id_count = 0; page_scope = "p-"; page_count = 0;
       invalid = []; invalid_focused = false }
@@ -759,7 +759,7 @@ open Base
     (match with_owner owner (fun () -> go (build ()); owned ()) with
     | true when kept () ->
         restore ();
-        dispose_owner owner
+        (match s.waiting with [] -> dispose_owner owner | _ -> s.owners <- owner :: s.owners)
     | _ -> overlap ()
     | exception e when kept () ->
         restore ();

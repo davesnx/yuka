@@ -18,6 +18,8 @@ let data = function
   | Ready { data; _ } -> Some data
   | Failed { last; _ } -> last
 
+let ready = function Ready { data; _ } -> Some data | Idle | Loading _ | Failed _ -> None
+
 let error_to_string = function
   | Rejected m -> m
   | Forbidden -> "forbidden"

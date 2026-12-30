@@ -27,12 +27,19 @@ val make :
     - [enabled ()] false gives [Idle] and aborts the request.
     - [Network] and [Server] errors are tried again by [retry] (default
       {!default_retry}); the others fail at once.
-    - In a server render it runs the implementation once. If it settles
-      during the render, the status is [Ready] or [Failed]; else
+    - In a server render it runs the implementation at most once. If it
+      settles during the render, the status is [Ready] or [Failed]; else
       [Loading None]. Inside an island the answer is written in the page
       ([<script data-yuka-answer>], after the island), and the client
-      reads it on the first run instead of sending a request; a pending
-      answer is streamed later.
+      reads it on the first enabled run instead of sending a request; a
+      pending answer is streamed later.
+    - A use inside an island that is not enabled in a streamed server
+      render is checked again each time a streamed answer of the page
+      arrives, until the stream ends (its [timeout]). When it is then
+      enabled, it runs, and its answer goes in the stream before the answer
+      that enabled it. So a query that reads another query with
+      {!Status.ready} in [enabled] gets both answers from one server
+      render. The island HTML still shows it as [Idle].
     - Outside the browser and outside a render (tests), it calls the
       implementation directly. *)
 

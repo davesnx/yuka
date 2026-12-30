@@ -312,6 +312,130 @@ let fill_and_rollback =
           (contains html {|data-yuka-answer="r:echo &quot;c&quot;">|}) );
   ]
 
+let child = Action.query ~name:"child" ~input:Codec.string ~output:Codec.string
+let child_calls = ref []
+
+let () =
+  Server.Action.implement child (fun _ s ->
+      child_calls := s :: !child_calls;
+      Async.return ("child " ^ s))
+
+let waterfall ?(input = fun parent -> Status.ready (Remote.status parent)) parent_q child_q =
+  runtime_island ~name:"Waterfall" ~props:`Null (fun () ->
+      let parent = Remote.make ~retry:Remote.no_retry parent_q (fun () -> "p") in
+      let org = State.memo (fun () -> input parent) in
+      let dependent =
+        Remote.make ~retry:Remote.no_retry
+          ~enabled:(fun () -> Option.is_some (State.get org))
+          child_q
+          (fun () -> Option.value (State.get org) ~default:"")
+      in
+      element "p" []
+        [ element "b" [] [ text (show (Remote.status parent)) ]; element "i" [] [ text (show (Remote.status dependent)) ] ])
+
+let streamed build =
+  let chunks = ref [] in
+  let write c =
+    chunks := c :: !chunks;
+    Async.return ()
+  in
+  let never _ =
+    let a, _, _ = Async.make () in
+    a
+  in
+  let p = Private.stream ~sleep:never ~write build in
+  (p, fun () -> String.concat "" (List.rev !chunks))
+
+let waterfalls =
+  [
+    ( "a parent that settles in the render: both answers in the page",
+      fun () ->
+        reset ();
+        child_calls := [];
+        let html = Server.to_string (fun () -> waterfall echo child) in
+        Alcotest.(check bool) "child shown" true (contains html "<i>ready child echo p</i>");
+        Alcotest.(check bool) "parent answer" true
+          (contains html {|data-yuka-answer="r:echo &quot;p&quot;">{"ok":"echo p"}</script>|});
+        Alcotest.(check bool) "child answer" true
+          (contains html {|data-yuka-answer="r:child &quot;echo p&quot;">{"ok":"child echo p"}</script>|});
+        Alcotest.(check (list string)) "child ran once" [ "echo p" ] !child_calls );
+    ( "a parent that settles after the render: the child answer is streamed before the parent answer",
+      fun () ->
+        reset ();
+        child_calls := [];
+        let p, all = streamed (fun () -> waterfall gated child) in
+        Alcotest.(check bool) "child idle in the island" true (contains (all ()) "<i>idle</i>");
+        Alcotest.(check (list string)) "child not run yet" [] !child_calls;
+        settle 0 "P";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        let child_answer = {|data-yuka-answer="r:child &quot;P&quot;">{"ok":"child P"}</script>|} in
+        let parent_answer = {|data-yuka-answer="r:gated &quot;p&quot;">{"ok":"P"}</script>|} in
+        Alcotest.(check bool) "child answer" true (contains (all ()) child_answer);
+        Alcotest.(check bool) "before the parent answer" true
+          (index (all ()) child_answer < index (all ()) parent_answer);
+        Alcotest.(check (list string)) "child ran once" [ "P" ] !child_calls );
+    ( "a pending child of a late parent: a pending element first, then the answer",
+      fun () ->
+        reset ();
+        let p, all = streamed (fun () -> waterfall gated gated) in
+        settle 0 "P";
+        Alcotest.(check (list string)) "child called" [ "P"; "p" ] !calls;
+        Alcotest.(check bool) "not done" true (Async.status p = Async.Pending);
+        let placeholder = {|data-yuka-answer="r:gated &quot;P&quot;" data-pending></script>|} in
+        Alcotest.(check bool) "pending child element before the parent answer" true
+          (contains (all ()) placeholder
+          && index (all ()) placeholder < index (all ()) {|data-yuka-answer="r:gated &quot;p&quot;">|});
+        settle 1 "C";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        Alcotest.(check bool) "child answer" true
+          (contains (all ()) {|data-yuka-answer="r:gated &quot;P&quot;">{"ok":"C"}</script>|}) );
+    ( "a settled render of a late parent has the child answer",
+      fun () ->
+        reset ();
+        child_calls := [];
+        let never _ =
+          let a, _, _ = Async.make () in
+          a
+        in
+        let p = Private.settled ~sleep:never (fun () -> waterfall gated child) in
+        settle 0 "Q";
+        match Async.status p with
+        | Async.Done html ->
+            Alcotest.(check bool) "child answer" true
+              (contains html {|data-yuka-answer="r:child &quot;Q&quot;">{"ok":"child Q"}</script>|});
+            Alcotest.(check (list string)) "child ran once" [ "Q" ] !child_calls
+        | _ -> Alcotest.fail "not settled" );
+    ( "a late parent that times out: the child never runs and the render ends",
+      fun () ->
+        reset ();
+        child_calls := [];
+        let chunks = ref [] in
+        let write c =
+          chunks := c :: !chunks;
+          Async.return ()
+        in
+        let fire = ref ignore in
+        let sleep _ =
+          let a, resolve, _ = Async.make () in
+          fire := resolve;
+          a
+        in
+        let p = Private.stream ~sleep ~write (fun () -> waterfall gated child) in
+        !fire ();
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        settle 0 "P";
+        Alcotest.(check (list string)) "child never ran" [] !child_calls );
+    ( "a query that ran in the render does not run again when its input changes",
+      fun () ->
+        reset ();
+        child_calls := [];
+        let input parent = Some (Option.value (Status.data (Remote.status parent)) ~default:"none") in
+        let p, _ = streamed (fun () -> waterfall ~input gated child) in
+        settle 0 "P";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        Alcotest.(check (list string)) "one run, with the first input" [ "none" ] !child_calls );
+  ]
+
 let edit = Action.mutation ~name:"edit" ~input:Codec.string ~output:Codec.string
 let edits = ref []
 
@@ -399,5 +523,6 @@ let () =
       ("transport", cases transport);
       ("answers", cases answers);
       ("fill and rollback", cases fill_and_rollback);
+      ("waterfalls", cases waterfalls);
       ("optimistic", cases optimistic);
     ]

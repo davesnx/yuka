@@ -81,3 +81,15 @@ let record key (result : (Json.t, Status.error) result option) settled =
 
 let record_value key value =
   match slot key with Some s -> s.answers <- (key, Some (to_json (value ()))) :: s.answers | None -> ()
+
+let wait ready =
+  match !(Types.current_session ()) with
+  | Some s when s.depth > 0 && s.streaming -> s.waiting <- ready :: s.waiting
+  | _ -> ()
+
+let rec run_waiting (s : Types.session) =
+  let waiting = List.rev s.waiting in
+  s.waiting <- [];
+  let still = List.filter (fun ready -> not (Scheduler.untrack ready)) waiting in
+  s.waiting <- List.rev still;
+  match still with _ :: _ when List.compare_lengths still waiting < 0 -> run_waiting s | _ -> ()

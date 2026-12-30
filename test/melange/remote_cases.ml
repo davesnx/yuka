@@ -113,6 +113,40 @@ let fresh ?(ignore_abort = false) ?(value = "a") ?shown ?answer ?(attempts = Rem
   retry := attempts;
   set_body (island_html ?shown ?answer ())
 
+let child_query = Action.query ~name:"c" ~input:Codec.string ~output:Codec.string
+
+let waterfall_entry =
+  runtime_entry ~name:"Waterfall" (fun json ->
+      Result.map
+        (fun () () ->
+          let parent = Remote.make ~retry:Remote.no_retry query (fun () -> "a") in
+          let org = State.memo (fun () -> Status.ready (Remote.status parent)) in
+          let dependent =
+            Remote.make ~retry:Remote.no_retry
+              ~enabled:(fun () -> Option.is_some (State.get org))
+              child_query
+              (fun () -> Option.value (State.get org) ~default:"")
+          in
+          element "p" []
+            [
+              element "b" [] [ hole (fun () -> text (show (Remote.status parent))) ];
+              element "i" [] [ hole (fun () -> text (show (Remote.status dependent))) ];
+            ])
+        (Codec.decode Codec.unit json))
+
+let shown_child : unit -> string =
+  [%mel.raw "function () { const i = document.querySelector('yuka-island i'); return i ? i.textContent : 'none' }"]
+
+let child_answer json = {|<script type="application/json" data-yuka-answer="r:c &quot;A&quot;">|} ^ json ^ "</script>"
+
+let waterfall_page answers =
+  Yuka.stop ();
+  setup_fetch false;
+  set_body
+    ({|<yuka-island data-name="Waterfall" data-id="i1" style="display:contents"><p><b>loading</b><i>idle</i></p></yuka-island>|}
+    ^ answers ^ {|<script type="application/json" data-yuka-props="i1">null</script>|});
+  Yuka.render ~islands:(runtime_registry [ waterfall_entry ]) ~navigation:false ()
+
 let mutation = Action.mutation ~name:"m" ~input:Codec.string ~output:Codec.string
 let pick = State.make "a"
 
@@ -325,6 +359,44 @@ let async =
         finish (fun () ->
             check "no fetch" "0" (string_of_int (fetches ()));
             check "ready" "ready L" (shown_late ());
+            Yuka.stop ()) );
+    ( "remote: a child that a streamed parent answer enables reads its streamed answer, with no fetch",
+      fun finish ->
+        set_ready "loading";
+        waterfall_page (pending_for "a");
+        let before = shown_child () in
+        append_html (child_answer {|{"ok":"C"}|} ^ answer_for "a" {|{"ok":"A"}|});
+        after_ms 10 (fun () ->
+            clear_ready ();
+            finish (fun () ->
+                check "idle first" "idle" before;
+                check "no fetch" "0" (string_of_int (fetches ()));
+                check "parent ready" "ready A" (shown ());
+                check "child ready" "ready C" (shown_child ());
+                Yuka.stop ())) );
+    ( "remote: a child whose answer is pending when its parent answer comes waits for it, with no fetch",
+      fun finish ->
+        set_ready "loading";
+        waterfall_page (pending_for "a");
+        append_html
+          ({|<script type="application/json" data-yuka-answer="r:c &quot;A&quot;" data-pending></script>|}
+          ^ answer_for "a" {|{"ok":"A"}|});
+        after_ms 10 (fun () ->
+            let between = shown_child () in
+            append_html (child_answer {|{"ok":"C"}|});
+            after_ms 10 (fun () ->
+                clear_ready ();
+                finish (fun () ->
+                    check "child loading" "loading" between;
+                    check "no fetch" "0" (string_of_int (fetches ()));
+                    check "child ready" "ready C" (shown_child ());
+                    Yuka.stop ()))) );
+    ( "remote: hydration after the stream reads both answers, with no fetch",
+      fun finish ->
+        waterfall_page (answer_for "a" {|{"ok":"A"}|} ^ child_answer {|{"ok":"C"}|});
+        finish (fun () ->
+            check "no fetch" "0" (string_of_int (fetches ()));
+            check "child ready" "ready C" (shown_child ());
             Yuka.stop ()) );
     ( "remote: refetch after hydration sends a request",
       fun finish ->

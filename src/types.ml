@@ -151,6 +151,8 @@ type log_level = [ `Error | `Warn | `Info | `Debug ]
     mutable in_fill : bool;
     mutable answers : (string * Json.t option) list;
     mutable answered : string list;
+    mutable waiting : (unit -> bool) list;
+    mutable owners : Scheduler.owner list;
     mutable select_value : string option;
     mutable form : (string * string * (string * string) list * (string option * string) list) option;
     mutable csrf : (unit -> string option) option;
@@ -171,7 +173,7 @@ type log_level = [ `Error | `Warn | `Info | `Debug ]
 
   let restore s
       { streaming = _; islands_only = _; islands; asyncs; awaits; pending; preload;
-        preloaded; depth; queued; id_prefix; entry; current; in_fill; select_value; answers; answered; form;
+        preloaded; depth; queued; id_prefix; entry; current; in_fill; select_value; answers; answered; waiting; owners; form;
         csrf; sheets; held; context; shared; contexts; id_scope; id_count; page_scope; page_count; invalid; invalid_focused } =
     s.islands <- islands;
     s.asyncs <- asyncs;
@@ -188,6 +190,8 @@ type log_level = [ `Error | `Warn | `Info | `Debug ]
     s.select_value <- select_value;
     s.answers <- answers;
     s.answered <- answered;
+    s.waiting <- waiting;
+    s.owners <- owners;
     s.form <- form;
     s.csrf <- csrf;
     s.sheets <- sheets;
