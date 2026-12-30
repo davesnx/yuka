@@ -911,6 +911,21 @@ let reviewed =
 
 let loaders =
   [
+    ( "one-name attachments with the names of params, loader results and generated values",
+      fun () ->
+        check_status (get "/names/7/issue") 403;
+        let get ?(headers = []) target = get ~headers:(("x-user", "ann") :: headers) target in
+        let shows r status parts =
+          check_status r status;
+          List.iter (fun part -> check_true part (contains r.body part)) parts
+        in
+        shows (get "/names/7/issue?q=a") 200 [ {|data-names="7"|}; "issue page 7 a loaded 7" ];
+        shows (get "/names/7/layer") 200 [ {|data-names="7"|}; "fallback_0 page 7 layer_0 7 /names/7/layer" ];
+        Alcotest.(check string) "handler" "rules_0 7 /names/7/rules" (get "/names/7/rules").body;
+        shows (get "/names/403/issue") 404 [ {|data-names="403"|}; "names missing 403 /names/403/issue" ];
+        let r = get ~headers:[ ("Yuka-Navigate", "L0"); ("Yuka-Overlay", "1") ] "/names/7/issue?q=a" in
+        check_header r "yuka-layer" [ "overlay" ];
+        shows r 200 [ "id overlay 7 a loaded 7" ] );
     ( "a fallback that fails still answers 500",
       fun () ->
         let a = call (request "/later") in

@@ -1,6 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { z } from "zod";
+import { readJson } from "../lib.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -13,35 +15,25 @@ const { values: options } = parseArgs({
   },
 });
 
-interface Limits {
-  keyed: { max_yuka_solid_ratio: number };
-  ssr: { candidate: string; min_ratio: Record<string, number> };
-  pages: { max_lcp_ratio: number; max_tbt_over_plain_ms: number; max_js_raw: Record<string, number> };
-}
-
-interface KeyedResult {
-  runs: number;
-  yukaSolidRatio: number | null;
-}
-
-interface SsrResult {
-  results: { name: string; rps: number; rounds: { errors: number }[] }[];
-  skipped: string[];
-}
-
-interface Timing {
-  lcp: number;
-  tbt: number;
-}
-
-interface PagesResult {
-  pages: { path: string; js: { total: { raw: number } }; page: Timing; plain: Timing }[];
-  zeroJs: { path: string; ok: boolean; bytes: number }[];
-}
+const Limits = z.object({
+  keyed: z.object({ max_yuka_solid_ratio: z.number() }),
+  ssr: z.object({ candidate: z.string(), min_ratio: z.record(z.string(), z.number()) }),
+  pages: z.object({ max_lcp_ratio: z.number(), max_tbt_over_plain_ms: z.number(), max_js_raw: z.record(z.string(), z.number()) }),
+});
+const KeyedResult = z.object({ runs: z.number(), yukaSolidRatio: z.number().nullable() });
+const SsrResult = z.object({
+  results: z.array(z.object({ name: z.string(), rps: z.number(), rounds: z.array(z.object({ errors: z.number() })) })),
+  skipped: z.array(z.string()),
+});
+const Timing = z.object({ lcp: z.number(), tbt: z.number() });
+const PagesResult = z.object({
+  pages: z.array(z.object({ path: z.string(), js: z.object({ total: z.object({ raw: z.number() }) }), page: Timing, plain: Timing })),
+  zeroJs: z.array(z.object({ path: z.string(), ok: z.boolean(), bytes: z.number().nullable() })),
+});
 
 const root = resolve(import.meta.dirname, "../..");
 const buildDir = resolve(root, options["build-dir"]);
-const limits = JSON.parse(readFileSync(resolve(root, options.limits), "utf8")) as Limits;
+const limits = readJson(Limits, resolve(root, options.limits));
 const paths = {
   keyed: options.keyed ?? join(buildDir, "bench-keyed/result.json"),
   ssr: options.ssr ?? join(buildDir, "bench-ssr/result.json"),
@@ -58,23 +50,19 @@ const report = (status: "PASS" | "FAIL" | "SKIP", text: string) => {
 };
 const check = (ok: boolean, text: string) => report(ok ? "PASS" : "FAIL", text);
 
-function read<T>(name: keyof typeof paths): T | undefined {
-  if (!checks.includes(name)) return undefined;
-  const path = paths[name];
-  if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8")) as T;
-  report("FAIL", `${name}: ${path} not found`);
-  return undefined;
+function gate<T>(name: keyof typeof paths, schema: z.ZodType<T>, verify: (result: T) => void): void {
+  if (!checks.includes(name)) return;
+  if (existsSync(paths[name])) verify(readJson(schema, paths[name]));
+  else report("FAIL", `${name}: ${paths[name]} not found`);
 }
 
-const keyed = read<KeyedResult>("keyed");
-if (keyed !== undefined) {
+gate("keyed", KeyedResult, (keyed) => {
   const ratio = keyed.yukaSolidRatio;
   const max = limits.keyed.max_yuka_solid_ratio;
   check(ratio !== null && ratio <= max, `keyed: yuka/solid weighted ratio ${ratio?.toFixed(3) ?? "missing"} <= ${max} (${keyed.runs} runs)`);
-}
+});
 
-const ssr = read<SsrResult>("ssr");
-if (ssr !== undefined) {
+gate("ssr", SsrResult, (ssr) => {
   const rps = (name: string) => ssr.results.find((r) => r.name === name)?.rps;
   const own = rps(limits.ssr.candidate);
   const errors = (name: string) => ssr.results.find((r) => r.name === name)?.rounds.reduce((sum, r) => sum + r.errors, 0) ?? 0;
@@ -89,10 +77,9 @@ if (ssr !== undefined) {
     const ratio = own !== undefined && other !== undefined ? own / other : undefined;
     check(ratio !== undefined && ratio >= min, `ssr: ${limits.ssr.candidate}/${reference} req/s ${ratio?.toFixed(3) ?? "missing"} >= ${min}`);
   }
-}
+});
 
-const pages = read<PagesResult>("pages");
-if (pages !== undefined) {
+gate("pages", PagesResult, (pages) => {
   for (const z of pages.zeroJs) check(z.ok, `pages: 0 bytes of JavaScript files on ${z.path} (${z.bytes})`);
   const p = limits.pages;
   for (const path of Object.keys(p.max_js_raw))
@@ -105,6 +92,6 @@ if (pages !== undefined) {
     const lcp = r.page.lcp / r.plain.lcp;
     check(lcp <= p.max_lcp_ratio, `pages: ${r.path} LCP ${r.page.lcp.toFixed(0)} ms / plain HTML ${r.plain.lcp.toFixed(0)} ms = ${lcp.toFixed(2)} <= ${p.max_lcp_ratio}`);
   }
-}
+});
 
 process.exitCode = failed ? 1 : 0;

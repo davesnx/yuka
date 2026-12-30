@@ -1,4 +1,5 @@
 open Ppxlib
+open Ast_builder.Default
 
 exception Fail of Location.t * string
 
@@ -7,28 +8,35 @@ let sprintf = Printf.sprintf
 
 type ty = Int | String | Bool | Custom of { ty : string; param : string }
 type seg = Static of string | Param of string * ty | Rest of string
-type search_kind = Optional | Default of string | Many
+type search_kind = Optional | Default of expression | Many
 type field = { fname : string; fty : ty; fkind : search_kind }
 
+type meth = Get | Post | Put | Patch | Delete
+
+type endpoint =
+  | Page of { page : expression; overlay : expression option }
+  | Handler of { meth : meth; handler : expression; cross_origin : bool }
+
 type kind =
-  | Named of { name : string; meth : string; search : field list }
+  | Named of { name : string; search : field list; endpoint : endpoint }
   | Redirect of { permanent : bool; target : string }
 
 type level = {
-  props : (string * expression) list;
   scope : seg list;
-  layout : int option;
+  layout : (int * expression) option;
+  loader : expression option;
+  guard : expression option;
+  not_found : expression option;
+  error : expression option;
+  headers : expression option;
+  cache : expression option;
+  prefetch : expression option;
+  prerender : bool option;
   lloc : Location.t;
 }
 
-type node = {
-  kind : kind;
-  segs : seg list;
-  path : string;
-  loc : Location.t;
-  tag : string;
-  levels : level list;
-}
+type node = { kind : kind; segs : seg list; path : string; loc : Location.t; levels : level list }
+type layer = { index : int; wrap : expression; level : level; loaders : string list }
 
 type ctx = {
   prefix : seg list;
@@ -188,6 +196,8 @@ let check_props tag loc props ~required ~optional =
         fail v.pexp_loc "Router.%s has no argument %s; its labelled arguments are %s" tag (arg l)
           (String.concat ", " (List.map arg (required @ optional)));
       match v.pexp_desc with
+      | Pexp_ident { txt = Lident name; _ } when String.starts_with ~prefix:"yuka_" name ->
+          fail v.pexp_loc "%s:%s: names that start with yuka_ are for the generated code" (arg l) name
       | Pexp_ident _ -> ()
       | _ when List.mem l attachments ->
           fail v.pexp_loc "%s must be a value path such as Pages.home" (arg l)
@@ -257,11 +267,7 @@ let parse_search ~items v =
               | "many", [ t ] -> { fname; fty = parse_ty fname kind t; fkind = Many }
               | "default", [ t; d ] ->
                   check_default ~items d;
-                  {
-                    fname;
-                    fty = parse_ty fname kind t;
-                    fkind = Default (Pprintast.string_of_expression d);
-                  }
+                  { fname; fty = parse_ty fname kind t; fkind = Default d }
               | _ -> bad ())
           | _ -> bad ())
         fields
@@ -321,83 +327,83 @@ let parse_redirect segs v =
     (String.split_on_char '/' target);
   Redirect { permanent; target }
 
-let check_prerender props =
-  match List.assoc_opt "prerender" props with
-  | Some { pexp_desc = Pexp_construct ({ txt = Lident ("true" | "false"); _ }, None); _ }
-  | None ->
-      ()
-  | Some v -> fail v.pexp_loc "~prerender must be true or false"
+let bool_prop l props =
+  Option.map
+    (fun v ->
+      match v.pexp_desc with
+      | Pexp_construct ({ txt = Lident "true"; _ }, None) -> true
+      | Pexp_construct ({ txt = Lident "false"; _ }, None) -> false
+      | _ -> fail v.pexp_loc "~%s must be true or false" l)
+    (List.assoc_opt l props)
 
-let check_prefetch props =
-  match List.assoc_opt "prefetch" props with
-  | Some { pexp_desc = Pexp_variant (("Off" | "Hover" | "Trajectory" | "Visible" | "Idle"), None); _ } | None -> ()
-  | Some v -> fail v.pexp_loc "~prefetch must be `Off, `Hover, `Trajectory, `Visible or `Idle"
+let check_prefetch v =
+  match v.pexp_desc with
+  | Pexp_variant (("Off" | "Hover" | "Trajectory" | "Visible" | "Idle"), None) -> ()
+  | _ -> fail v.pexp_loc "~prefetch must be `Off, `Hover, `Trajectory, `Visible or `Idle"
+
+let last field levels =
+  List.fold_left (fun acc level -> match field level with Some _ as v -> v | None -> acc) None levels
 
 let check_idle name levels =
-  let nearest l =
-    List.fold_left (fun acc lv -> match List.assoc_opt l lv.props with Some v -> Some v | None -> acc) None levels
-  in
-  match nearest "prefetch" with
+  match last (fun l -> l.prefetch) levels with
   | Some { pexp_desc = Pexp_variant ("Idle", None); pexp_loc; _ } -> (
       let need what = fail pexp_loc "~prefetch:`Idle needs a ~cache with a max-age; %s" what in
-      match nearest "cache" with
+      match last (fun l -> l.cache) levels with
       | None -> need (sprintf "route %s has no ~cache" name)
       | Some { pexp_desc = Pexp_ident { txt = Lident (("no_store" | "no_cache") as c); _ }; pexp_loc; _ } ->
           need (sprintf "the ~cache of route %s is %s (line %d)" name c (line pexp_loc))
       | Some _ -> ())
   | _ -> ()
 
-let check_cross_origin props =
-  match List.assoc_opt "cross_origin" props with
-  | Some { pexp_desc = Pexp_construct ({ txt = Lident ("true" | "false"); _ }, None); _ } | None -> ()
-  | Some v -> fail v.pexp_loc "~cross_origin must be true or false"
+let layers levels =
+  let add (loaders, layers) level =
+    let loaders = loaders @ Option.to_list (Option.map loader_label level.loader) in
+    let layer = Option.map (fun (index, wrap) -> { index; wrap; level; loaders }) level.layout in
+    (loaders, layers @ Option.to_list layer)
+  in
+  snd (List.fold_left add ([], []) levels)
 
-let cross_origin level =
-  match List.assoc_opt "cross_origin" level.props with
-  | Some { pexp_desc = Pexp_construct ({ txt = Lident "true"; _ }, None); _ } -> true
-  | _ -> false
-
-let takes_loader levels =
-  List.exists (fun l -> List.mem_assoc "loader" l.props) levels
-
-let check_fallback levels =
-  let here = List.nth levels (List.length levels - 1) in
-  match List.find_opt (fun (l, _) -> l = "not_found" || l = "error") here.props with
-  | None -> ()
-  | Some (prop, v) ->
-      let rec scan above = function
-        | [] -> ()
-        | l :: rest ->
-            let above = above @ [ l ] in
-            if Option.is_some l.layout && takes_loader above then
-              fail v.pexp_loc
-                "%s here renders inside the layout at line %d, which takes a loader \
-                 result; declare %s on a node above the loader"
-                prop (line l.lloc) prop
-            else scan above rest
-      in
-      scan [] levels
+let check_fallback levels here =
+  let check layer prop v =
+    fail v.pexp_loc
+      "%s here renders inside the layout at line %d, which takes a loader result; declare %s on a node above the loader"
+      prop (line layer.level.lloc) prop
+  in
+  Option.iter
+    (fun layer ->
+      Option.iter (check layer "not_found") here.not_found;
+      Option.iter (check layer "error") here.error)
+    (List.find_opt (fun l -> l.loaders <> []) (layers levels))
 
 let read ~server ~items names e =
   let nodes = ref [] in
   let layouts = ref 0 in
-  let level props scope loc =
-    let layout =
-      if List.mem_assoc "layout" props then begin
-        let i = !layouts in
-        incr layouts;
-        Some i
-      end
-      else None
+  let level props scope lloc =
+    let prop l = List.assoc_opt l props in
+    let numbered v =
+      let i = !layouts in
+      incr layouts;
+      (i, v)
     in
-    { props; scope; layout; lloc = loc }
+    Option.iter check_prefetch (prop "prefetch");
+    {
+      scope;
+      layout = Option.map numbered (prop "layout");
+      loader = prop "loader";
+      guard = prop "guard";
+      not_found = prop "not_found";
+      error = prop "error";
+      headers = prop "headers";
+      cache = prop "cache";
+      prefetch = prop "prefetch";
+      prerender = bool_prop "prerender" props;
+      lloc;
+    }
   in
   let add n = nodes := n :: !nodes in
   let rec walk ctx e =
     let tag, args, props, loc = element e in
     let prop l = List.assoc_opt l props in
-    check_prerender props;
-    check_prefetch props;
     let name () =
       parse_name names (unlabelled tag loc "the route name (such as Issue)" args)
     in
@@ -418,6 +424,23 @@ let read ~server ~items names e =
           (fields, add_labels v.pexp_loc labels (List.map (fun f -> f.fname) fields))
       | None -> ([], labels)
     in
+    let node kind segs text levels = add { kind; segs; path = join ctx.text text; loc; levels } in
+    let named ~required ~optional endpoint =
+      check_props tag loc props ~required:[ "path"; required ] ~optional;
+      let name = name () in
+      let text, ploc, segs = own_path () in
+      let search, _ = with_search (with_loader (add_labels ploc ctx.labels (seg_labels segs))) in
+      let segs = ctx.prefix @ segs in
+      let levels = ctx.levels @ [ level props segs loc ] in
+      let endpoint = endpoint (List.assoc required props) in
+      (match endpoint with Page _ -> check_idle name levels | Handler _ -> ());
+      node (Named { name; search = ctx.search @ search; endpoint }) segs text levels
+    in
+    let handler meth optional =
+      named ~required:"handler" ~optional:([ "guard"; "search" ] @ optional) (fun handler ->
+          Handler { meth; handler; cross_origin = bool_prop "cross_origin" props = Some true })
+    in
+    let action meth = handler meth [ "cross_origin"; "headers" ] in
     match tag with
     | "group" ->
         check_props tag loc props ~required:[ "path" ]
@@ -425,20 +448,12 @@ let read ~server ~items names e =
         let children = list_items (unlabelled tag loc "a list of child nodes" args) in
         let text, ploc, segs = own_path () in
         if has_rest segs then fail ploc "a Router.group path cannot hold a catch-all";
-        let labels = add_labels ploc ctx.labels (seg_labels segs) |> with_loader in
-        let search, labels = with_search labels in
-        let levels = ctx.levels @ [ level props (ctx.prefix @ segs) loc ] in
-        if server then check_fallback levels;
-        let ctx =
-          {
-            prefix = ctx.prefix @ segs;
-            text = join ctx.text text;
-            search = ctx.search @ search;
-            labels;
-            levels;
-          }
-        in
-        List.iter (walk ctx) children
+        let search, labels = with_search (with_loader (add_labels ploc ctx.labels (seg_labels segs))) in
+        let prefix = ctx.prefix @ segs in
+        let here = level props prefix loc in
+        let levels = ctx.levels @ [ here ] in
+        if server then check_fallback levels here;
+        List.iter (walk { prefix; text = join ctx.text text; search = ctx.search @ search; labels; levels }) children
     | "redirect" ->
         (match args with
         | [] -> ()
@@ -447,52 +462,16 @@ let read ~server ~items names e =
         let text, ploc, segs = own_path () in
         ignore (add_labels ploc ctx.labels (seg_labels segs));
         let segs = ctx.prefix @ segs in
-        add
-          {
-            kind = parse_redirect segs (List.assoc "to_" props);
-            segs;
-            path = join ctx.text text;
-            loc;
-            tag;
-            levels = ctx.levels;
-          }
+        node (parse_redirect segs (List.assoc "to_" props)) segs text ctx.levels
     | "route" ->
-        check_props tag loc props ~required:[ "path"; "page" ]
-          ~optional:([ "overlay"; "loader"; "guard"; "search"; "prefetch" ] @ rules);
-        let name = name () in
-        let text, ploc, segs = own_path () in
-        let labels = add_labels ploc ctx.labels (seg_labels segs) |> with_loader in
-        let search, _ = with_search labels in
-        let levels = ctx.levels @ [ level props (ctx.prefix @ segs) loc ] in
-        check_idle name levels;
-        add
-          {
-            kind = Named { name; meth = "GET"; search = ctx.search @ search };
-            segs = ctx.prefix @ segs;
-            path = join ctx.text text;
-            loc;
-            tag;
-            levels;
-          }
-    | "get" | "post" | "put" | "patch" | "delete" ->
-        let optional =
-          if tag = "get" then [ "guard"; "search" ] @ rules
-          else [ "guard"; "search"; "cross_origin"; "headers" ]
-        in
-        check_props tag loc props ~required:[ "path"; "handler" ] ~optional;
-        check_cross_origin props;
-        let name = name () in
-        let text, ploc, segs = own_path () in
-        let search, _ = with_search (add_labels ploc ctx.labels (seg_labels segs)) in
-        add
-          {
-            kind = Named { name; meth = String.uppercase_ascii tag; search = ctx.search @ search };
-            segs = ctx.prefix @ segs;
-            path = join ctx.text text;
-            loc;
-            tag;
-            levels = ctx.levels @ [ level props (ctx.prefix @ segs) loc ];
-          }
+        named ~required:"page"
+          ~optional:([ "overlay"; "loader"; "guard"; "search"; "prefetch" ] @ rules)
+          (fun page -> Page { page; overlay = prop "overlay" })
+    | "get" -> handler Get rules
+    | "post" -> action Post
+    | "put" -> action Put
+    | "patch" -> action Patch
+    | "delete" -> action Delete
     | "endpoint" ->
         fail loc "Router.endpoint was removed: use Router.get, Router.post, Router.put, Router.patch or Router.delete"
     | "action" -> fail loc "Router.action was removed: use Router.post, Router.put, Router.patch or Router.delete"
@@ -509,12 +488,14 @@ let read ~server ~items names e =
   check_props tag loc props ~required:[]
     ~optional:([ "layout"; "not_found"; "error"; "guard"; "prefetch" ] @ rules);
   let children = list_items (unlabelled tag loc "a list of child nodes" args) in
-  check_prerender props;
-  check_prefetch props;
-  let root = [ level props [] loc ] in
-  if server then check_fallback root;
-  List.iter (walk { prefix = []; text = "/"; search = []; labels = []; levels = root }) children;
-  (List.rev !nodes, List.hd root)
+  let root = level props [] loc in
+  if server then check_fallback [ root ] root;
+  List.iter (walk { prefix = []; text = "/"; search = []; labels = []; levels = [ root ] }) children;
+  (List.rev !nodes, root)
+
+let meth = function Page _ -> Get | Handler { meth; _ } -> meth
+
+let meth_name = function Get -> "GET" | Post -> "POST" | Put -> "PUT" | Patch -> "PATCH" | Delete -> "DELETE"
 
 type shape = S of string | P | R
 
@@ -542,8 +523,9 @@ let groups nodes =
                 let clash =
                   match (m.kind, n.kind) with
                   | Redirect _, _ | _, Redirect _ -> Some "every method (a redirect)"
-                  | Named a, Named b when a.meth = b.meth -> Some ("`" ^ a.meth)
-                  | _ -> None
+                  | Named a, Named b ->
+                      let m = meth a.endpoint in
+                      if m = meth b.endpoint then Some ("`" ^ meth_name m) else None
                 in
                 match clash with
                 | Some what ->
@@ -559,27 +541,44 @@ let groups nodes =
   List.stable_sort (fun (a, _) (b, _) -> specificity a b) groups
   |> List.map (fun (_, g) -> !g)
 
-let ty_text = function
-  | Int -> "int"
-  | String -> "string"
-  | Bool -> "bool"
-  | Custom { ty; _ } -> ty
+let loc = Location.none
+let path s = { loc; txt = Longident.parse s }
+let var = evar ~loc
+let construct name = pexp_construct ~loc (path name)
+let meth_expr m = pexp_variant ~loc (meth_name m) None
+
+let type_of = function
+  | Int -> [%type: int]
+  | String -> [%type: string]
+  | Bool -> [%type: bool]
+  | Custom { ty; _ } -> ptyp_constr ~loc (path ty) []
 
 let fields segs search =
   List.filter_map
     (function
       | Static _ -> None
-      | Param (n, ty) -> Some (n, ty_text ty)
-      | Rest n -> Some (n, "string list"))
+      | Param (n, ty) -> Some (n, type_of ty)
+      | Rest n -> Some (n, [%type: string list]))
     segs
   @ List.map
       (fun f ->
+        let ty = type_of f.fty in
         ( f.fname,
           match f.fkind with
-          | Optional -> ty_text f.fty ^ " option"
-          | Default _ -> ty_text f.fty
-          | Many -> ty_text f.fty ^ " list" ))
+          | Optional -> [%type: [%t ty] option]
+          | Default _ -> ty
+          | Many -> [%type: [%t ty] list] ))
       search
+
+let value name = function
+  | [] -> construct name None
+  | fields -> construct name (Some (pexp_record ~loc (List.map (fun (f, e) -> (path f, e)) fields) None))
+
+let pattern name ~var fields =
+  ppat_construct ~loc (path name)
+    (match fields with
+    | [] -> None
+    | _ -> Some (ppat_record ~loc (List.map (fun (f, _) -> (path f, pvar ~loc (var f))) fields) Closed))
 
 let named nodes =
   List.filter_map
@@ -589,647 +588,432 @@ let named nodes =
       | Redirect _ -> None)
     nodes
 
-let indent n = List.map (fun l -> if l = "" then l else String.make n ' ' ^ l)
-
-let close lines =
-  match List.rev lines with [] -> [] | last :: rest -> List.rev ((last ^ ")") :: rest)
-
-let arm head = function
-  | [ one ] -> [ sprintf "| %s -> %s" head one ]
-  | body -> sprintf "| %s -> (" head :: indent 4 (close body)
-
 let type_t nodes =
-  "type t =" :: List.map
-    (fun (name, segs, search) ->
+  let constructor (name, segs, search) =
+    let args =
       match fields segs search with
-      | [] -> "  | " ^ name
-      | fs ->
-          sprintf "  | %s of { %s }" name
-            (String.concat "; " (List.map (fun (f, t) -> f ^ " : " ^ t) fs)))
-    (named nodes)
-
-type piece = Lit of string | Code of string
-
-let rec merge = function
-  | Lit a :: Lit b :: rest -> merge (Lit (a ^ b) :: rest)
-  | p :: rest -> p :: merge rest
-  | [] -> []
-
-let concat pieces =
-  let text = function Lit s -> sprintf "%S" s | Code c -> c in
-  let rec go = function
-    | [] -> "\"\""
-    | [ p ] -> text p
-    | p :: rest ->
-        let arg = function Lit _ as l -> text l | Code c -> "(" ^ c ^ ")" in
-        let tail = match rest with [ Lit _ as l ] -> text l | _ -> "(" ^ go rest ^ ")" in
-        sprintf "Stdlib.( ^ ) %s %s" (arg p) tail
+      | [] -> Pcstr_tuple []
+      | fields ->
+          Pcstr_record
+            (List.map
+               (fun (f, type_) -> label_declaration ~loc ~name:{ loc; txt = f } ~mutable_:Immutable ~type_)
+               fields)
+    in
+    constructor_declaration ~loc ~name:{ loc; txt = name } ~args ~res:None
   in
-  go (merge pieces)
+  pstr_type ~loc Recursive
+    [
+      type_declaration ~loc ~name:{ loc; txt = "t" } ~params:[] ~cstrs:[] ~private_:Public ~manifest:None
+        ~kind:(Ptype_variant (List.map constructor (named nodes)));
+    ]
 
-let custom_encode p v = sprintf "Yuka.Router.Param.encode %s %s" p v
-let custom_decode p = sprintf "Yuka.Router.Param.decode %s" p
+let rec concat = function
+  | [] -> [%expr ""]
+  | [ e ] -> e
+  | { pexp_desc = Pexp_constant (Pconst_string (a, _, _)); _ }
+    :: { pexp_desc = Pexp_constant (Pconst_string (b, _, _)); _ }
+    :: rest ->
+      concat (estring ~loc (a ^ b) :: rest)
+  | e :: rest -> [%expr Stdlib.( ^ ) [%e e] [%e concat rest]]
+
+let param_encode param v = [%expr Yuka.Router.Param.encode [%e var param] [%e v]]
+let param_decode param v = [%expr Yuka.Router.Param.decode [%e var param] [%e v]]
 
 let to_url ty v =
   match ty with
-  | Int -> "Stdlib.string_of_int " ^ v
-  | Bool -> "Stdlib.string_of_bool " ^ v
-  | String -> "Yuka.Router.encode " ^ v
-  | Custom { param = m; _ } -> sprintf "Yuka.Router.encode (%s)" (custom_encode m v)
+  | Int -> [%expr Stdlib.string_of_int [%e v]]
+  | Bool -> [%expr Stdlib.string_of_bool [%e v]]
+  | String -> [%expr Yuka.Router.encode [%e v]]
+  | Custom { param; _ } -> [%expr Yuka.Router.encode [%e param_encode param v]]
 
-let path_pieces segs =
-  match segs with
-  | [] -> [ Lit "/" ]
-  | _ ->
-      List.concat_map
-        (function
-          | Static s -> [ Lit ("/" ^ encode s) ]
-          | Param (n, Int) -> [ Lit "/"; Code ("Stdlib.string_of_int " ^ n) ]
-          | Param (n, String) -> [ Lit "/"; Code ("Yuka.Router.segment " ^ n) ]
-          | Param (n, Custom { param = m; _ }) ->
-              [ Lit "/"; Code (sprintf "Yuka.Router.segment (%s)" (custom_encode m n)) ]
-          | Param (_, Bool) -> assert false
-          | Rest n -> [ Code ("Yuka.Router.segments " ^ n) ])
-        segs
+let to_segment ty v =
+  match ty with
+  | Int | Bool -> to_url ty v
+  | String -> [%expr Yuka.Router.segment [%e v]]
+  | Custom { param; _ } -> [%expr Yuka.Router.segment [%e param_encode param v]]
+
+let path_expr = function
+  | [] -> [%expr "/"]
+  | segs ->
+      concat
+        (List.concat_map
+           (function
+             | Static s -> [ estring ~loc ("/" ^ encode s) ]
+             | Param (n, ty) -> [ [%expr "/"]; to_segment ty (var n) ]
+             | Rest n -> [ [%expr Yuka.Router.segments [%e var n]] ])
+           segs)
 
 let search_pairs f =
-  let pair v = sprintf "[ (%S, %s) ]" (encode f.fname) (to_url f.fty v) in
+  let v = var f.fname in
+  let pair v = [%expr [%e estring ~loc (encode f.fname)], [%e to_url f.fty v]] in
   match f.fkind with
-  | Optional -> sprintf "(match %s with Some v -> %s | None -> [])" f.fname (pair "v")
+  | Optional -> [%expr match [%e v] with Some v -> [ [%e pair [%expr v]] ] | None -> []]
   | Default d ->
-      let eq =
-        match f.fty with
-        | Custom { param = m; _ } ->
-            sprintf "Stdlib.( = ) (%s) (%s)" (custom_encode m f.fname) (custom_encode m ("(" ^ d ^ ")"))
-        | _ -> sprintf "Stdlib.( = ) %s (%s)" f.fname d
-      in
-      sprintf "(if %s then [] else %s)" eq (pair f.fname)
-  | Many ->
-      sprintf "Stdlib.List.map (fun v -> (%S, %s)) %s" (encode f.fname) (to_url f.fty "v")
-        f.fname
+      let text e = match f.fty with Custom { param; _ } -> param_encode param e | Int | String | Bool -> e in
+      [%expr if Stdlib.( = ) [%e text v] [%e text d] then [] else [ [%e pair v] ]]
+  | Many -> [%expr Stdlib.List.map (fun v -> [%e pair [%expr v]]) [%e v]]
 
 let href nodes =
-  [ "let href ="; "  let path = function" ]
-  @ indent 2
-      (List.concat_map
-         (fun (name, segs, search) ->
-           let head =
-             match fields segs search with
-             | [] -> name
-             | fs -> sprintf "%s { %s }" name (String.concat "; " (List.map fst fs))
-           in
-           let pieces = path_pieces segs in
-           let path = concat pieces in
-           match search with
-           | [] -> indent 2 (arm head [ path ])
-           | fields ->
-               let path =
-                 match merge pieces with [ Lit _ ] -> path | _ -> "(" ^ path ^ ")"
-               in
-               let pairs =
-                 match fields with
-                 | [ f ] -> [ "(" ^ search_pairs f ^ ")" ]
-                 | _ ->
-                     ("(Stdlib.List.concat" :: "   [" :: List.map (fun f -> "     " ^ search_pairs f ^ ";") fields)
-                     @ [ "   ])" ]
-               in
-               indent 2
-                 ((sprintf "| %s ->" head :: indent 4 [ "Yuka.Router.with_query " ^ path ])
-                 @ indent 6 pairs))
-            (named nodes))
-  @ [ "  in"; "  fun route -> Yuka.Router.url (path route)" ]
+  let arm (name, segs, search) =
+    let path = path_expr segs in
+    let rhs =
+      match List.map search_pairs search with
+      | [] -> path
+      | [ pairs ] -> [%expr Yuka.Router.with_query [%e path] [%e pairs]]
+      | pairs -> [%expr Yuka.Router.with_query [%e path] (Stdlib.List.concat [%e elist ~loc pairs])]
+    in
+    case ~lhs:(pattern name ~var:Fun.id (fields segs search)) ~guard:None ~rhs
+  in
+  [%stri
+    let href =
+      let path = [%e pexp_function_cases ~loc (List.map arm (named nodes))] in
+      fun route -> Yuka.Router.url (path route)]
 
-let helpers nodes =
-  List.concat_map
-    (fun (name, segs, search) ->
-      let required = List.map (fun n -> "~" ^ n) (seg_labels segs) in
-      let optional =
-        List.map
-          (fun f ->
-            match f.fkind with
-            | Optional -> "?" ^ f.fname
-            | Default d -> sprintf "?(%s = %s)" f.fname d
-            | Many -> sprintf "?(%s = [])" f.fname)
-          search
-        @ [ "?fragment" ]
-      in
-      let value =
-        match fields segs search with
-        | [] -> name
-        | fs -> sprintf "(%s { %s })" name (String.concat "; " (List.map fst fs))
-      in
-      [
-        "";
-        sprintf "let %s %s() = Yuka.Router.with_fragment (href %s) fragment" (String.uncapitalize_ascii name)
-          (String.concat "" (List.map (fun a -> a ^ " ") (required @ optional)))
-          value;
-      ])
-    (named nodes)
+let helper (name, segs, search) =
+  let optional f =
+    ((Optional f.fname : arg_label), (match f.fkind with Optional -> None | Default d -> Some d | Many -> Some [%expr []]), f.fname)
+  in
+  let route = value name (List.map (fun (f, _) -> (f, var f)) (fields segs search)) in
+  let body = [%expr fun () -> Yuka.Router.with_fragment (href [%e route]) fragment] in
+  let expr =
+    List.fold_right
+      (fun (label, default, name) body -> pexp_fun ~loc label default (pvar ~loc name) body)
+      (List.map (fun n -> (Labelled n, None, n)) (seg_labels segs)
+      @ List.map optional search
+      @ [ ((Optional "fragment" : arg_label), None, "fragment") ])
+      body
+  in
+  [%stri let [%p pvar ~loc (String.uncapitalize_ascii name)] = [%e expr]]
 
 let decode_search f =
-  let values = sprintf "Yuka.Router.search query %S" f.fname in
-  let dec v =
+  let values = [%expr Yuka.Router.search query [%e estring ~loc f.fname]] in
+  let decoded =
     match f.fty with
-    | String -> "Some " ^ v
-    | Int -> "Yuka.Router.int_param " ^ v
-    | Bool -> sprintf "(match %s with \"true\" -> Some true | \"false\" -> Some false | _ -> None)" v
-    | Custom { param = m; _ } -> sprintf "%s %s" (custom_decode m) v
+    | String -> None
+    | Int -> Some [%expr Yuka.Router.int_param v]
+    | Bool -> Some [%expr match v with "true" -> Some true | "false" -> Some false | _ -> None]
+    | Custom { param; _ } -> Some (param_decode param [%expr v])
   in
-  match (f.fkind, f.fty) with
-  | Optional, _ -> sprintf "(match %s with v :: _ -> %s | [] -> None)" values (dec "v")
-  | Default d, String -> sprintf "(match %s with v :: _ -> v | [] -> (%s))" values d
-  | Default d, _ ->
-      sprintf "(match %s with v :: _ -> (match %s with Some v -> v | None -> (%s)) | [] -> (%s))"
-        values (dec "v") d d
-  | Many, String -> values
-  | Many, _ -> sprintf "Stdlib.List.filter_map (fun v -> %s) (%s)" (dec "v") values
+  match (f.fkind, decoded) with
+  | Optional, _ ->
+      [%expr match [%e values] with v :: _ -> [%e Option.value decoded ~default:[%expr Some v]] | [] -> None]
+  | Default d, None -> [%expr match [%e values] with v :: _ -> v | [] -> [%e d]]
+  | Default d, Some decoded ->
+      [%expr
+        match [%e values] with v :: _ -> ( match [%e decoded] with Some v -> v | None -> [%e d]) | [] -> [%e d]]
+  | Many, None -> values
+  | Many, Some decoded -> [%expr Stdlib.List.filter_map (fun v -> [%e decoded]) [%e values]]
 
-let rec decode_params params k =
-  match params with
-  | [] -> k
-  | (i, ty) :: rest -> (
-      let call =
-        match ty with
-        | Int -> Some (sprintf "Yuka.Router.int_param p%d" i)
-        | Custom { param = m; _ } -> Some (sprintf "%s (Yuka.Router.of_segment p%d)" (custom_decode m) i)
-        | _ -> None
-      in
-      match call with
-      | None -> decode_params rest k
-      | Some call ->
-          (sprintf "match %s with" call
-          :: "| None -> Yuka.Router.Missing"
-          :: arm (sprintf "Some p%d" i) (decode_params rest k)))
+let part i = "p" ^ string_of_int i
+let parts segs = List.mapi (fun i s -> (var (part i), pvar ~loc (part i), s)) segs
 
-let params segs =
-  List.concat
-    (List.mapi
-       (fun i s -> match s with Param (_, ty) -> [ (i, ty) ] | _ -> [])
-       segs)
-
-let var segs name =
-  let rec go i = function
-    | (Param (n, _) | Rest n) :: _ when n = name -> sprintf "p%d" i
-    | _ :: rest -> go (i + 1) rest
-    | [] -> assert false
-  in
-  go 0 segs
+let decode_params segs found =
+  List.fold_right
+    (fun (v, p, seg) found ->
+      let decode call = [%expr match [%e call] with None -> Yuka.Router.Missing | Some [%p p] -> [%e found]] in
+      match seg with
+      | Param (_, Int) -> decode [%expr Yuka.Router.int_param [%e v]]
+      | Param (_, Custom { param; _ }) -> decode (param_decode param [%expr Yuka.Router.of_segment [%e v]])
+      | Param (_, (String | Bool)) | Rest _ | Static _ -> found)
+    (parts segs) found
 
 let found name segs search =
-  let values =
-    List.concat
-      (List.mapi
-         (fun i s ->
-           match s with
-           | Param (n, String) -> [ sprintf "%s = Yuka.Router.of_segment p%d" n i ]
-           | Rest n -> [ sprintf "%s = Stdlib.List.map Yuka.Router.of_segment p%d" n i ]
-           | Param (n, _) -> [ sprintf "%s = p%d" n i ]
-           | Static _ -> [])
-         segs)
-    @ List.map (fun f -> sprintf "%s = %s" f.fname (decode_search f)) search
+  let param (v, _, seg) =
+    match seg with
+    | Param (n, String) -> Some (n, [%expr Yuka.Router.of_segment [%e v]])
+    | Param (n, (Int | Bool | Custom _)) -> Some (n, v)
+    | Rest n -> Some (n, [%expr Stdlib.List.map Yuka.Router.of_segment [%e v]])
+    | Static _ -> None
   in
-  match (values, search) with
-  | [], _ -> [ "Yuka.Router.Found " ^ name ]
-  | _, [] -> [ sprintf "Yuka.Router.Found (%s { %s })" name (String.concat "; " values) ]
-  | _ ->
-      sprintf "Yuka.Router.Found (%s {" name
-      :: List.map (fun v -> "  " ^ v ^ ";") values
-      @ [ "})" ]
+  let values = List.filter_map param (parts segs) @ List.map (fun f -> (f.fname, decode_search f)) search in
+  [%expr Yuka.Router.Found [%e value name values]]
 
 let redirect segs permanent target =
-  let param p =
-    let name = String.sub p 1 (String.length p - 1) in
-    let v = var segs name in
-    match List.find (function Param (n, _) | Rest n -> n = name | Static _ -> false) segs with
-    | Param (_, Custom { param = m; _ }) -> Code (sprintf "Yuka.Router.segment (%s)" (custom_encode m v))
-    | Param (_, ty) -> Code (to_url ty v)
-    | Rest _ ->
-        Code (sprintf "Stdlib.String.concat \"/\" (Stdlib.List.map Yuka.Router.encode %s)" v)
-    | Static _ -> assert false
+  let piece text =
+    let param (v, _, seg) =
+      match seg with
+      | Param (n, ty) when text = ":" ^ n ->
+          Some (match ty with Custom _ -> to_segment ty v | Int | String | Bool -> to_url ty v)
+      | Rest n when text = ":" ^ n ->
+          Some [%expr Stdlib.String.concat "/" (Stdlib.List.map Yuka.Router.encode [%e v])]
+      | Param _ | Rest _ | Static _ -> None
+    in
+    Option.value (List.find_map param (parts segs)) ~default:(estring ~loc text)
   in
-  let pieces =
-    String.split_on_char '/' target
-    |> List.map (fun p -> if String.length p > 1 && p.[0] = ':' then param p else Lit p)
-    |> List.fold_left (fun acc p -> match acc with [] -> [ p ] | _ -> acc @ [ Lit "/"; p ]) []
-  in
-  [
-    sprintf "Yuka.Router.Redirect { location = %s; kind = %s }" (concat pieces)
-      (if permanent then "`Permanent" else "`Temporary");
-  ]
+  let pieces = List.concat_map (fun p -> [ [%expr "/"]; piece p ]) (String.split_on_char '/' target) in
+  let kind = if permanent then [%expr `Permanent] else [%expr `Temporary] in
+  [%expr Yuka.Router.Redirect { location = [%e concat (List.tl pieces)]; kind = [%e kind] }]
 
-let pattern segs =
-  let items =
-    List.mapi
-      (fun i s ->
-        match s with
-        | Static t -> sprintf "%S" t
-        | Param _ -> sprintf "p%d" i
-        | Rest _ -> sprintf "(_ :: _ as p%d)" i)
-      segs
-  in
-  match segs with
-  | [] -> "[]"
-  | _ when has_rest segs -> String.concat " :: " items
-  | _ -> "[ " ^ String.concat "; " items ^ " ]"
+let path_pattern segs =
+  List.fold_right
+    (fun (_, p, seg) rest ->
+      match seg with
+      | Static s -> [%pat? [%p pstring ~loc s] :: [%p rest]]
+      | Param _ -> [%pat? [%p p] :: [%p rest]]
+      | Rest _ -> ppat_alias ~loc [%pat? _ :: _] { loc; txt = part (List.length segs - 1) })
+    (parts segs) [%pat? []]
 
 let find nodes =
   let groups = groups nodes in
-  let uses_query =
-    List.exists (fun n -> match n.kind with Named { search; _ } -> search <> [] | _ -> false) nodes
+  let method_case n =
+    match n.kind with
+    | Redirect _ -> None
+    | Named { name; search; endpoint } ->
+        let m = meth endpoint in
+        let lhs = if m = Get then [%pat? `GET | `HEAD] else ppat_variant ~loc (meth_name m) None in
+        Some (meth_expr m, case ~lhs ~guard:None ~rhs:(decode_params n.segs (found name n.segs search)))
   in
-  let arms =
-    List.concat_map
-      (fun group ->
-        let first = List.hd group in
-        let body =
-          match group with
-          | [ { kind = Redirect { permanent; target }; segs; _ } ] ->
-              decode_params (params segs) (redirect segs permanent target)
-          | _ ->
-              let methods =
-                List.filter_map
-                  (fun n -> match n.kind with Named { meth; _ } -> Some meth | _ -> None)
-                  group
-              in
-              let by_method =
-                List.concat_map
-                  (fun n ->
-                    match n.kind with
-                    | Named { name; meth; search } ->
-                        let head = if meth = "GET" then "`GET | `HEAD" else "`" ^ meth in
-                        arm head (decode_params (params n.segs) (found name n.segs search))
-                    | Redirect _ -> [])
-                  group
-              in
-              ("match meth with" :: by_method)
-              @ [
-                  sprintf "| _ -> Yuka.Router.Wrong_method [ %s ]"
-                    (String.concat "; " (List.map (fun m -> "`" ^ m) methods));
-                ]
-        in
-        arm (pattern first.segs) body)
-      groups
+  let arm group =
+    let segs = (List.hd group).segs in
+    let rhs =
+      match group with
+      | [ { kind = Redirect { permanent; target }; _ } ] -> decode_params segs (redirect segs permanent target)
+      | _ ->
+          let methods, cases = List.split (List.filter_map method_case group) in
+          let wrong = [%expr Yuka.Router.Wrong_method [%e elist ~loc methods]] in
+          pexp_match ~loc [%expr meth] (cases @ [ case ~lhs:[%pat? _] ~guard:None ~rhs:wrong ])
+    in
+    case ~lhs:(path_pattern segs) ~guard:None ~rhs
   in
-  "let find (meth : Yuka.Router.meth) (path : string list)"
-  :: sprintf "    (%s : (string * string) list) : t Yuka.Router.lookup ="
-       (if uses_query then "query" else "_query")
-  :: "  match path with"
-  :: indent 2
-       (arms
-       @
-       let has segs = List.exists (fun g -> match g with n :: _ -> n.segs = segs | [] -> false) groups in
-       let root_rest =
-         List.exists (fun g -> match g with { segs = [ Rest _ ]; _ } :: _ -> true | _ -> false) groups
-       in
-       if has [] && root_rest then [] else [ "| _ -> Yuka.Router.Missing" ])
+  let shapes = List.map (fun group -> shape (List.hd group).segs) groups in
+  let missing =
+    if List.mem [] shapes && List.mem [ R ] shapes then []
+    else [ case ~lhs:[%pat? _] ~guard:None ~rhs:[%expr Yuka.Router.Missing] ]
+  in
+  let uses_query = List.exists (fun (_, _, search) -> search <> []) (named nodes) in
+  [%stri
+    let find (meth : Yuka.Router.meth) (path : string list)
+        ([%p pvar ~loc (if uses_query then "query" else "_query")] : (string * string) list) : t Yuka.Router.lookup =
+      [%e pexp_match ~loc [%expr path] (List.map arm groups @ missing)]]
+
+let print structure = Pprintast.string_of_structure structure ^ "\n"
 
 let generate input nodes =
   if named nodes = [] then fail (Location.in_file input) "the route tree has no named node";
-  String.concat "\n"
-    (type_t nodes @ [ "" ] @ href nodes @ helpers nodes @ [ "" ] @ find nodes
-    @ [
-        "";
-        "let current () = Yuka.runtime_route_current find";
-        "";
-        "let pending () = Yuka.runtime_route_pending find";
-        "";
-        "let replace route = Yuka.runtime_route_replace (href route)";
-        "";
-        "let push route = Yuka.runtime_route_push (href route)";
-      ])
-  ^ "\n"
+  print
+    ([ type_t nodes; href nodes ]
+    @ List.map helper (named nodes)
+    @ [ find nodes ]
+    @ [%str
+        let current () = Yuka.runtime_route_current find
+        let pending () = Yuka.runtime_route_pending find
+        let replace route = Yuka.runtime_route_replace (href route)
+        let push route = Yuka.runtime_route_push (href route)])
 
-let expr e = Pprintast.string_of_expression e
-let paren e = "(" ^ expr e ^ ")"
-let prop l level = List.assoc_opt l level.props
-let args labels = String.concat "" (List.map (fun l -> " ~" ^ l) labels)
+let arg_name label = "yuka_arg_" ^ label
+let arg_var label = var (arg_name label)
+let call f labels rest = pexp_apply ~loc f (List.map (fun l -> (Labelled l, arg_var l)) labels @ rest)
+let unit = (Nolabel, [%expr ()])
 
-let key_text level =
-  let base = sprintf "%S" ("L" ^ string_of_int (Option.get level.layout)) in
-  let params =
-    List.filter_map
-      (function
-        | Param (n, Int) -> Some ("Stdlib.string_of_int " ^ n)
-        | Param (n, (String | Bool)) -> Some ("Yuka.Router.encode " ^ n)
-        | Param (n, Custom { param = m; _ }) -> Some (sprintf "Yuka.Router.encode (%s)" (custom_encode m n))
-        | Rest _ | Static _ -> None)
-      level.scope
+let request_call f labels =
+  pexp_apply ~loc f ((Nolabel, [%expr yuka_req]) :: List.map (fun l -> (Labelled l, arg_var l)) labels)
+
+let layer_key layer =
+  let base = estring ~loc (sprintf "L%d" layer.index) in
+  let param = function
+    | Param (n, Int) -> Some (to_url Int (arg_var n))
+    | Param (n, ((String | Custom _) as ty)) -> Some (to_url ty (arg_var n))
+    | Param (_, Bool) | Rest _ | Static _ -> None
   in
-  match params with
-  | [] -> base
-  | _ -> sprintf "Stdlib.String.concat \"/\" [ %s ]" (String.concat "; " (base :: params))
-
-let loader_labels levels =
-  List.filter_map (fun l -> match prop "loader" l with Some v -> Some (loader_label v) | None -> None) levels
-
-let layer_text ~loaders level =
-  sprintf "{ Yuka.Server.Generated.key = %s; wrap = (fun children -> %s%s ~children ()) }"
-    (match loaders with
-    | [] -> key_text level
-    | _ -> sprintf "Yuka.Server.Generated.data_key (%s) (%s)" (key_text level) (String.concat ", " loaders))
-    (expr (Option.get (prop "layout" level)))
-    (args (seg_labels level.scope @ loaders))
-
-let layer_name level = sprintf "layer_%d" (Option.get level.layout)
-
-let loader_free_layers levels =
-  let rec go above = function
-    | [] -> []
-    | l :: rest ->
-        let above = above @ [ l ] in
-        (if l.layout <> None && loader_labels above = [] then [ l ] else []) @ go above rest
+  let key =
+    match List.filter_map param layer.level.scope with
+    | [] -> base
+    | params -> [%expr Stdlib.String.concat "/" [%e elist ~loc (base :: params)]]
   in
-  go [] levels
+  match layer.loaders with
+  | [] -> key
+  | loaders -> [%expr Yuka.Server.Generated.data_key [%e key] [%e pexp_tuple ~loc (List.map arg_var loaders)]]
 
-let static_key level = not (List.exists (function Param _ -> true | _ -> false) level.scope)
+let layer_expr layer =
+  let labels = seg_labels layer.level.scope @ layer.loaders in
+  [%expr
+    {
+      Yuka.Server.Generated.key = [%e layer_key layer];
+      wrap = (fun yuka_children -> [%e call layer.wrap labels [ (Labelled "children", [%expr yuka_children]); unit ]]);
+    }]
 
-let layer_binding level = layer_text ~loaders:[] level
+let layer_name layer = sprintf "yuka_layer_%d" layer.index
+let loader_free levels = List.filter (fun l -> l.loaders = []) (layers levels)
+let static_key layer = not (List.exists (function Param _ -> true | Static _ | Rest _ -> false) layer.level.scope)
 
-let layers_lines levels =
-  let rec go above = function
-    | [] -> []
-    | l :: rest ->
-        let above = above @ [ l ] in
-        (match (l.layout, loader_labels above) with
-        | Some _, [] -> [ layer_name l ^ ";" ]
-        | Some _, loaders -> [ layer_text ~loaders l ^ ";" ]
-        | None, _ -> [])
-        @ go above rest
-  in
-  match go [] levels with [] -> [ "[];" ] | items -> ("[" :: indent 2 items) @ [ "];" ]
+let layers_expr levels =
+  elist ~loc (List.map (fun l -> if l.loaders = [] then var (layer_name l) else layer_expr l) (layers levels))
 
-let prerendered levels =
-  List.fold_left
-    (fun acc l ->
-      match prop "prerender" l with
-      | Some { pexp_desc = Pexp_construct ({ txt = Lident b; _ }, None); _ } -> b = "true"
-      | _ -> acc)
-    false levels
+let prerendered levels = last (fun l -> l.prerender) levels = Some true
 
 let seed n =
   match n.kind with
-  | Named { meth = "GET"; _ } when prerendered n.levels ->
-      let rec statics acc = function
-        | [] -> Some (List.rev acc)
-        | Static s :: rest -> statics (encode s :: acc) rest
-        | (Param _ | Rest _) :: _ -> None
-      in
-      (match statics [] n.segs with Some parts -> Some ("/" ^ String.concat "/" parts) | None -> None)
-  | _ -> None
+  | Named { endpoint; _ } when meth endpoint = Get && prerendered n.levels && seg_labels n.segs = [] ->
+      Some (path_expr n.segs)
+  | Named _ | Redirect _ -> None
 
-let rules_text levels =
-  let headers = List.filter_map (fun l -> match prop "headers" l with Some h -> Some (expr h) | None -> None) levels in
-  let last name =
-    List.fold_left (fun acc l -> match prop name l with Some v -> Some v | None -> acc) None levels
-  in
-  sprintf "Yuka.Server.Generated.rules ~headers:[ %s ]%s%s ~prerender:%s ()"
-    (String.concat "; " headers)
-    (match last "cache" with Some c -> sprintf " ~cache:(Yuka.Server.%s [@warning \"-33\"])" (paren c) | None -> "")
-    (match last "prefetch" with Some p -> " ~prefetch:" ^ expr p | None -> "")
-    (match last "prerender" with Some p -> expr p | None -> "false")
+let rules_expr levels =
+  let labelled label = Option.map (fun v -> (Labelled label, v)) in
+  let cache = Option.map (fun c -> [%expr Yuka.Server.([%e c]) [@warning "-33"]]) (last (fun l -> l.cache) levels) in
+  pexp_apply ~loc [%expr Yuka.Server.Generated.rules]
+    (((Labelled "headers", elist ~loc (List.filter_map (fun l -> l.headers) levels))
+     :: List.filter_map Fun.id [ labelled "cache" cache; labelled "prefetch" (last (fun l -> l.prefetch) levels) ])
+    @ [ (Labelled "prerender", ebool ~loc (prerendered levels)); unit ])
 
 let fallback_levels levels =
-  let declares l = List.mem_assoc "not_found" l.props || List.mem_assoc "error" l.props in
+  let declares l = Option.is_some l.not_found || Option.is_some l.error in
   let depth =
     snd (List.fold_left (fun (i, best) l -> (i + 1, if declares l then i else best)) (0, 0) levels)
   in
   List.filteri (fun i _ -> i <= depth) levels
 
-let nearest_fallback name levels =
-  List.fold_left
-    (fun acc l -> match prop name l with Some v -> Some (v, l) | None -> acc)
-    None (fallback_levels levels)
+let nearest_fallback field = last (fun l -> Option.map (fun v -> (v, seg_labels l.scope)) (field l))
+let not_found levels = nearest_fallback (fun l -> l.not_found) levels
+let error levels = nearest_fallback (fun l -> l.error) levels
 
 let fallback_uses_params levels =
-  List.exists (fun l -> l.layout <> None && seg_labels l.scope <> []) (fallback_levels levels)
-  || List.exists
-       (fun name ->
-         match nearest_fallback name levels with
-         | Some (_, l) -> seg_labels l.scope <> []
-         | None -> false)
-       [ "not_found"; "error" ]
+  List.exists (fun l -> seg_labels l.level.scope <> []) (layers (fallback_levels levels))
+  || List.exists (function Some (_, labels) -> labels <> [] | None -> false) [ not_found levels; error levels ]
 
-let fallback_text levels =
-  let upto = fallback_levels levels in
-  let call name label default =
-    match (nearest_fallback name levels, label) with
-    | Some (f, l), Some label ->
-        if List.mem label (seg_labels l.scope) then
-          fail f.pexp_loc "%s takes ~%s, so no param of its path can be named %s" name label label;
-        sprintf "(fun %s -> %s%s ~%s ())" label (expr f) (args (seg_labels l.scope)) label
-    | Some (f, l), None -> sprintf "(fun () -> %s%s ())" (expr f) (args (seg_labels l.scope))
-    | None, _ -> default
+let fallback_expr levels =
+  let not_found =
+    match not_found levels with
+    | None -> [%expr Yuka.Server.Generated.default_not_found]
+    | Some (f, labels) when List.mem "path" labels ->
+        fail f.pexp_loc "not_found takes ~path, so no param of its path can be named path"
+    | Some (f, labels) -> [%expr fun yuka_path -> [%e call f labels [ (Labelled "path", [%expr yuka_path]); unit ]]]
   in
-  String.concat "\n"
-    (("{" :: "  Yuka.Server.Generated.layers =" :: indent 4 (layers_lines upto))
-    @ [
-        sprintf "  not_found = %s;" (call "not_found" (Some "path") "Yuka.Server.Generated.default_not_found");
-        sprintf "  error = %s;" (call "error" None "Yuka.Server.Generated.default_error");
-        "}";
-      ])
-
-let scope_args level = args (seg_labels level.scope)
-
-let guards_text levels =
-  let gs =
-    List.filter_map
-      (fun l ->
-        match prop "guard" l with
-        | Some g -> Some (sprintf "(fun () -> %s req%s)" (expr g) (scope_args l))
-        | None -> None)
-      levels
+  let error =
+    match error levels with
+    | None -> [%expr Yuka.Server.Generated.default_error]
+    | Some (f, labels) -> [%expr fun () -> [%e call f labels [ unit ]]]
   in
-  match gs with [] -> "[]" | _ -> "[ " ^ String.concat "; " gs ^ " ]"
+  [%expr
+    {
+      Yuka.Server.Generated.layers = [%e layers_expr (fallback_levels levels)];
+      not_found = [%e not_found];
+      error = [%e error];
+    }]
 
-let uses_req nodes =
-  List.exists
-    (fun n ->
-      match n.kind with
-      | Redirect _ -> false
-      | Named _ ->
-          n.tag <> "route"
-          || List.exists
-               (fun l -> List.mem_assoc "loader" l.props || List.mem_assoc "guard" l.props)
-               n.levels)
-    nodes
+let uses_req n =
+  match n.kind with
+  | Redirect _ -> false
+  | Named { endpoint = Handler _; _ } -> true
+  | Named { endpoint = Page _; _ } -> List.exists (fun l -> Option.is_some l.loader || Option.is_some l.guard) n.levels
 
 let interned prefix =
   let table = ref [] in
-  let name text =
-    match List.assoc_opt text !table with
-    | Some n -> n
-    | None ->
-        let n = sprintf "%s_%d" prefix (List.length !table) in
-        table := !table @ [ (text, n) ];
-        n
+  let name e =
+    let text = Pprintast.string_of_expression e in
+    let name =
+      match List.find_opt (fun (t, _, _) -> t = text) !table with
+      | Some (_, name, _) -> name
+      | None ->
+          let name = sprintf "yuka_%s_%d" prefix (List.length !table) in
+          table := !table @ [ (text, name, e) ];
+          name
+    in
+    var name
   in
-  (name, fun () -> List.map (fun (t, n) -> (n, t)) !table)
+  (name, fun () -> List.map (fun (_, name, e) -> (pvar ~loc name, e)) !table)
 
-let server_arm ~shared ~rule ~fallback n =
+let page_expr ~rules ~guards ~fallback ~labels levels page overlay =
+  let parents = List.filteri (fun i _ -> i < List.length levels - 1) levels in
+  let fb = fallback_expr parents in
+  let fb = if fallback_uses_params parents then fb else fallback fb in
+  let loaders =
+    List.filter_map
+      (fun l -> Option.map (fun v -> (loader_label v, request_call v (seg_labels l.scope))) l.loader)
+      levels
+  in
+  let view v = call v (labels @ List.map fst loaders) [ unit ] in
+  let overlay = match overlay with Some v -> [%expr Some [%e view v]] | None -> [%expr None] in
+  let plan =
+    [%expr
+      Yuka.Async.return
+        (Stdlib.Ok
+           {
+             Yuka.Server.Generated.layers = [%e layers_expr levels];
+             page = [%e view page];
+             overlay = [%e overlay];
+           })]
+  in
+  let wait (l, _) rest =
+    [%expr Yuka.Server.Generated.loaded [%e arg_var l] (fun [%p pvar ~loc (arg_name l)] -> [%e rest])]
+  in
+  let start (l, call) rest = [%expr let [%p pvar ~loc (arg_name l)] = [%e call] in [%e rest]] in
+  let load = List.fold_right start loaders (List.fold_right wait loaders plan) in
+  List.fold_right
+    (fun l rest -> [%expr let [%p pvar ~loc (layer_name l)] = [%e layer_expr l] in [%e rest]])
+    (List.filter (fun l -> not (static_key l)) (loader_free levels))
+    [%expr
+      Yuka.Server.Generated.Page
+        { rules = [%e rules]; guards = [%e guards]; fallback = [%e fb]; load = (fun () -> [%e load]) }]
+
+let server_case ~shared ~rule ~fallback n =
   match n.kind with
-  | Redirect _ -> []
-  | Named { name; search; _ } ->
-      let labels = List.map fst (fields n.segs search) in
-      let head =
-        match labels with
-        | [] -> sprintf "%s.%s" shared name
-        | _ -> sprintf "%s.%s { %s }" shared name (String.concat "; " labels)
+  | Redirect _ -> None
+  | Named { name; search; endpoint } ->
+      let fields = fields n.segs search in
+      let labels = List.map fst fields in
+      let rules = rule (rules_expr n.levels) in
+      let guard l = Option.map (fun g -> [%expr fun () -> [%e request_call g (seg_labels l.scope)]]) l.guard in
+      let guards = elist ~loc (List.filter_map guard n.levels) in
+      let rhs =
+        match endpoint with
+        | Page { page; overlay } -> page_expr ~rules ~guards ~fallback ~labels n.levels page overlay
+        | Handler { meth; handler; cross_origin } ->
+            [%expr
+              Yuka.Server.Generated.Handler
+                {
+                  rules = [%e rules];
+                  action = [%e ebool ~loc (meth <> Get)];
+                  cross_origin = [%e ebool ~loc cross_origin];
+                  guards = [%e guards];
+                  run = (fun () -> [%e request_call handler labels]);
+                }]
       in
-      let leaf = List.nth n.levels (List.length n.levels - 1) in
-      let rules = rule (rules_text n.levels) in
-      let guards = guards_text n.levels in
-      let body =
-        if n.tag = "route" then
-          let parents = List.filter (fun l -> l != leaf) n.levels in
-          let fb =
-            if fallback_uses_params parents then
-              String.concat "\n          " (String.split_on_char '\n' (fallback_text parents))
-            else fallback (fallback_text parents)
-          in
-          let loaders =
-            List.filter_map
-              (fun l ->
-                match prop "loader" l with
-                | Some v -> Some (loader_label v, sprintf "%s req%s" (expr v) (scope_args l))
-                | None -> None)
-              n.levels
-          in
-          let call v = sprintf "%s%s ()" (expr v) (args (labels @ List.map fst loaders)) in
-          let plan =
-            [ "Yuka.Async.return"; "  (Stdlib.Ok"; "     {"; "       Yuka.Server.Generated.layers =" ]
-            @ indent 9 (layers_lines n.levels)
-            @ [
-                sprintf "       page = %s;" (call (Option.get (prop "page" leaf)));
-                sprintf "       overlay = %s;"
-                  (match prop "overlay" leaf with Some v -> sprintf "Some (%s)" (call v) | None -> "None");
-                sprintf "     })%s);" (String.make (List.length loaders) ')');
-              ]
-          in
-          List.map
-            (fun l -> sprintf "let %s = %s in" (layer_name l) (layer_binding l))
-            (List.filter (fun l -> not (static_key l)) (loader_free_layers n.levels))
-          @ [
-            "Yuka.Server.Generated.Page";
-            "  {";
-            sprintf "    rules = %s;" rules;
-            sprintf "    guards = %s;" guards;
-            sprintf "    fallback = %s;" fb;
-            "    load =";
-            "      (fun () ->";
-          ]
-          @ List.map (fun (l, call) -> sprintf "        let %s = %s in" l call) loaders
-          @ List.map (fun (l, _) -> sprintf "        Yuka.Server.Generated.loaded %s (fun %s ->" l l) loaders
-          @ indent 8 plan
-          @ [ "  }" ]
-        else
-          [
-            "Yuka.Server.Generated.Handler";
-            "  {";
-            sprintf "    rules = %s;" rules;
-            sprintf "    action = %b;" (n.tag <> "get");
-            sprintf "    cross_origin = %b;" (cross_origin leaf);
-            sprintf "    guards = %s;" guards;
-            sprintf "    run = (fun () -> %s req%s);"
-              (expr (Option.get (prop "handler" leaf)))
-              (args labels);
-            "  }";
-          ]
-      in
-      sprintf "| %s ->" head :: indent 4 body
-
-let generated_name name =
-  List.mem name [ "req"; "children"; "path" ]
-  || List.exists
-       (fun prefix ->
-         let n = String.length prefix in
-         String.length name > n
-         && String.sub name 0 n = prefix
-         && String.for_all (function '0' .. '9' -> true | _ -> false) (String.sub name n (String.length name - n)))
-       [ "rules_"; "layer_"; "fallback_" ]
-
-let check_hidden nodes =
-  List.iter
-    (fun n ->
-      let route, labels =
-        match n.kind with
-        | Named { name; search; _ } ->
-            (name, List.map fst (fields n.segs search) @ loader_labels n.levels)
-        | Redirect _ -> ("", [])
-      in
-      List.iter
-        (fun level ->
-          List.iter
-            (fun (prop, v) ->
-              match v.pexp_desc with
-              | Pexp_ident { txt = Lident name; _ } when List.mem prop ("loader" :: attachments) ->
-                  if generated_name name then
-                    fail v.pexp_loc
-                      "%s:%s is hidden by a name of the generated server code (req, children, path, \
-                       rules_N, layer_N, fallback_N); write it with its module path"
-                      (arg prop) name
-                  else if prop <> "loader" && List.mem name labels then
-                    fail v.pexp_loc
-                      "%s:%s is hidden by the param, search field or loader result %s of the route \
-                       %s; write it with its module path"
-                      (arg prop) name name route
-              | _ -> ())
-            level.props)
-        n.levels)
-    nodes
+      Some (case ~lhs:(pattern (shared ^ "." ^ name) ~var:arg_name fields) ~guard:None ~rhs)
 
 let generate_server ~shared ~digest (nodes, root) =
-  check_hidden nodes;
   let rule, rules = interned "rules" in
   let fallback, fallbacks = interned "fallback" in
+  let pages =
+    List.filter_map
+      (fun n ->
+        match n.kind with
+        | Named { endpoint = Page _; _ } -> Some n.levels
+        | Named { endpoint = Handler _; _ } | Redirect _ -> None)
+      nodes
+  in
   let static_layers =
     List.sort_uniq
-      (fun a b -> compare a.layout b.layout)
-      (List.filter static_key
-         (loader_free_layers [ root ]
-         @ List.concat_map
-             (fun n ->
-               match n.kind with
-               | Named _ when n.tag = "route" -> loader_free_layers n.levels
-               | _ -> [])
-             nodes))
+      (fun a b -> compare a.index b.index)
+      (List.filter static_key (List.concat_map loader_free ([ root ] :: pages)))
   in
-  let missing = fallback (fallback_text [ root ]) in
-  let arms = List.concat_map (server_arm ~shared ~rule ~fallback) nodes in
+  let missing = fallback (fallback_expr [ root ]) in
+  let cases = List.filter_map (server_case ~shared ~rule ~fallback) nodes in
   let pages =
     List.fold_left
-      (fun acc n ->
-        if n.tag <> "route" then acc
-        else
-          let r = rule (rules_text n.levels) in
-          if List.mem r acc then acc else acc @ [ r ])
-      [] nodes
+      (fun acc levels ->
+        let r = rule (rules_expr levels) in
+        if List.mem r acc then acc else acc @ [ r ])
+      [] pages
   in
-  let req = if uses_req nodes then "req" else "_req" in
-  String.concat "\n"
-    (List.map (fun (n, t) -> sprintf "let %s =\n  %s\n" n t) (rules ())
+  let req = pvar ~loc (if List.exists uses_req nodes then "yuka_req" else "_yuka_req") in
+  print
+    (List.map (fun (p, e) -> [%stri let [%p p] = [%e e]]) (rules ())
     @ List.map
-        (fun l -> sprintf "let %s : Yuka.Server.Generated.layer =\n  %s\n" (layer_name l) (layer_binding l))
+        (fun l -> [%stri let [%p pvar ~loc (layer_name l)] : Yuka.Server.Generated.layer = [%e layer_expr l]])
         static_layers
-    @ List.map
-        (fun (n, t) ->
-          sprintf "let %s : Yuka.Server.Generated.fallback =\n%s\n" n
-            (String.concat "\n" (indent 2 (String.split_on_char '\n' t))))
-        (fallbacks ())
-    @ [ sprintf "let resolve (%s : Yuka.Server.request) (route : %s.t) : Yuka.Server.Generated.target =" req shared;
-        "  match route with" ]
-    @ indent 2 arms
-    @ [
-        "";
-        sprintf "let app =";
-        sprintf "  Yuka.Server.Generated.app ~build:%S" digest;
-        sprintf "    ~headers:%s"
-          (match prop "headers" root with Some h -> paren h | None -> "[]");
-        sprintf "    ~prerender:[ %s ]"
-          (String.concat "; " (List.map (sprintf "%S") (List.filter_map seed nodes)));
-        sprintf "    ~pages:[ %s ]" (String.concat "; " pages);
-        sprintf "    ~find:%s.find ~resolve ~missing:%s" shared missing;
-      ])
-  ^ "\n"
+    @ List.map (fun (p, e) -> [%stri let [%p p] : Yuka.Server.Generated.fallback = [%e e]]) (fallbacks ())
+    @ [%str
+        let resolve ([%p req] : Yuka.Server.request) (route : [%t ptyp_constr ~loc (path (shared ^ ".t")) []]) :
+            Yuka.Server.Generated.target =
+          [%e pexp_match ~loc [%expr route] cases]
+
+        let app =
+          Yuka.Server.Generated.app ~build:[%e estring ~loc digest]
+            ~headers:[%e Option.value root.headers ~default:[%expr []]]
+            ~prerender:[%e elist ~loc (List.filter_map seed nodes)]
+            ~pages:[%e elist ~loc pages]
+            ~find:[%e var (shared ^ ".find")]
+            ~resolve ~missing:[%e missing]])
 
 let router_make e =
   match e.pexp_desc with

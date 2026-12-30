@@ -1,3 +1,5 @@
 (library
  (name yuka_routes)
- (libraries ppxlib))
+ (libraries ppxlib)
+ (preprocess
+  (pps ppxlib.metaquot)))

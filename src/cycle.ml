@@ -160,29 +160,15 @@ let app ~build ~headers ~prerender ~pages ~find ~resolve ~missing =
       missing;
     }
 
-let failure e = Fail (Host.exn_to_string e)
-
-let settle a =
-  let r, resolve, _ = Async.make () in
-  Async.on_settled a (function
-    | Async.Done v -> resolve v
-    | Async.Failed m -> resolve (Error (Fail m))
-    | Async.Pending -> ());
+let catch run recover =
+  let r, resolve, fail = Async.make () in
+  Async.on_result (Async.guard run ()) (function
+    | Ok v -> resolve v
+    | Error m -> Async.on_result (Async.guard recover m) (function Ok v -> resolve v | Error m -> fail m));
   r
 
-let protect f = match f () with a -> settle a | exception e -> Async.return (Error (failure e))
-
-let loaded a k =
-  let r, resolve, _ = Async.make () in
-  Async.on_settled a (function
-    | Async.Done (Ok v) -> Async.on_settled (protect (fun () -> k v)) (function
-        | Async.Done x -> resolve x
-        | Async.Failed m -> resolve (Error (Fail m))
-        | Async.Pending -> ())
-    | Async.Done (Error s) -> resolve (Error s)
-    | Async.Failed m -> resolve (Error (Fail m))
-    | Async.Pending -> ());
-  r
+let protect run = catch run (fun m -> Async.return (Error (Fail m)))
+let loaded a k = protect (fun () -> Async.bind a (function Ok v -> k v | Error stop -> Async.return (Error stop)))
 
 type assets = {
   dir : string;
@@ -216,23 +202,14 @@ let modules ~dir ~entry ~manifest ~packages ~digest =
         preload;
         immutable = (fun _ -> false);
       })
-    (Server.preload_urls ~manifest ~base ())
-
-let outputs metafile =
-  match Json.of_string metafile with
-  | Ok (`Assoc top) -> (
-      match List.assoc_opt "outputs" top with
-      | Some (`Assoc outs) -> Ok (List.map (fun (file, _) -> Server.normalize file) outs)
-      | _ -> Error "Yuka.Server.bundle: metafile has no outputs object")
-  | Ok _ -> Error "Yuka.Server.bundle: metafile is not an object"
-  | Error m -> Error ("Yuka.Server.bundle: bad metafile JSON: " ^ m)
+    (Server.module_preload ~caller:"Yuka.Server.modules" ~manifest ~base)
 
 let bundle ~dir ~entry ~manifest ~metafile =
   let ( let* ) = Result.bind in
-  let entry = Server.normalize entry in
-  let* outputs = outputs metafile in
-  let hashed = List.filter (fun f -> not (String.equal f entry)) outputs in
-  let* preload = Server.preload_urls ~caller:"Yuka.Server.bundle" ~manifest ~base:"/_yuka/app/" ~metafile ~entry () in
+  let entry = Server.normalize entry and caller = "Yuka.Server.bundle" in
+  let* outputs = Server.outputs ~caller metafile in
+  let files = List.map (fun (o : Server.output) -> Server.normalize o.file) outputs in
+  let* preload = Server.bundle_preload ~caller ~manifest ~base:"/_yuka/app/" ~entry outputs in
   Ok
     {
       dir;
@@ -240,7 +217,7 @@ let bundle ~dir ~entry ~manifest ~metafile =
       digest = fingerprint (String.concat "\n" [ entry; manifest; metafile ]);
       import_map = [];
       preload;
-      immutable = (fun path -> List.exists (String.equal path) hashed);
+      immutable = (fun path -> (not (String.equal path entry)) && List.exists (String.equal path) files);
     }
 
 type dev = { state : unit -> string }
@@ -400,11 +377,13 @@ let plain status message headers =
 let method_not_allowed allowed = plain 405 "Method Not Allowed" [ ("allow", allowed) ]
 let reply r = Async.return (Respond r)
 let empty status headers = { status; headers; body = String "" }
+let respond a = Async.map (fun r -> Respond r) a
+let is_get : Router.meth -> bool = function `GET | `HEAD -> true | `POST | `PUT | `PATCH | `DELETE | `OPTIONS | `Other _ -> false
+let only_get meth serve = if is_get meth then serve () else reply (method_not_allowed "GET, HEAD")
 
 type env = {
   config : config;
   sleep : float -> unit Async.t;
-  head_only : bool;
   navigate : string list option;
   overlay : bool;
   build : string;
@@ -419,6 +398,28 @@ type env = {
   node : Live_server.node;
   live_used : bool ref;
 }
+
+let env config (App a as app) ~sleep ~exists ~csrf ~node ~live_used ~route (context : Types.context) =
+  {
+    config;
+    sleep;
+    navigate =
+      Option.map
+        (fun v -> List.filter (fun k -> k <> "") (String.split_on_char ' ' v))
+        (context.header "yuka-navigate");
+    overlay = context.header "yuka-overlay" = Some "1";
+    build = build_id config app;
+    prefetch = a.prefetch;
+    current = Site.join config.base context.path;
+    route = Site.join config.base route;
+    root_headers = a.headers;
+    exists;
+    form = None;
+    csrf;
+    context;
+    node;
+    live_used;
+  }
 
 let outlet key inner =
   Element
@@ -494,7 +495,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
           | Some dev, None -> dev_script ~base (dev.state ())
           | _ -> "")
         ^ extra)
-      ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles ()
+      ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles
   in
   let route = State.read_only (State.make env.route) in
   let routed body () = Kind.to_node (Element.Context.provide (Route.get ()) route (fun () -> Kind.of_node (body ()))) in
@@ -594,45 +595,20 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
 
 let internal_error () = plain 500 "Internal Server Error" []
 
-let recover_with config ~last a f =
-  let r, resolve, _ = Async.make () in
-  let give_up m =
-    log_quietly config `Error m;
-    resolve (last ())
-  in
-  Async.on_settled a (function
-    | Async.Done v -> resolve v
-    | Async.Failed m -> (
-        match f m with
-        | b ->
-            Async.on_settled b (function
-              | Async.Done v -> resolve v
-              | Async.Failed m -> give_up m
-              | Async.Pending -> ())
-        | exception e -> give_up (Host.exn_to_string e))
-    | Async.Pending -> ());
-  r
-
-let recover env a f = recover_with env.config ~last:internal_error a f
-
 let error_page env (fallback : fallback) =
   let headers = html_headers env.root_headers [ no_store_header ] in
-  let give_up m =
-    log env.config `Error m;
-    Async.return (internal_error ())
-  in
-    match render env ~status:500 ~headers fallback.layers (fallback.error ()) with
-    | a -> recover env a give_up
-    | exception e -> give_up (Host.exn_to_string e)
+  catch
+    (fun () -> render env ~status:500 ~headers fallback.layers (fallback.error ()))
+    (fun m ->
+      log_quietly env.config `Error m;
+      Async.return (internal_error ()))
 
 let fail_page env fallback message =
   log env.config `Error message;
   error_page env fallback
 
 let show ?overlay env ~status ~headers ~fallback layers (page : unit -> page) =
-    match render ?overlay env ~status ~headers layers (page ()) with
-    | a -> recover env a (fail_page env fallback)
-    | exception e -> fail_page env fallback (Host.exn_to_string e)
+  catch (fun () -> render ?overlay env ~status ~headers layers (page ())) (fail_page env fallback)
 
 let not_found_page env (fallback : fallback) target =
   show env ~status:404 ~headers:(html_headers env.root_headers [ no_store_header ]) ~fallback
@@ -642,15 +618,17 @@ let redirect_status = function `See_other -> 303 | `Temporary -> 307 | `Permanen
 
 let control c = c < ' ' || c = '\127'
 
-let stopped env fallback target = function
+let stopped env fallback target stop =
+  let redirect location kind =
+    Async.return
+      (empty (redirect_status kind) (merge_headers [ env.root_headers; [ ("location", location); no_store_header ] ]))
+  in
+  match stop with
   | Not_found -> not_found_page env fallback target
   | Forbidden -> Async.return (plain 403 "Forbidden" env.root_headers)
   | Redirect { location; kind } ->
-      let host = env.context.header "host" in
-      if Server.local_location ?origins:env.config.origins ~host location then
-        Async.return
-          (empty (redirect_status kind)
-             (merge_headers [ env.root_headers; [ ("location", location); no_store_header ] ]))
+      if Server.local_location ?origins:env.config.origins ~host:(env.context.header "host") location then
+        redirect location kind
       else
         fail_page env fallback
           ("redirect to " ^ String.escaped location
@@ -658,10 +636,7 @@ let stopped env fallback target = function
   | Redirect_off_site { location; kind } ->
       if location = "" || String.exists control location then
         fail_page env fallback ("redirect location " ^ String.escaped location ^ " holds a control character")
-      else
-        Async.return
-          (empty (redirect_status kind)
-             (merge_headers [ env.root_headers; [ ("location", location); no_store_header ] ]))
+      else redirect location kind
   | Fail m -> fail_page env fallback m
 
 let rec run_guards = function
@@ -704,18 +679,15 @@ let prerendered_file env (rules : rules) (r : request) ~path ~query =
   | _ -> None
 
 let serve_file meth ~root ~headers raw =
-  match meth with
-  | `GET | `HEAD -> (
+  only_get meth (fun () ->
       match file_path raw with
       | Some path -> Async.return (File { root; path; headers })
       | None -> reply (asset_miss ()))
-  | _ -> reply (plain 405 "Method Not Allowed" [ ("allow", "GET, HEAD") ])
 
 let csrf_answer env (r : request) =
-  match r.meth with
-  | `GET | `HEAD ->
+  only_get r.meth (fun () ->
       if not (Server.trusted_origin ?origins:env.config.origins r.header) then reply (plain 403 "Forbidden" [])
-      else (
+      else
         match r.csrf_token () with
         | None ->
             log_quietly env.config `Error
@@ -728,7 +700,6 @@ let csrf_answer env (r : request) =
                 headers = [ ("content-type", "application/json"); no_store_header ];
                 body = String (Json.to_string (`Assoc [ ("csrf", `String token) ]));
               })
-  | _ -> reply (method_not_allowed "GET, HEAD")
 
 let action env (r : request) raw =
   match (raw, r.meth) with
@@ -777,16 +748,15 @@ let live_checked env fallback ~path (resp : response) =
 
 let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
     ~(load : unit -> (plan, stop) result Async.t) ~(fallback : fallback) =
-  let page_or_error a = Async.map (fun resp -> Respond resp) a in
   Async.bind (run_guards guards) (function
-    | Error stop -> page_or_error (stopped env fallback path stop)
+    | Error stop -> respond (stopped env fallback path stop)
     | Ok () -> (
         let headers = rule_cache rules (html_headers rules.headers []) in
         let headers = if status = 200 then headers else set_header no_store_header headers in
         match prerendered_file env rules r ~path ~query with
         | Some (root, file) -> Async.return (File { root; path = file; headers })
         | None ->
-            page_or_error
+            respond
               (Async.bind (protect load) (function
                 | Error stop -> stopped env fallback path stop
                 | Ok plan ->
@@ -803,18 +773,17 @@ let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
 let is_form ct = Server.media_type ct = Some "application/x-www-form-urlencoded"
 
 let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
-  let page_or_error a = Async.map (fun resp -> Respond resp) a in
   match a.find `GET segments (Router.query r.target) with
   | Router.Found found -> (
       match a.resolve env.context found with
-      | exception e -> page_or_error (fail_page env a.missing (Host.exn_to_string e))
+      | exception e -> respond (fail_page env a.missing (Host.exn_to_string e))
       | Handler _ -> reply (method_not_allowed allowed)
       | Page { rules; guards; load; fallback } ->
           let plain status message = plain status message rules.headers in
           if not (Server.trusted_origin ?origins:env.config.origins r.header) then reply (plain 403 "Forbidden")
           else
             Async.bind (run_guards guards) (function
-              | Error stop -> page_or_error (stopped env fallback path stop)
+              | Error stop -> respond (stopped env fallback path stop)
               | Ok () ->
                   Async.bind (r.body ~limit:Server.max_body) (function
                     | Error `Too_large -> reply (plain 413 "Request Too Large")
@@ -834,14 +803,8 @@ let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
                                   serve_page { env with form = Some (name, key, values, errors) } r ~path ~query
                                     ~status:422 ~rules ~guards:[] ~load ~fallback
                                 in
-                                let context = env.context in
-                                let answer =
-                                  match run context values with
-                                  | a -> a
-                                  | exception e -> Async.failed (Host.exn_to_string e)
-                                in
-                                recover_with env.config ~last:(fun () -> Respond (internal_error ()))
-                                  (Async.bind answer (function
+                                catch
+                                  (fun () -> Async.bind (run env.context values) (function
                                     | Server.Saved location ->
                                         let location = Option.value location ~default:(Site.join env.config.base (path ^ query_suffix query)) in
                                         if Server.local_location ?origins:env.config.origins ~host:(r.header "host") location then
@@ -849,14 +812,14 @@ let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
                                             (empty 303
                                                (merge_headers [ rules.headers; [ ("location", location); no_store_header ] ]))
                                         else
-                                          page_or_error
+                                          respond
                                             (fail_page env a.missing ("form " ^ name ^ " redirect to " ^ String.escaped location
                                                ^ " is not a path on this site"))
                                     | Server.Unprocessable errors -> unprocessable errors))
                                   (fun m ->
                                     match Server.rejection m with
                                     | Some shown -> unprocessable [ (None, shown) ]
-                                    | None -> page_or_error (fail_page env a.missing m)))))))
+                                    | None -> respond (fail_page env a.missing m)))))))
   | _ -> reply (method_not_allowed allowed)
 
 let refusal headers level =
@@ -891,7 +854,6 @@ let speculative (r : request) =
 let route env (App a) (r : request) ~path ~raw ~query =
   let segments = List.map (Router.decode ~plus:false) raw in
   let suffix = query_suffix query in
-  let page_or_error a = Async.map (fun resp -> Respond resp) a in
   let refuse (rules : rules) level = refusal rules.headers level in
   match a.find r.meth segments (Router.query r.target) with
   | Router.Redirect { location; kind } ->
@@ -899,7 +861,7 @@ let route env (App a) (r : request) ~path ~raw ~query =
         (empty
            (match kind with `Permanent -> 308 | `Temporary -> 307)
            [ ("location", Site.join env.config.base location ^ suffix) ])
-  | Router.Missing -> page_or_error (not_found_page env a.missing path)
+  | Router.Missing -> respond (not_found_page env a.missing path)
   | Router.Wrong_method ms -> (
       match r.meth with
       | `OPTIONS -> reply (empty 204 [ ("allow", allow ms) ])
@@ -908,7 +870,7 @@ let route env (App a) (r : request) ~path ~raw ~query =
       | _ -> reply (method_not_allowed (allow ms)))
   | Router.Found found -> (
       match a.resolve env.context found with
-      | exception e -> page_or_error (fail_page env a.missing (Host.exn_to_string e))
+      | exception e -> respond (fail_page env a.missing (Host.exn_to_string e))
       | Page { rules; _ }
         when Option.fold ~none:false
                ~some:(fun v -> Prefetch.rank (Prefetch.trigger v) > Prefetch.rank rules.prefetch)
@@ -925,29 +887,25 @@ let route env (App a) (r : request) ~path ~raw ~query =
           if (not safe) && (not cross_origin) && not (Server.trusted_origin ?origins:env.config.origins r.header)
           then reply (plain 403 "Forbidden" [])
           else
-          page_or_error
+          respond
             (Async.bind (run_guards guards) (function
               | Error stop -> stopped env a.missing path stop
               | Ok () ->
-                    let ran =
-                      match run () with
-                      | resp -> Async.map (fun x -> Ok x) resp
-                      | exception e -> Async.return (Error (Host.exn_to_string e))
-                    in
-                    recover env
-                      (Async.bind ran (function
-                        | Error m -> fail_page env a.missing m
-                        | Ok (resp : response) ->
-                            let merged = merge_headers [ rules.headers; resp.headers ] in
-                            let headers =
-                              if action then set_header no_store_header merged
-                              else if resp.status < 200 || resp.status > 299 then
-                                if has_header "cache-control" resp.headers then merged
-                                else set_header no_store_header merged
-                              else rule_cache rules merged
-                            in
-                            Async.return { resp with headers }))
-                      (fail_page env a.missing))))
+                  catch
+                    (fun () ->
+                      Async.map
+                        (fun (resp : response) ->
+                          let merged = merge_headers [ rules.headers; resp.headers ] in
+                          let headers =
+                            if action then set_header no_store_header merged
+                            else if resp.status < 200 || resp.status > 299 then
+                              if has_header "cache-control" resp.headers then merged
+                              else set_header no_store_header merged
+                            else rule_cache rules merged
+                          in
+                          { resp with headers })
+                        (run ()))
+                    (fail_page env a.missing))))
 
 let dev_events ~log ~state ~sleep write =
   let result, resolve, _ = Async.make () in
@@ -964,13 +922,7 @@ let dev_events ~log ~state ~sleep write =
     in
     match message with
     | None -> wait now (idle + 1)
-    | Some m -> (
-        match write m with
-        | sent ->
-            Async.on_settled sent (function
-              | Async.Done () -> wait now 1
-              | Async.Failed _ | Async.Pending -> resolve ())
-        | exception _ -> resolve ())
+    | Some m -> Async.on_result (Async.guard write m) (function Ok () -> wait now 1 | Error _ -> resolve ())
   and wait last idle = Async.on_settled (sleep 0.25) (fun _ -> step last idle) in
   step "" 0;
   result
@@ -1031,36 +983,13 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       base = config.base;
     }
   in
-  let env =
-    {
-      config;
-      sleep;
-      head_only = (match r.meth with `HEAD -> true | _ -> false);
-      navigate =
-        (match r.header "yuka-navigate" with
-        | Some v -> Some (List.filter (fun k -> k <> "") (String.split_on_char ' ' v))
-        | None -> None);
-      overlay = r.header "yuka-overlay" = Some "1";
-      build = build_id config (App a);
-      prefetch = a.prefetch;
-      current = Site.join config.base path;
-      route = Site.join config.base (path ^ query_suffix query);
-      root_headers = a.headers;
-      exists;
-      form = None;
-      csrf =
-        Some
-          (fun () ->
-            let token = r.csrf_token () in
-            if token = None then
-              log_quietly config `Error
-                "page with a Live.make: the request has no session; live data needs session middleware";
-            token);
-      context;
-      node;
-      live_used;
-    }
+  let csrf () =
+    let token = r.csrf_token () in
+    if token = None then
+      log_quietly config `Error "page with a Live.make: the request has no session; live data needs session middleware";
+    token
   in
+  let env = env config app ~sleep ~exists ~csrf:(Some csrf) ~node ~live_used ~route:(path ^ query_suffix query) context in
   let parts = String.split_on_char '/' path in
   let raw = Router.split_path path in
   let public =
@@ -1074,7 +1003,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
   let static serve = if Option.is_some (r.header "yuka-prefetch") then refusal [] `Off else serve () in
   let run () =
     match (inside, parts, public) with
-    | None, _, _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
+    | None, _, _ -> respond (not_found_page env a.missing path)
     | Some _, _, _ when config.base <> "" && String.equal (fst (Router.split_target sent.target)) (config.base ^ "/") ->
         reply (empty 308 [ ("location", config.base ^ query_suffix query) ])
     | Some _, "" :: "_yuka" :: _, _ -> (
@@ -1098,19 +1027,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
         | [ "live" ] -> live_answer env r
         | "css" :: rest when config.css <> [] ->
             static (fun () ->
-                match r.meth with
-                | `GET | `HEAD -> (
-                    match match file_path rest with Some f -> List.assoc_opt f config.css | None -> None with
+                only_get r.meth (fun () ->
+                    match Option.bind (file_path rest) (fun f -> List.assoc_opt f config.css) with
                     | Some text ->
-                        reply
-                          {
-                            status = 200;
-                            headers =
-                              [ ("content-type", "text/css; charset=utf-8"); ("cache-control", immutable) ];
-                            body = String text;
-                          }
-                    | None -> reply (asset_miss ()))
-                | _ -> reply (method_not_allowed "GET, HEAD"))
+                        let headers = [ ("content-type", "text/css; charset=utf-8"); ("cache-control", immutable) ] in
+                        reply { status = 200; headers; body = String text }
+                    | None -> reply (asset_miss ())))
         | "app" :: rest -> (
             match config.assets with
             | None -> reply (asset_miss ())
@@ -1125,7 +1047,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
         | _ -> reply (asset_miss ()))
     | Some _, "" :: _, Some (dir, rest) -> static (fun () -> serve_file r.meth ~root:dir ~headers:[] rest)
     | Some _, "" :: _, None when String.contains path '\\' ->
-        Async.map (fun x -> Respond x) (not_found_page env a.missing path)
+        respond (not_found_page env a.missing path)
     | Some _, "" :: rest, None ->
         let canonical = Site.join config.base ("/" ^ String.concat "/" raw) in
         let trailing = List.exists (fun s -> s = "") rest && rest <> [ "" ] in
@@ -1133,41 +1055,31 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
           let suffix = query_suffix query in
           reply (empty 308 [ ("location", canonical ^ suffix) ])
         else route env app r ~path ~raw ~query
-    | Some _, _, _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
+    | Some _, _, _ -> respond (not_found_page env a.missing path)
+  in
+  let without_body length (r : response) =
+    let headers =
+      if has_header "content-length" r.headers then r.headers
+      else r.headers @ [ ("content-length", string_of_int length) ]
+    in
+    Respond { r with headers; body = String "" }
   in
   let bodyless = function
-    | Respond ({ body = String text; _ } as r) when env.head_only ->
-        let headers =
-          if has_header "content-length" r.headers then r.headers
-          else r.headers @ [ ("content-length", string_of_int (String.length text)) ]
-        in
-        Respond { r with headers; body = String "" }
-    | Respond ({ body = Fixed { length; write }; _ } as r) when env.head_only ->
+    | Respond ({ body = String text; _ } as r) -> without_body (String.length text) r
+    | Respond ({ body = Fixed { length; write }; _ } as r) ->
         discard write;
-        let headers =
-          if has_header "content-length" r.headers then r.headers
-          else r.headers @ [ ("content-length", string_of_int length) ]
-        in
-        Respond { r with headers; body = String "" }
-    | Respond ({ body = Stream _; _ } as r) when env.head_only ->
-        Respond { r with body = Stream (fun _ -> Async.return ()) }
-    | File { root; path; headers } when env.head_only ->
-        if exists ~root ~path then Respond (empty 200 headers)
-        else Respond { (asset_miss ()) with body = String "" }
-    | outcome -> outcome
+        without_body length r
+    | Respond ({ body = Stream _; _ } as r) -> Respond { r with body = Stream (fun _ -> Async.return ()) }
+    | File { root; path; headers } ->
+        if exists ~root ~path then Respond (empty 200 headers) else Respond { (asset_miss ()) with body = String "" }
+    | Upgrade _ as outcome -> outcome
   in
-  let last () = Respond (internal_error ()) in
-  let answer =
-    match run () with
-    | a ->
-        recover_with config ~last a (fun m ->
-            log config `Error m;
-            reply (internal_error ()))
-    | exception e ->
-        log_quietly config `Error (Host.exn_to_string e);
-        Async.return (last ())
+  let sent_body = if r.meth = `HEAD then bodyless else Fun.id in
+  let failed m =
+    log_quietly config `Error m;
+    reply (internal_error ())
   in
-  Async.map (fun o -> checked_headers config (bodyless o)) answer
+  Async.map (fun o -> checked_headers config (sent_body o)) (catch run failed)
 
 module type ADAPTER = sig
   type request
@@ -1293,26 +1205,11 @@ let links html =
   in
   scan 0 []
 
-let missing_page config (App a) ~sleep =
+let missing_page config (App a as app) ~sleep =
   let config = prerender_config config in
   let env =
-    {
-      config;
-      sleep;
-      head_only = false;
-      navigate = None;
-      overlay = false;
-      build = build_id config (App a);
-      prefetch = a.prefetch;
-      current = "";
-      route = Site.join config.base "/404.html";
-      root_headers = a.headers;
-      exists = (fun ~root:_ ~path:_ -> false);
-      form = None;
-      csrf = None;
-      context = { (Server.empty_context ()) with base = config.base };
-      node = Live_server.main ();
-      live_used = ref false;
-    }
+    env config app ~sleep ~exists:(fun ~root:_ ~path:_ -> false) ~csrf:None ~node:(Live_server.main ())
+      ~live_used:(ref false) ~route:"/404.html"
+      { (Server.empty_context ()) with base = config.base }
   in
   not_found_page env a.missing "/404.html"

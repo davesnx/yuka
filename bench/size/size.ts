@@ -1,13 +1,17 @@
 import { bundle as release } from "../../scripts/bundle.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync, constants } from "node:zlib";
 import { parseArgs } from "node:util";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
+import { setTimeout as wait } from "node:timers/promises";
 import type { Metafile } from "esbuild";
+import { z } from "zod";
+import { listen, readJson } from "../lib.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -19,12 +23,8 @@ const { values: options } = parseArgs({
 });
 
 const root = resolve(import.meta.dirname, "../..");
-const buildDir = resolve(root, options["build-dir"]!);
+const buildDir = resolve(root, options["build-dir"]);
 const outDir = join(buildDir, "size");
-
-interface Budget {
-  keyed_gzip: number;
-}
 
 interface Chunk {
   name: string;
@@ -106,18 +106,12 @@ const sum = (chunks: Chunk[]) => ({
   files: chunks.map((c) => c.name).join(" "),
 });
 
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((ok, fail) => {
-    const probe = createServer();
-    probe.once("error", fail);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      const port = typeof address === "object" && address !== null ? address.port : 0;
-      probe.close(() => (port > 0 ? ok(port) : fail(new Error("size: no free port"))));
-    });
-  });
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  const port = await listen(probe);
+  probe.close();
+  await once(probe, "close");
+  return port;
 }
 
 async function get(url: string): Promise<Response> {
@@ -128,6 +122,34 @@ async function get(url: string): Promise<Response> {
   }
 }
 
+async function scriptsOf(base: string, path: string): Promise<string[]> {
+  const response = await get(base + path);
+  if (!response.ok) throw new Error(`size: GET ${path} answered ${response.status}`);
+  const html = await response.text();
+  return [/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/g, /<link\b[^>]*\brel="modulepreload"[^>]*\bhref="([^"]+)"/g]
+    .flatMap((pattern) => [...html.matchAll(pattern)])
+    .map(([, url = ""]) => {
+      const { pathname } = new URL(url, base);
+      if (!pathname.startsWith("/_yuka/app/")) throw new Error(`size: ${path} loads ${url}, outside /_yuka/app/`);
+      return join(buildDir, "default/demo/mini-linear/client/out", pathname.slice("/_yuka/app/".length));
+    });
+}
+
+async function ownBase(port: number, nonce: string): Promise<string> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() <= deadline) {
+    for (const base of [`http://127.0.0.1:${port}`, `http://[::1]:${port}`]) {
+      const own = await fetch(`${base}/static/${nonce}.txt`, { signal: AbortSignal.timeout(2_000) }).then(
+        async (r) => r.ok && (await r.text()) === nonce,
+        () => false,
+      );
+      if (own) return base;
+    }
+    await wait(100);
+  }
+  throw new Error(`size: the demo server did not answer on port ${port} within 20 s`);
+}
+
 async function pageScripts(paths: string[]): Promise<Map<string, string[]>> {
   const exe = join(buildDir, "default/demo/mini-linear/server/demo_server.exe");
   if (!existsSync(exe)) throw new Error(`size: ${exe} does not exist; build it with: dune build @demo/all`);
@@ -136,62 +158,17 @@ async function pageScripts(paths: string[]): Promise<Map<string, string[]>> {
   const staticDir = mkdtempSync(join(tmpdir(), "yuka-size-"));
   writeFileSync(join(staticDir, `${nonce}.txt`), nonce);
   const server = spawn(exe, ["--port", String(port), "--static-dir", staticDir], { stdio: "ignore" });
-  let failure: Error | undefined;
-  server.once("error", (e) => (failure = e));
-  const stop = () => {
-    if (server.exitCode === null && server.signalCode === null) server.kill();
-  };
-  const interrupt = () => {
-    stop();
-    process.exit(130);
-  };
+  const stop = () => server.kill();
   process.once("exit", stop);
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", interrupt);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(130));
   try {
-    const deadline = Date.now() + 20_000;
-    let base = "";
-    while (base === "") {
-      if (failure !== undefined) throw new Error(`size: cannot start ${exe}: ${failure.message}`);
-      if (server.exitCode !== null) throw new Error(`size: demo server exited with ${server.exitCode}`);
-      for (const host of ["127.0.0.1", "[::1]"]) {
-        const own = await fetch(`http://${host}:${port}/static/${nonce}.txt`, { signal: AbortSignal.timeout(2_000) }).then(
-          async (r) => r.ok && (await r.text()) === nonce,
-          () => false,
-        );
-        if (own) {
-          base = `http://${host}:${port}`;
-          break;
-        }
-      }
-      if (base !== "") break;
-      if (Date.now() > deadline) throw new Error(`size: the demo server did not answer on port ${port} within 20 s`);
-      await wait(100);
-    }
+    const failed = once(server, "exit").then(([code]) => Promise.reject(new Error(`size: demo server exited with ${code}`)));
+    const base = await Promise.race([failed, ownBase(port, nonce)]);
     const result = new Map<string, string[]>();
-    for (const path of paths) {
-      const response = await get(base + path);
-      if (!response.ok) throw new Error(`size: GET ${path} answered ${response.status}`);
-      const html = await response.text();
-      const urls = [
-        ...[...html.matchAll(/<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]!),
-        ...[...html.matchAll(/<link\b[^>]*\brel="modulepreload"[^>]*\bhref="([^"]+)"/g)].map((m) => m[1]!),
-      ];
-      result.set(
-        path,
-        urls.map((u) => {
-          const pathname = new URL(u, base).pathname;
-          if (!pathname.startsWith("/_yuka/app/")) throw new Error(`size: ${path} loads ${u}, outside /_yuka/app/`);
-          return join(buildDir, "default/demo/mini-linear/client/out", pathname.slice("/_yuka/app/".length));
-        }),
-      );
-    }
+    for (const path of paths) result.set(path, await scriptsOf(base, path));
     return result;
   } finally {
     stop();
-    process.removeListener("exit", stop);
-    process.removeListener("SIGINT", interrupt);
-    process.removeListener("SIGTERM", interrupt);
     rmSync(staticDir, { recursive: true, force: true });
   }
 }
@@ -214,7 +191,6 @@ for (const f of fixtures) {
   const b = await bundle(join(dir, "client/main.js"), join(outDir, f.dir), true);
   pages.push({ ...f, bundle: b, start: sum(startSet(b, [join(dir, "client/main.js"), join(dir, `shared/${f.island}.js`)])) });
 }
-mkdirSync(outDir, { recursive: true });
 
 console.log("method: scripts/bundle.ts (esbuild --bundle --minify, then swc minify)");
 print("keyed benchmark app (iife)", keyed.chunks);
@@ -226,12 +202,12 @@ console.log("JavaScript loaded at start (each file gzip on its own, summed)");
 for (const p of pages) console.log(`${row(p.title, p.start.raw, p.start.gzip)}  ${p.start.files}`);
 const start = sum(startSet(demo, [demoMain]));
 console.log(`${row("demo main and its imports", start.raw, start.gzip)}  ${start.files}`);
-for (const [path, entries] of await pageScripts(options.pages!.split(","))) {
+for (const [path, entries] of await pageScripts(options.pages.split(","))) {
   const s = sum(startSet(demo, entries));
   console.log(`${row(`demo ${path}`, s.raw, s.gzip)}  ${s.files}`);
 }
 
-const budget: Budget = JSON.parse(readFileSync(resolve(root, options.budget!), "utf8"));
+const budget = readJson(z.object({ keyed_gzip: z.number() }), resolve(root, options.budget));
 const app = keyed.chunks[0]!;
 const remoteOnly = [
   "yuka/remote.js",

@@ -820,55 +820,30 @@ let html_int_float_list () =
        (element "ul" []
           [ fragment [ element "li" [] [ text "a" ]; element "li" [] [ text "b" ] ] ]))
 
-let with_platform p body =
-  let saved = !Private.platform in
-  Private.platform := p;
-  match body () with
-  | () -> Private.platform := saved
-  | exception e ->
-      Private.platform := saved;
-      raise e
-
-let platform_delegation () =
+let navigation_hooks () =
   let add, read = log () in
-  let event : Event.t = Obj.magic 0 in
-  let base = !Private.platform in
-  with_platform
-    {
-      base with
-      stop_propagation = (fun _ -> add "stop");
-      target_tag = (fun _ -> "li");
-      shift_key = (fun _ -> true);
-      alt_key = (fun _ -> false);
-      client_x = (fun _ -> 12.5);
-      client_y = (fun _ -> 34.);
-      navigate =
-        (fun ~replace ~keep_scroll ~transition url ->
-          add
-            ((if replace then "replace:" else "go:")
-            ^ (if keep_scroll then "keep:" else "")
-            ^ (match transition with Some true -> "vt:" | Some false -> "novt:" | None -> "")
-            ^ url));
-      refresh = (fun () -> add "refresh");
-      focus = (fun id -> add ("focus:" ^ id));
-      scroll_into_view = (fun id -> add ("scroll:" ^ id));
-    }
+  let navigate = !Private.navigate and refresh = !Private.refresh in
+  Fun.protect
+    ~finally:(fun () ->
+      Private.navigate := navigate;
+      Private.refresh := refresh)
     (fun () ->
-      Event.stop_propagation event;
-      add (Event.target_tag event);
-      add (string_of_bool (Event.shift_key event));
-      add (string_of_bool (Event.alt_key event));
-      add (Printf.sprintf "%g,%g" (Event.client_x event) (Event.client_y event));
+      Private.navigate :=
+        Some
+          (fun ~replace ~keep_scroll ~transition url ->
+            add
+              ((if replace then "replace:" else "go:")
+              ^ (if keep_scroll then "keep:" else "")
+              ^ (match transition with Some true -> "vt:" | Some false -> "novt:" | None -> "")
+              ^ url));
+      (Private.refresh := fun () -> add "refresh");
       Browser.navigate "/a?b=1";
       Browser.navigate ~replace:true "/c";
       Browser.navigate ~keep_scroll:true "/d";
       Browser.navigate ~transition:false "/e";
       Browser.navigate ~transition:true "/f";
-      Browser.refresh ();
-      Browser.focus "box";
-      Browser.scroll_into_view "row-2");
-  check "calls reach the platform"
-    "stop li true false 12.5,34 go:/a?b=1 replace:/c go:keep:/d go:novt:/e go:vt:/f refresh focus:box scroll:row-2" (read ())
+      Browser.refresh ());
+  check "calls reach the hooks" "go:/a?b=1 replace:/c go:keep:/d go:novt:/e go:vt:/f refresh" (read ())
 
 let async_on_result () =
   let add, read = log () in
@@ -2472,7 +2447,7 @@ let all =
     ("html streaming session", html_streaming_session);
     ("codec async", codec_async_inline);
     ("html int float list", html_int_float_list);
-    ("platform delegation", platform_delegation);
+    ("navigate and refresh hooks", navigation_hooks);
     ("async on_result", async_on_result);
     ("html slot", html_slot);
     ("html island loading", html_island_loading);

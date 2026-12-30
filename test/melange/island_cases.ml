@@ -838,13 +838,12 @@ let replay_select_with_value_hole () =
 
 let navigations : string list ref = ref []
 
-let platform_override_survives () =
+let navigate_hook_survives () =
   reset_body ();
   navigations := [];
   let c = Dom_cases.container (Dom_cases.server (page [ select_island () ])) in
   start_islands [ select_entry ];
-  Private.platform :=
-    { !Private.platform with navigate = (fun ~replace:_ ~keep_scroll:_ ~transition:_ url -> navigations := url :: !navigations) };
+  Private.navigate := Some (fun ~replace:_ ~keep_scroll:_ ~transition:_ url -> navigations := url :: !navigations);
   fire (Dom_cases.query c "select") "pointerover";
   Browser.navigate "/next";
   check "the override is still installed after an island started" "/next"
@@ -1200,7 +1199,7 @@ let replay_interaction () =
 
 let all =
   [
-    ("platform override survives island starts", platform_override_survives);
+    ("the navigate hook survives island starts", navigate_hook_survives);
     ("replay select with a value hole", replay_select_with_value_hole);
     ("replay on interaction", replay_interaction);
     ("early start: final scan at DOMContentLoaded", ready_final_scan);

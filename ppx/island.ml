@@ -1,7 +1,7 @@
 open Ppxlib
 open Ast_builder.Default
+open Common
 
-let fail ~loc fmt = Location.raise_errorf ~loc ("[yuka] " ^^ fmt)
 let library = ref None
 
 let () =

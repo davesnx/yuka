@@ -13,6 +13,7 @@ files during the same build
   $ printf '.button { color: red }\n' > project/shared/counter.css
   $ printf 'module Css = [%%yuka.css "counter.css"]\nlet[@client] make () = ()\n' > project/shared/counter.mlx
   $ cd project
+  $ unset DUNE_BUILD_DIR
   $ dune build --root . shared/stray.ml
   $ dune build --root . server/yuka_css.ml client/yuka_islands.ml client/yuka_islands.json
   $ cat _build/default/server/yuka_css.ml

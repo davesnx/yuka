@@ -1,4 +1,4 @@
-import { build, type Format, type Metafile, type Plugin } from "esbuild";
+import { build, type Metafile, type Plugin } from "esbuild";
 import { minify } from "@swc/core";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -9,8 +9,8 @@ export interface BundleOptions {
   entry: string;
   outdir: string;
   format: "iife" | "esm";
-  splitting?: boolean;
-  metafile?: string;
+  splitting: boolean;
+  metafile?: string | undefined;
   cwd?: string;
 }
 
@@ -33,22 +33,21 @@ const pure: Plugin = {
 
 export async function bundle(options: BundleOptions): Promise<Metafile> {
   const cwd = resolve(options.cwd ?? process.cwd());
-  const format: Format = options.format;
+  const esm = options.format === "esm";
   const result = await build({
     absWorkingDir: cwd,
     entryPoints: [options.entry],
     bundle: true,
     minify: true,
     define: { __YUKA_DEV__: "false" },
-    format,
-    splitting: options.splitting ?? false,
+    format: options.format,
+    splitting: options.splitting,
     outdir: options.outdir,
     write: false,
     metafile: true,
     logLevel: "warning",
     plugins: [pure],
   });
-  const esm = format === "esm";
   for (const file of result.outputFiles) {
     mkdirSync(dirname(file.path), { recursive: true });
     if (!file.path.endsWith(".js")) {

@@ -1326,3 +1326,33 @@ An alias named State keeps the name:
   > Y
   $ run state_alias
   module State = Yuka.State
+
+The HTML of elements and attributes that the table of the ppx must know:
+
+  $ html() { run $1 2>&1 | grep -oE 'Error.*|<[a-z]+ .*></[a-z]+>|Yuka.on "[a-z]*"'; }
+  $ cat > video.mlx <<'Y'
+  > let x = <video src="/a.mp4" controls=true preload=`none />
+  > Y
+  $ html video
+  <video src=\"/a.mp4\" controls=\"\" preload=\"none\"></video>
+  $ cat > search.mlx <<'Y'
+  > let x = <search class_="a" />
+  > Y
+  $ html search
+  <search class=\"a\"></search>
+  $ cat > capture.mlx <<'Y'
+  > let x = <div on_gotpointercapture=(fun _ -> ()) on_lostpointercapture=(fun _ -> ()) />
+  > Y
+  $ html capture
+  Yuka.on "gotpointercapture"
+  Yuka.on "lostpointercapture"
+  $ cat > svg_root.mlx <<'Y'
+  > let x = <svg font_family="serif" stroke_dasharray="2" view_box="0 0 1 1" />
+  > Y
+  $ html svg_root
+  <svg font-family=\"serif\" stroke-dasharray=\"2\" viewBox=\"0 0 1 1\"></svg>
+  $ cat > keyword.mlx <<'Y'
+  > let x = <details open_=true />
+  > Y
+  $ html keyword
+  <details open=\"\"></details>

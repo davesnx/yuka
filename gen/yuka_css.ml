@@ -13,29 +13,18 @@ let rec sources dir =
          then [ path ]
          else [])
 
-let declared src =
-  match read src with
-  | exception Sys_error _ -> []
-  | text ->
-  let code = Source_text.code_only text in
-  let n = String.length text in
-  let key = "[%yuka.css" in
-  let rec go i acc =
-    match Source_text.find_from ~sub:key code i with
-    | None -> List.rev acc
-    | Some p ->
-        let j = ref (p + String.length key) in
-        if !j >= n || not (Source_text.is_ident_char text.[!j] || text.[!j] = '.') then begin
-          while !j < n && (text.[!j] = ' ' || text.[!j] = '\n' || text.[!j] = '\t' || text.[!j] = '\r') do incr j done;
-          if !j < n && text.[!j] = '"' then
-            match String.index_from_opt text (!j + 1) '"' with
-            | Some e -> go (e + 1) (String.sub text (!j + 1) (e - !j - 1) :: acc)
-            | None -> List.rev acc
-          else go (p + 2) acc
-        end
-        else go (p + 2) acc
-  in
-  go 0 []
+let rec files : Source_text.token list -> string list = function
+  | { token = LBRACKETPERCENT; _ }
+    :: { token = LIDENT "yuka"; _ }
+    :: { token = DOT; _ }
+    :: { token = LIDENT "css"; _ }
+    :: { token = STRING (file, _, _); _ }
+    :: rest ->
+      file :: files rest
+  | _ :: rest -> files rest
+  | [] -> []
+
+let declared src = match read src with exception Sys_error _ -> [] | text -> files (Source_text.tokens src text)
 
 let sheet src file =
   let path = Filename.concat (Filename.dirname src) file in

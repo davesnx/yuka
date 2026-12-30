@@ -249,11 +249,10 @@ Two limits:
   path that the shared library sees: `:tab<Model.tab>`,
   `default int Config.first_page`. A default that names a `let` of the
   items is a build error.
-- The generated server code binds the params, search fields and loader
-  results of a route, and `req`, `children`, `path`, `rules_N`, `layer_N`
-  and `fallback_N`. A one-name attachment with one of these names is a
-  build error: with `~loader:Loaders.issue`, write `~page:Pages.issue`,
-  not `~page:issue`.
+- The names that start with `yuka_` are for the generated server code. A
+  one-name attachment such as `~page:yuka_issue` is a build error. Any
+  other name is free, also the name of a param, a search field or a loader
+  result: `~page:issue` with `~loader:Loaders.issue` is correct.
 
 ## Links
 

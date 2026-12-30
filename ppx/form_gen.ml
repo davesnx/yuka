@@ -1,7 +1,7 @@
 open Ppxlib
 open Ast_builder.Default
+open Common
 
-let fail ~loc fmt = Location.raise_errorf ~loc ("[yuka] " ^^ fmt)
 let suffixed n s = if n = "t" then s else n ^ "_" ^ s
 
 let rec kind (t : core_type) =

@@ -1,7 +1,7 @@
 open Ppxlib
 open Ast_builder.Default
+open Common
 
-let fail ~loc fmt = Location.raise_errorf ~loc ("[yuka] " ^^ fmt)
 let codec_name n = if n = "t" then "codec" else n ^ "_codec"
 let lid ~loc s = { loc; txt = Lident s }
 let var_name prefix i = Printf.sprintf "_yuka_%s%d" prefix i
@@ -26,6 +26,24 @@ let rec chain ~loc steps final =
         match [%e dec_call ~loc codec json] with
         | Stdlib.Ok [%p pvar ~loc var] -> [%e chain ~loc rest final]
         | Stdlib.Error e -> [%e err]]
+
+type items = {
+  values : pattern;
+  encoded : expression;
+  jsons : pattern list;
+  decode : (expression -> expression) -> expression;
+}
+
+let items ~loc codecs =
+  let vars prefix = List.mapi (fun i _ -> var_name prefix i) codecs in
+  let xs = vars "x" and js = vars "j" and vs = vars "v" in
+  let steps = List.map2 (fun v (c, j) -> (v, c, evar ~loc j, None)) vs (List.combine codecs js) in
+  {
+    values = ppat_tuple ~loc (List.map (pvar ~loc) xs);
+    encoded = elist ~loc (List.map2 (fun c x -> enc_call ~loc c (evar ~loc x)) codecs xs);
+    jsons = List.map (pvar ~loc) js;
+    decode = (fun build -> chain ~loc steps [%expr Stdlib.Ok [%e build (pexp_tuple ~loc (List.map (evar ~loc) vs))]]);
+  }
 
 let decode_fields ~loc ~assoc fields final =
   List.fold_right
@@ -97,35 +115,15 @@ let rec codec_of_type ~params (t : core_type) =
       evar ~loc (param_var a)
   | Ptyp_variant _ -> fail ~loc "polymorphic variants are not supported"
   | Ptyp_tuple ts ->
-      let n = List.length ts in
-      let xs = List.init n (var_name "x") in
-      let cs = List.map recur ts in
-      let enc =
-        [%expr
-          fun [%p ppat_tuple ~loc (List.map (pvar ~loc) xs)] ->
-            `List
-              [%e
-                elist ~loc
-                  (List.map2 (fun c x -> enc_call ~loc c (evar ~loc x)) cs xs)]]
-      in
-      let js = List.init n (var_name "j") and vs = List.init n (var_name "v") in
-      let final = [%expr Stdlib.Ok [%e pexp_tuple ~loc (List.map (evar ~loc) vs)]] in
-      let steps = List.mapi (fun i c -> (List.nth vs i, c, evar ~loc (List.nth js i), None)) cs in
-      let dec =
+      let { values; encoded; jsons; decode } = items ~loc (List.map recur ts) in
+      mk_codec ~loc
+        [%expr fun [%p values] -> `List [%e encoded]]
         [%expr
           fun (j : Yuka.Json.t) ->
             match j with
-            | `List [%p plist ~loc (List.map (pvar ~loc) js)] -> [%e chain ~loc steps final]
-            | _ -> Stdlib.Error [%e estring ~loc (Printf.sprintf "expected a list of %d items" n)]]
-      in
-      mk_codec ~loc enc dec
+            | `List [%p plist ~loc jsons] -> [%e decode Fun.id]
+            | _ -> Stdlib.Error [%e estring ~loc (Printf.sprintf "expected a list of %d items" (List.length ts))]]
   | _ -> fail ~loc "cannot derive a codec for this type"
-
-and plist ~loc ps =
-  List.fold_right
-    (fun p acc -> ppat_construct ~loc (lid ~loc "::") (Some (ppat_tuple ~loc [ p; acc ])))
-    ps
-    (ppat_construct ~loc (lid ~loc "[]") None)
 
 let record_codec_parts ~params (labels : label_declaration list) =
   List.map
@@ -146,7 +144,7 @@ let record_encode ~loc parts record =
 
 let record_decode ~loc ~assoc parts build =
   let names = List.mapi (fun i (k, _, _) -> (k, evar ~loc (var_name "v" i))) parts in
-  decode_fields ~loc ~assoc (List.map (fun (k, c, o) -> (k, c, o)) parts)
+  decode_fields ~loc ~assoc parts
     [%expr
       Stdlib.Ok
         [%e
@@ -170,37 +168,15 @@ let variant_codec ~loc ~params tname (cds : constructor_declaration list) =
                  case ~lhs:tag_pat ~guard:None
                    ~rhs:[%expr Stdlib.Ok [%e pexp_construct ~loc clid None]] )
            | Pcstr_tuple args ->
-               let n = List.length args in
-               let xs = List.init n (var_name "x") in
-               let js = List.init n (var_name "j") and vs = List.init n (var_name "v") in
-               let cs = List.map (fun (a : core_type) -> codec_of_type ~params a) args in
-               let pat l =
-                 match l with
-                 | [ x ] -> x
-                 | l -> ppat_tuple ~loc l
-               in
-               let ex l = match l with [ x ] -> x | l -> pexp_tuple ~loc l in
-               let steps = List.mapi (fun i c -> (List.nth vs i, c, evar ~loc (List.nth js i), None)) cs in
+               let { values; encoded; jsons; decode } = items ~loc (List.map (codec_of_type ~params) args) in
                ( case
-                   ~lhs:(ppat_construct ~loc clid (Some (pat (List.map (pvar ~loc) xs))))
+                   ~lhs:(ppat_construct ~loc clid (Some values))
                    ~guard:None
-                   ~rhs:
-                     [%expr
-                       `List
-                         ([%e tag]
-                          :: [%e
-                               elist ~loc
-                                 (List.map2 (fun c x -> enc_call ~loc c (evar ~loc x)) cs xs)])],
+                   ~rhs:[%expr `List ([%e tag] :: [%e encoded])],
                  case
-                   ~lhs:(ppat_variant ~loc "List" (Some (plist ~loc (tag_pat :: List.map (pvar ~loc) js))))
+                   ~lhs:(ppat_variant ~loc "List" (Some (plist ~loc (tag_pat :: jsons))))
                    ~guard:None
-                   ~rhs:
-                     (chain ~loc steps
-                        [%expr
-                          Stdlib.Ok
-                            [%e
-                              pexp_construct ~loc clid
-                                (Some (ex (List.map (evar ~loc) vs)))]]) )
+                   ~rhs:(decode (fun v -> pexp_construct ~loc clid (Some v))) )
            | Pcstr_record labels ->
                let parts = record_codec_parts ~params labels in
                ( case
@@ -324,8 +300,8 @@ let str_gen ~ctxt:_ (rec_flag, tds) =
       value_binding ~loc ~pat ~expr:(codec_of_decl ~recursive td)
   in
   if recursive then begin
-    delayed := List.filter_map (fun (td : type_declaration) -> if td.ptype_params = [] then Some td.ptype_name.txt else None) tds;
-    let group = Fun.protect ~finally:(fun () -> delayed := []) (fun () -> List.map binding tds) in
+    let simple (td : type_declaration) = if td.ptype_params = [] then Some td.ptype_name.txt else None in
+    let group = with_ref delayed (List.filter_map simple tds) (fun () -> List.map binding tds) in
     let forced =
       List.filter_map
         (fun (td : type_declaration) ->

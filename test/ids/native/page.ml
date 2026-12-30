@@ -33,7 +33,7 @@ let streamed () =
 
 let answer () =
   let body =
-    Private.settled ~id_prefix:"L1/x-" ~sleep:(fun _ -> Async.return ()) (fun () ->
+    One_page.settled ~outlet:"L1/x" ~sleep:(fun _ -> Async.return ()) (fun () ->
         Ids_cases.answer (Async.return "done"))
   in
   match Async.status body with Async.Done html -> html | _ -> invalid_arg "the answer did not settle"

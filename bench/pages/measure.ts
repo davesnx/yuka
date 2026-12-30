@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { loadavg } from "node:os";
+import { setTimeout as wait } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
+import { z } from "zod";
+import { median, writeJson } from "../lib.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -52,14 +54,7 @@ interface PageResult {
   plain: Timing & { runs: Timing[] };
 }
 
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const gz = (s: Buffer | string) => gzipSync(s, { level: 9 }).length;
-
-function median(xs: number[]): number {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
 
 const executable = (attrs: string) => {
   const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1]?.toLowerCase();
@@ -68,8 +63,9 @@ const executable = (attrs: string) => {
 
 function inlineScripts(html: string): string[] {
   return [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
-    .filter(([, attrs, body]) => !/\bsrc\s*=/i.test(attrs) && executable(attrs) && body.length > 0)
-    .map(([, , body]) => body);
+    .map(([, attrs = "", body = ""]) => ({ attrs, body }))
+    .filter(({ attrs, body }) => !/\bsrc\s*=/i.test(attrs) && executable(attrs) && body.length > 0)
+    .map(({ body }) => body);
 }
 
 const plainHtml = (html: string) =>
@@ -123,6 +119,8 @@ const observe = `
     .observe({ type: "longtask", buffered: true });
 `;
 
+const Measured = z.object({ lcp: z.number(), fcp: z.number(), long: z.array(z.tuple([z.number(), z.number()])) });
+
 async function timing(browser: Browser, url: string, plain: string | null): Promise<Timing> {
   const context = await newContext(browser);
   try {
@@ -134,7 +132,7 @@ async function timing(browser: Browser, url: string, plain: string | null): Prom
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: throttle });
     await page.goto(url, { waitUntil: "networkidle" });
     await wait(2000);
-    const m = (await page.evaluate("window.__measure")) as { lcp: number; fcp: number; long: [number, number][] };
+    const m = Measured.parse(await page.evaluate("window.__measure"));
     const tbt = m.long.filter(([start]) => start >= m.fcp).reduce((s, [, d]) => s + Math.max(0, d - 50), 0);
     return { lcp: m.lcp, tbt };
   } finally {
@@ -170,7 +168,7 @@ for (let i = 0; ; i++) {
 started = true;
 
 const loadBefore = loadavg();
-const browser = await chromium.launch({ executablePath: options.chrome === "" ? undefined : options.chrome });
+const browser = await chromium.launch({ executablePath: options.chrome });
 const browserVersion = browser.version();
 const results: PageResult[] = [];
 try {
@@ -207,10 +205,5 @@ const lines = [
 ];
 console.log(lines.join("\n"));
 
-mkdirSync(dirname(resolve(out)), { recursive: true });
-writeFileSync(
-  out,
-  JSON.stringify({ date: new Date().toISOString(), browser: browserVersion, throttle, runs, loadavg: { before: loadBefore, after: loadAfter }, pages: results, zeroJs: checks }, null, 2) + "\n",
-);
-console.error(`wrote ${out}`);
+writeJson(out, { date: new Date().toISOString(), browser: browserVersion, throttle, runs, loadavg: { before: loadBefore, after: loadAfter }, pages: results, zeroJs: checks });
 process.exitCode = checks.every((c) => c.ok) ? 0 : 1;

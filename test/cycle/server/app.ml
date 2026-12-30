@@ -266,6 +266,8 @@ module Loaders = struct
   let org_item _req ~org:_ ~n =
     Async.return (if n = 404 then Error Server.Not_found else Ok "item")
 
+  let issue _req ~id = Async.return (Ok ("loaded " ^ string_of_int id))
+
   let exploding _req : (string, Server.stop) result Async.t = failwith "loader secret"
 
   let greeting req =
@@ -313,6 +315,31 @@ module Guards = struct
     Async.map
       (function Ok (_ :: _) -> Ok () | _ -> Error Server.Forbidden)
       (Server.Request.json req Yuka.Codec.(list int))
+end
+
+module Names = struct
+  let shown name id rest = text (String.concat " " (name :: string_of_int id :: rest))
+
+  let children ~id ~children () =
+    el "section" ~attrs:[ ("data-names", string_of_int id) ] [ children ]
+
+  let req request ~id =
+    Async.return
+      (if Server.Request.header request "x-user" = None then Error Server.Forbidden
+       else if id = 403 then Error Server.Not_found
+       else Ok ())
+
+  let path ~id ~path () = Server.page (fun () -> shown "names missing" id [ path ])
+
+  let issue ~id ~q ~issue () =
+    Server.page (fun () -> shown "issue page" id [ Option.value q ~default:"-"; issue ])
+
+  let id ~id ~q ~issue () =
+    Server.page (fun () -> shown "id overlay" id [ Option.value q ~default:"-"; issue ])
+
+  let rules_0 request ~id = Server.text ("rules_0 " ^ string_of_int id ^ " " ^ Server.Request.path request)
+  let layer_0 request ~id = Async.return (Ok ("layer_0 " ^ string_of_int id ^ " " ^ Server.Request.path request))
+  let fallback_0 ~id ~layer_0 () = Server.page (fun () -> shown "fallback_0 page" id [ layer_0 ])
 end
 
 module Api = struct

@@ -5,9 +5,8 @@ import { gzipSync, brotliCompressSync, constants as zlib } from "node:zlib";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type Page } from "playwright-core";
 
-const allApps = ["vanillajs", "solid", "yuka", "yuka-block", "yuka-block-plain", "brumate"];
-type App = string;
-const defaultApps: App[] = ["vanillajs", "solid", "yuka", "yuka-block", "yuka-block-plain"];
+const allApps = ["vanillajs", "solid", "yuka", "brumate"] as const;
+type App = (typeof allApps)[number];
 
 interface Bench {
   id: string;
@@ -53,7 +52,7 @@ const { values: options } = parseArgs({
   options: {
     site: { type: "string", default: join(process.env.BUILD_DIR ?? "_build", "bench-keyed") },
     runs: { type: "string", default: "10" },
-    apps: { type: "string", default: defaultApps.join(",") },
+    apps: { type: "string", default: "vanillajs,solid,yuka" },
     benchmarks: { type: "string", default: "" },
     out: { type: "string" },
     chrome: { type: "string", default: process.env.CHROME_PATH ?? "" },
@@ -67,12 +66,14 @@ const site = resolve(options.site);
 if (!statSync(site, { throwIfNoEntry: false })?.isDirectory()) {
   throw new Error(`${site} is not a directory; build it with "make bench-keyed" or bench/keyed/build.sh`);
 }
-const apps: App[] = options.apps.split(",");
-for (const app of apps) {
+const apps = options.apps.split(",").map((name): App => {
+  const app = allApps.find((known) => known === name);
+  if (app === undefined) throw new Error(`unknown app ${name}; apps: ${allApps.join(", ")}`);
   if (!statSync(join(site, app, "index.html"), { throwIfNoEntry: false })?.isFile()) {
-    throw new Error(`unknown app ${app}: ${join(site, app, "index.html")} does not exist; built apps: ${allApps.join(", ")}`);
+    throw new Error(`${app} is not built: ${join(site, app, "index.html")} does not exist`);
   }
-}
+  return app;
+});
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -546,8 +547,7 @@ const sizes: Partial<Record<App, Size>> = {};
 for (const app of apps) sizes[app] = sizeOf(app);
 
 const ratio = geomean.yuka !== undefined && geomean.solid !== undefined ? geomean.yuka / geomean.solid : undefined;
-const blockRatio = geomean["yuka-block"] !== undefined && geomean.solid !== undefined ? geomean["yuka-block"] / geomean.solid : undefined;
-const solidRatios: Record<App, number> = {};
+const solidRatios: Partial<Record<App, number>> = {};
 for (const app of apps) {
   const value = geomean[app];
   if (app !== "solid" && value !== undefined && geomean.solid !== undefined) solidRatios[app] = value / geomean.solid;
@@ -572,9 +572,6 @@ if (ratio !== undefined) {
   lines.push("");
   lines.push(`yuka/solid weighted geometric mean ratio: ${ratio.toFixed(3)}`);
 }
-for (const [app, value] of Object.entries(solidRatios)) {
-  if (app.startsWith("yuka-block")) lines.push(`${app}/solid weighted geometric mean ratio: ${value.toFixed(3)}`);
-}
 console.log(lines.join("\n"));
 
 if (options.out !== undefined) {
@@ -591,7 +588,6 @@ if (options.out !== undefined) {
         samples: results,
         geomean,
         yukaSolidRatio: ratio ?? null,
-        yukaBlockSolidRatio: blockRatio ?? null,
         solidRatios,
         sizes,
       },

@@ -1,11 +1,8 @@
 open Ppxlib
 open Ast_builder.Default
+open Common
 
-let has_attr name e =
-  List.exists (fun (a : attribute) -> a.attr_name.txt = name) e.pexp_attributes
-
-let is_jsx = has_attr "JSX"
-let strip_jsx e = { e with pexp_attributes = List.filter (fun (a : attribute) -> a.attr_name.txt <> "JSX") e.pexp_attributes }
+let strip_jsx e = { e with pexp_attributes = List.filter (fun a -> not (is_jsx_attr a)) e.pexp_attributes }
 
 type scope = { modules : string list; opens_yuka : bool; state_alias : bool }
 
@@ -25,16 +22,8 @@ type lint = Off | Reads of reader | Enter of reader
 
 let lint = ref Off
 
-let with_lint mode f =
-  let saved = !lint in
-  lint := mode;
-  Fun.protect ~finally:(fun () -> lint := saved) f
-
-let hole_scope f =
-  let saved = !in_hole in
-  in_hole := true;
-  Fun.protect ~finally:(fun () -> in_hole := saved) (fun () -> with_lint Off f)
-
+let with_lint mode f = with_ref lint mode f
+let hole_scope f = with_ref in_hole true (fun () -> with_lint Off f)
 let prop_scope f = with_lint (Reads Prop) f
 
 let read_error ~loc = function
@@ -51,14 +40,7 @@ let read_error ~loc = function
 let hidden = ""
 let yuka_modules = [ "Await"; "Catch"; "Client"; "Context"; "Form"; "Show"; "Status" ]
 
-let scoped f =
-  let saved_bound = !bound and saved_scope = !scope in
-  Fun.protect
-    ~finally:(fun () ->
-      bound := saved_bound;
-      scope := saved_scope)
-    f
-
+let scoped f = with_ref bound !bound (fun () -> with_ref scope !scope f)
 let add_modules names = scope := { !scope with modules = names @ !scope.modules }
 
 let hide () =
@@ -133,11 +115,7 @@ let pattern_modules p = snd (pattern_names p)
 
 let binding_vars vbs = List.concat_map (fun (vb : value_binding) -> pattern_vars vb.pvb_pat) vbs
 
-let bind env f =
-  let saved = !bound in
-  bound := env @ saved;
-  Fun.protect ~finally:(fun () -> bound := saved) f
-
+let bind env f = with_ref bound (env @ !bound) f
 let within names f = bind (List.map (fun n -> (n, 0)) names) f
 
 let within_patterns pats f =
@@ -209,22 +187,17 @@ let expand_action item =
   | Pstr_extension (({ txt; loc = name_loc }, payload), _) when is_action_extension txt ->
       let loc = item.pstr_loc in
       if !in_expression then
-        Location.raise_errorf ~loc "[yuka] let%%action must be in a module, not in an expression."
+        fail ~loc "let%%action must be in a module, not in an expression."
       else if !in_functor then
-        Location.raise_errorf ~loc
-          "[yuka] let%%action cannot be in a functor: each application would register the same action name."
+        fail ~loc
+          "let%%action cannot be in a functor: each application would register the same action name."
       else if !in_anonymous then
-        Location.raise_errorf ~loc
-          "[yuka] let%%action cannot be in an anonymous module: its name would be the same as an action outside it."
+        fail ~loc
+          "let%%action cannot be in an anonymous module: its name would be the same as an action outside it."
       else
         Action_gen.expand ~is_action_module ~submodules:(List.rev !submodules) ~library:!Island.library ~loc
           ~name_loc payload
   | _ -> [ item ]
-
-let with_ref r v f =
-  let saved = !r in
-  r := v;
-  Fun.protect ~finally:(fun () -> r := saved) f
 
 let yuka_render = function
   | Ldot (Lident "Yuka", "render") -> true
@@ -378,38 +351,26 @@ let call e =
   | Pexp_apply (({ pexp_desc = Pexp_ident _; _ } as f), [ (Nolabel, x) ]) when constant x -> Some (f, x)
   | _ -> None
 
-let list_expr ~loc xs =
-  List.fold_right (fun x acc -> [%expr [%e x] :: [%e acc]]) xs [%expr []]
-
-let polyvariant_type ~loc options =
-  ptyp_variant ~loc
-    (List.map
-       (fun (o : Html_attributes.polyvariant) ->
-         { prf_desc = Rtag ({ loc; txt = o.type_ }, true, []); prf_loc = loc; prf_attributes = [] })
-       options)
-    Closed None
-
-let value_type ~loc : Html_attributes.kind -> core_type = function
+let value_type ~loc : Html.kind -> core_type = function
   | String -> [%type: string]
   | Int -> [%type: int]
-  | Bool | BooleanishString -> [%type: bool]
-  | Polyvariant options -> polyvariant_type ~loc options
+  | Bool | Bool_text -> [%type: bool]
+  | Enum options ->
+      ptyp_variant ~loc (List.map (fun ({ tag; _ } : Html.enum) -> rtag ~loc { loc; txt = tag } true []) options) Closed None
 
-let to_string ~loc (kind : Html_attributes.kind) v =
+let to_string ~loc (kind : Html.kind) v =
   match kind with
   | String | Bool -> v
   | Int -> [%expr Stdlib.string_of_int [%e v]]
-  | BooleanishString -> [%expr Stdlib.string_of_bool [%e v]]
-  | Polyvariant options ->
-      let cases =
-        List.map
-          (fun (o : Html_attributes.polyvariant) ->
-            case ~lhs:(ppat_variant ~loc o.type_ None) ~guard:None ~rhs:(estring ~loc o.jsxName))
-          options
-      in
-      pexp_match ~loc v cases
+  | Bool_text -> [%expr Stdlib.string_of_bool [%e v]]
+  | Enum options ->
+      pexp_match ~loc v
+        (List.map
+           (fun ({ tag; value } : Html.enum) ->
+             case ~lhs:(ppat_variant ~loc tag None) ~guard:None ~rhs:(estring ~loc value))
+           options)
 
-let option_string ~loc ~optional (kind : Html_attributes.kind) value =
+let option_string ~loc ~optional (kind : Html.kind) value =
   let ty = value_type ~loc kind in
   match (kind, optional) with
   | Bool, false -> [%expr if ([%e value] : bool) then Some "" else None]
@@ -426,129 +387,27 @@ type prop =
   | Plain of expression
   | Maybe of expression
 
-let attribute_name_of_prop = function
-  | Html_attributes.Attribute { name; _ } -> name
-  | Rich_attribute { name; _ } -> name
-  | Event { jsxName; _ } -> jsxName
-
-let svg_presentation =
-  [ "alignment-baseline"; "baseline-shift"; "clip-path"; "clip-rule"; "color-interpolation";
-    "color-interpolation-filters"; "dominant-baseline"; "fill-opacity"; "fill-rule";
-    "flood-color"; "flood-opacity"; "font-family"; "font-size"; "font-size-adjust";
-    "font-stretch"; "font-style"; "font-variant"; "font-weight"; "letter-spacing";
-    "lighting-color"; "marker-end"; "marker-mid"; "marker-start"; "mask-type"; "paint-order";
-    "pointer-events"; "shape-rendering"; "stop-color"; "stop-opacity"; "stroke-dasharray";
-    "stroke-dashoffset"; "stroke-linecap"; "stroke-linejoin"; "stroke-miterlimit";
-    "stroke-opacity"; "stroke-width"; "text-anchor"; "text-decoration"; "text-rendering";
-    "transform-origin"; "unicode-bidi"; "vector-effect"; "word-spacing"; "writing-mode" ]
-
-let snake_of_camel s =
-  let b = Buffer.create (String.length s + 4) in
-  String.iter
-    (fun c ->
-      if c >= 'A' && c <= 'Z' then (
-        Buffer.add_char b '_';
-        Buffer.add_char b (Char.lowercase_ascii c))
-      else Buffer.add_char b c)
-    s;
-  Buffer.contents b
-
-let camel_of_snake s =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let up = ref false in
-  String.iteri
-    (fun i c ->
-      if c = '_' && i > 0 && i < n - 1 then up := true
-      else (
-        Buffer.add_char b (if !up then Char.uppercase_ascii c else c);
-        up := false))
-    s;
-  Buffer.contents b
-
-let event_name jsx = String.sub jsx 2 (String.length jsx - 2)
-
-let label_of_prop = function
-  | Html_attributes.Event { jsxName; _ } -> "on_" ^ event_name jsxName
-  | p -> snake_of_camel (Html.getJSXName p)
-
 let has_upper s = String.exists (fun c -> c >= 'A' && c <= 'Z') s
 
 let snake_hint label =
-  if String.length label > 2 && String.sub label 0 2 = "on" && label.[2] >= 'A' && label.[2] <= 'Z'
-  then "on_" ^ String.lowercase_ascii (String.sub label 2 (String.length label - 2))
-  else snake_of_camel label
+  if String.starts_with ~prefix:"on" label && has_upper (String.sub label 2 1) then
+    "on_" ^ String.lowercase_ascii (String.sub label 2 (String.length label - 2))
+  else Html.snake_of_camel label
 
-let table_keys label =
-  if String.starts_with ~prefix:"on_" label then [ "on" ^ String.sub label 3 (String.length label - 3) ]
-  else [ label; camel_of_snake label ]
+let find_element ~loc tag =
+  match Html.find_element tag with
+  | Some element -> element
+  | None -> fail ~loc "HTML tag '%s' does not exist." tag
 
-let lookup tag label =
-  let rec go = function
-    | [] -> Error (`AttributeNotFound None)
-    | key :: rest -> (
-        match Html.findByName tag key with
-        | Ok p when label_of_prop p = label -> Ok p
-        | Error `ElementNotFound -> Error `ElementNotFound
-        | Ok _ | Error (`AttributeNotFound _) -> go rest)
-  in
-  go (table_keys label)
-
-let suggestion tag label =
-  match Hashtbl.find_opt (Lazy.force Html.element_index) tag with
-  | Some (element, _) ->
-      Html.find_closest_name label (List.map label_of_prop element.Html_attributes.attributes)
-  | None -> None
-
-let svg_overrides =
-  ("xlink_href", "xlink:href")
-  :: List.map (fun k -> (String.map (fun c -> if c = '-' then '_' else c) k, k)) svg_presentation
-
-let svg_override tag label =
-  if not (Html.is_svg_element tag) then None
-  else
-    match List.assoc_opt label svg_overrides with
-    | None -> None
-    | Some name -> (
-        match lookup tag label with
-        | Ok (Html_attributes.Attribute { name = n; _ } as p) when n = name -> Some p
-        | _ ->
-            Some (Html_attributes.Attribute { name; jsxName = label; type_ = String }))
-
-let find_prop ~loc tag label =
-  if has_upper label then
-    Location.raise_errorf ~loc "[yuka] Write '%s' as '%s'." label (snake_hint label);
-  match svg_override tag label with
+let find_prop ~loc tag element label =
+  if has_upper label then fail ~loc "Write '%s' as '%s'." label (snake_hint label);
+  match Html.find_prop element label with
   | Some p -> p
   | None ->
-  let generic () =
-    let prefixed p = String.starts_with ~prefix:p label in
-    if prefixed "aria_" then
-      Some
-        (Html_attributes.Attribute
-           { name = String.map (fun c -> if c = '_' then '-' else c) label;
-             jsxName = label; type_ = String })
-    else None
-  in
-  match lookup tag label with
-  | Ok (Html_attributes.Event { jsxName; _ })
-    when String.ends_with ~suffix:"capture" jsxName ->
-      Location.raise_errorf ~loc
-        "[yuka] The event '%s' is not supported: capture handlers do not exist." label
-  | Ok p -> p
-  | Error `ElementNotFound ->
-      Location.raise_errorf ~loc "[yuka] HTML tag '%s' does not exist." tag
-  | Error (`AttributeNotFound _) -> (
-      match generic () with
-      | Some p -> p
-      | None ->
-          let hint =
-            match suggestion tag label with
-            | Some s -> Printf.sprintf " Maybe you mean '%s'?" s
-            | None -> ""
-          in
-          Location.raise_errorf ~loc
-            "[yuka] The attribute '%s' is not valid on a '%s' element.%s" label tag hint)
+      let hint =
+        match Html.closest element label with Some s -> Printf.sprintf " Maybe you mean '%s'?" s | None -> ""
+      in
+      fail ~loc "The attribute '%s' is not valid on a '%s' element.%s" label tag hint
 
 (* [Host.refuse_url_name] refuses these names at runtime: a literal name it
    accepts needs no runtime check. A name with a byte of 0x80 or more keeps the
@@ -557,27 +416,26 @@ let refused_name dom =
   let l = String.lowercase_ascii dom in
   (not (Url.valid_name dom)) || Url.url_name l || l = "srcdoc" || String.exists (fun c -> Char.code c >= 0x80) dom
 
-let rewrite_attribute ~self ~loc tag (label, value) =
+let rewrite_attribute ~self ~loc tag element (label, value) =
   let name, optional =
     match label with
     | Labelled n -> (n, false)
     | Optional n -> (n, true)
-    | Nolabel -> Location.raise_errorf ~loc "[yuka] Unexpected positional argument."
+    | Nolabel -> fail ~loc "Unexpected positional argument."
   in
   let vloc = value.pexp_loc in
-  let prop = find_prop ~loc:vloc tag name in
-  match prop with
-  | Event { jsxName; _ } ->
+  match find_prop ~loc:vloc tag element name with
+  | Event event ->
       (match value.pexp_desc with
       | Pexp_constant (Pconst_string _) ->
-          Location.raise_errorf ~loc:vloc "[yuka] %s takes a function, not a string: write %s=(fun event -> ...)." name name
+          fail ~loc:vloc "%s takes a function, not a string: write %s=(fun event -> ...)." name name
       | _ -> ());
-      let ev = estring ~loc (event_name jsxName) in
+      let ev = estring ~loc event in
       let value = self#expression value in
       if optional then Maybe [%expr Stdlib.Option.map (Yuka.on [%e ev]) [%e value]]
       else Plain [%expr Yuka.on [%e ev] [%e value]]
-  | Attribute { type_ = kind; name = dom; _ } | Rich_attribute { type_ = kind; name = dom; _ } ->
-      if not (Url.valid_name dom) then Location.raise_errorf ~loc:vloc "[yuka] %S is not a valid attribute name." dom;
+  | Attribute { kind; name = dom } ->
+      if not (Url.valid_name dom) then fail ~loc:vloc "%S is not a valid attribute name." dom;
       let dom_e = estring ~loc dom in
       let hole = not (constant value) in
       let url = Url.checked ~tag:(String.lowercase_ascii tag) (String.lowercase_ascii dom) in
@@ -614,14 +472,14 @@ let rewrite_attribute ~self ~loc tag (label, value) =
 
 let attributes_expr ~loc props =
   if List.for_all (function Plain _ -> true | Maybe _ -> false) props then
-    list_expr ~loc (List.map (function Plain e | Maybe e -> e) props)
+    elist ~loc (List.map (function Plain e | Maybe e -> e) props)
   else
     let items =
       List.map
         (function Plain e -> [%expr Some [%e e]] | Maybe e -> e)
         props
     in
-    [%expr Stdlib.List.filter_map (fun x -> x) [%e list_expr ~loc items]]
+    [%expr Stdlib.List.filter_map (fun x -> x) [%e elist ~loc items]]
 
 let rec list_items e =
   match e.pexp_desc with
@@ -629,12 +487,12 @@ let rec list_items e =
   | Pexp_construct
       ({ txt = Lident "::"; _ }, Some { pexp_desc = Pexp_tuple [ x; rest ]; _ }) ->
       x :: list_items rest
-  | _ -> Location.raise_errorf ~loc:e.pexp_loc "[yuka] Unexpected children."
+  | _ -> fail ~loc:e.pexp_loc "Unexpected children."
 
 let hoisted : value_binding list ref = ref []
 let template_count = ref 0
 
-let literal_value (kind : Html_attributes.kind) e =
+let literal_value (kind : Html.kind) e =
   let bool_literal () =
     match e.pexp_desc with
     | Pexp_construct ({ txt = Lident "true"; _ }, None) -> Some true
@@ -648,12 +506,9 @@ let literal_value (kind : Html_attributes.kind) e =
       | Some n when n >= -0x4000_0000 && n < 0x4000_0000 -> Some (Some (string_of_int n))
       | _ -> None)
   | Bool, _ -> ( match bool_literal () with Some b -> Some (if b then Some "" else None) | None -> None)
-  | BooleanishString, _ -> ( match bool_literal () with Some b -> Some (Some (string_of_bool b)) | None -> None)
-  | Polyvariant options, Pexp_variant (t, None) ->
-      List.find_map
-        (fun (o : Html_attributes.polyvariant) ->
-          if o.type_ = t then Some (Some o.jsxName) else None)
-        options
+  | Bool_text, _ -> ( match bool_literal () with Some b -> Some (Some (string_of_bool b)) | None -> None)
+  | Enum options, Pexp_variant (t, None) ->
+      List.find_map (fun ({ tag; value } : Html.enum) -> if tag = t then Some (Some value) else None) options
   | _ -> None
 
 let rewrite_child ~self child =
@@ -674,7 +529,7 @@ let children_arg ~loc kids =
   match kids with
   | [] -> []
   | [ k ] -> [ (Labelled "children", k) ]
-  | ks -> [ (Labelled "children", [%expr Yuka.fragment [%e list_expr ~loc ks]]) ]
+  | ks -> [ (Labelled "children", [%expr Yuka.fragment [%e elist ~loc ks]]) ]
 
 let split_args args =
   let children = ref [] and props = ref [] in
@@ -691,7 +546,8 @@ let raw_text_element = function "script" | "style" -> true | _ -> false
 
 let lower_element ~self ~loc ~fnloc tag args =
   let props, children = split_args args in
-  let attrs = attributes_expr ~loc (List.map (rewrite_attribute ~self ~loc:fnloc tag) props) in
+  let element = find_element ~loc:fnloc tag in
+  let attrs = attributes_expr ~loc (List.map (rewrite_attribute ~self ~loc:fnloc tag element) props) in
   let text c =
     match c.pexp_desc with
     | Pexp_constant (Pconst_string _) when not (is_jsx c) -> c
@@ -699,8 +555,8 @@ let lower_element ~self ~loc ~fnloc tag args =
       when not (is_jsx c) ->
         self#expression e
     | _ ->
-        Location.raise_errorf ~loc:c.pexp_loc
-          "[yuka] <%s> takes only text: a string or (Yuka.text e), not an element, a component or an island." tag
+        fail ~loc:c.pexp_loc
+          "<%s> takes only text: a string or (Yuka.text e), not an element, a component or an island." tag
   in
   let fixed = List.for_all constant children in
   let parts = List.map (fun c -> if fixed then text c else hole_scope (fun () -> text c)) children in
@@ -709,7 +565,7 @@ let lower_element ~self ~loc ~fnloc tag args =
     | [] -> [%expr []]
     | [ p ] when fixed -> [%expr [ Yuka.text [%e p] ]]
     | _ ->
-        let joined = [%expr Stdlib.String.concat "" [%e list_expr ~loc parts]] in
+        let joined = [%expr Stdlib.String.concat "" [%e elist ~loc parts]] in
         if fixed then [%expr [ Yuka.text [%e joined] ]]
         else [%expr [ Yuka.runtime_hole (fun () -> Yuka.text [%e joined]) ]]
   in
@@ -718,8 +574,7 @@ let lower_element ~self ~loc ~fnloc tag args =
 type part = Child_part of expression | Attribute_part of prop
 
 let rec template_element ~self ~parts ~fnloc tag args =
-  if not (Html.is_html_element tag || Html.is_svg_element tag) then
-    Location.raise_errorf ~loc:fnloc "[yuka] HTML tag '%s' does not exist." tag;
+  let element = find_element ~loc:fnloc tag in
   let props, children = split_args args in
   let add_part e =
     let i = List.length !parts in
@@ -731,25 +586,21 @@ let rec template_element ~self ~parts ~fnloc tag args =
     let fixed =
       match label with
       | Labelled name when constant value -> (
-          match find_prop ~loc:value.pexp_loc tag name with
-          | Attribute { type_; name = dom; _ } | Rich_attribute { type_; name = dom; _ } -> (
-              match literal_value type_ value with
-              | Some (Some v) -> Some (Some (dom, v))
-              | Some None -> Some None
-              | None -> None)
+          match find_prop ~loc:value.pexp_loc tag element name with
+          | Attribute { kind; name = dom } -> Option.map (Option.map (fun v -> (dom, v))) (literal_value kind value)
           | Event _ -> None)
       | _ -> None
     in
     match fixed with
     | Some (Some (dom, _)) when not (Url.valid_name dom) ->
-        Location.raise_errorf ~loc:value_loc "[yuka] %S is not a valid attribute name." dom
+        fail ~loc:value_loc "%S is not a valid attribute name." dom
     | Some (Some (dom, v)) when Url.unsafe ~tag:(String.lowercase_ascii tag) (String.lowercase_ascii dom) v ->
-        Location.raise_errorf ~loc:value_loc
-          "[yuka] %s=%S has a script URL; Yuka would print %s instead. Use an event handler." dom v Url.blocked
+        fail ~loc:value_loc
+          "%s=%S has a script URL; Yuka would print %s instead. Use an event handler." dom v Url.blocked
     | Some (Some (dom, v)) -> Some (Template_build.Fixed (dom, v))
     | Some None -> None
     | None ->
-        let i = add_part (Attribute_part (rewrite_attribute ~self ~loc:fnloc tag prop)) in
+        let i = add_part (Attribute_part (rewrite_attribute ~self ~loc:fnloc tag element prop)) in
         Some (Template_build.Part_attr i)
   in
   let attrs = List.filter_map attr props in
@@ -779,7 +630,9 @@ let clones built =
   let tag = match built with Template_build.Fixed_element { tag; _ } -> tag | _ -> "" in
   let html = not (Template_build.parser_changes ~svg:false built)
   and svg = not (Template_build.parser_changes ~svg:true built) in
-  let primary = if Html.is_svg_element tag && not (Html.is_html_element tag) then svg else html in
+  let primary =
+    match Html.find_element tag with Some { namespace = Svg; _ } -> svg | Some { namespace = Html; _ } | None -> html
+  in
   if primary then Some ((if html then 1 else 0) lor if svg then 2 else 0) else None
 
 let renumber built (parts : part array) =
@@ -867,7 +720,7 @@ let rec lower_shape ~loc parts shape =
       [%expr
         Yuka.element [%e estring ~loc tag]
           [%e attributes_expr ~loc (List.map attr attrs)]
-          [%e list_expr ~loc (List.map (lower_shape ~loc parts) children)]]
+          [%e elist ~loc (List.map (lower_shape ~loc parts) children)]]
 
 let template ~self ~loc ~fnloc tag args =
   let parts = ref [] in
@@ -884,9 +737,7 @@ let rewrite_jsx self e =
   | Pexp_apply ({ pexp_desc = Pexp_ident { txt = fn; loc = fnloc }; _ }, args) -> (
       let props, children = split_args args in
       match special_form fn with
-      | Lident tag when raw_text_element tag ->
-          if not (Html.is_html_element tag) then Location.raise_errorf ~loc:fnloc "[yuka] HTML tag '%s' does not exist." tag;
-          lower_element ~self ~loc ~fnloc tag args
+      | Lident tag when raw_text_element tag -> lower_element ~self ~loc ~fnloc tag args
       | Lident tag -> template ~self ~loc ~fnloc tag args
       | Ldot (Ldot (Lident "Yuka", ("Await" | "Show" as m)), "createElement") ->
           let first, takes = if m = "Await" then ("async", "async, loading, failed and blocking") else ("status", "status, loading and failed") in
@@ -900,13 +751,13 @@ let rewrite_jsx self e =
               | Labelled "blocking" | Optional "blocking" when m = "Await" -> ()
               | Labelled n when n = first -> ()
               | _ ->
-                  Location.raise_errorf ~loc:fnloc "[yuka] Yuka.%s takes %s" m takes)
+                  fail ~loc:fnloc "Yuka.%s takes %s" m takes)
             props;
           let required name =
             match find name with
             | Some (Labelled _, v) -> v
             | _ ->
-                Location.raise_errorf ~loc:fnloc "[yuka] Yuka.%s needs the prop '%s'" m name
+                fail ~loc:fnloc "Yuka.%s needs the prop '%s'" m name
           in
           let source = required first and loading = required "loading" in
           let failed =
@@ -923,8 +774,8 @@ let rewrite_jsx self e =
             match children with
             | [ ({ pexp_desc = Pexp_function _; _ } as f) ] -> hole_scope (fun () -> self#expression f)
             | _ ->
-                Location.raise_errorf ~loc:fnloc
-                  "[yuka] Yuka.%s needs exactly one child, a function such as (fun value -> ...)" m
+                fail ~loc:fnloc
+                  "Yuka.%s needs exactly one child, a function such as (fun value -> ...)" m
           in
           pexp_apply ~loc
             (pexp_ident ~loc:fnloc
@@ -937,13 +788,13 @@ let rewrite_jsx self e =
           let fallback =
             match props with
             | [ (Labelled "fallback", v) ] -> hole_scope (fun () -> self#expression v)
-            | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Catch takes one prop, fallback"
+            | _ -> fail ~loc:fnloc "Yuka.Catch takes one prop, fallback"
           in
           let kids =
             match List.map (rewrite_child ~self) children with
-            | [] -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Catch needs children"
+            | [] -> fail ~loc:fnloc "Yuka.Catch needs children"
             | [ k ] -> k
-            | ks -> [%expr Yuka.fragment [%e list_expr ~loc ks]]
+            | ks -> [%expr Yuka.fragment [%e elist ~loc ks]]
           in
           [%expr Yuka.Catch.make ~fallback:[%e fallback] ~children:(fun () -> [%e kids]) ()]
       | Ldot (Ldot (Ldot (Lident "Yuka", "Context"), "Provide"), "createElement") ->
@@ -953,21 +804,21 @@ let rewrite_jsx self e =
                  match l with
                  | Labelled (("context" | "value") as n) ->
                      if List.mem n seen then
-                       Location.raise_errorf ~loc:v.pexp_loc "[yuka] Yuka.Context.Provide takes the prop '%s' once" n;
+                       fail ~loc:v.pexp_loc "Yuka.Context.Provide takes the prop '%s' once" n;
                      n :: seen
-                 | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Context.Provide takes context and value")
+                 | _ -> fail ~loc:fnloc "Yuka.Context.Provide takes context and value")
                [] props);
           let required name =
             match List.assoc_opt (Labelled name) props with
             | Some v -> prop_scope (fun () -> self#expression v)
-            | None -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Context.Provide needs the prop '%s'" name
+            | None -> fail ~loc:fnloc "Yuka.Context.Provide needs the prop '%s'" name
           in
           let context = required "context" and value = required "value" in
           let kids =
             match List.map (rewrite_child ~self) children with
-            | [] -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Context.Provide needs children"
+            | [] -> fail ~loc:fnloc "Yuka.Context.Provide needs children"
             | [ k ] -> k
-            | ks -> [%expr Yuka.fragment [%e list_expr ~loc ks]]
+            | ks -> [%expr Yuka.fragment [%e elist ~loc ks]]
           in
           [%expr Yuka.Context.provide [%e context] [%e value] (fun () -> [%e kids])]
       | Ldot (Ldot (Lident "Yuka", "Client"), "createElement") ->
@@ -976,7 +827,7 @@ let rewrite_jsx self e =
               (fun (l, v) ->
                 match l with
                 | Labelled "start" | Optional "start" -> (l, prop_scope (fun () -> self#expression v))
-                | _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Client takes no props except start")
+                | _ -> fail ~loc:fnloc "Yuka.Client takes no props except start")
               props
           in
           (match children with
@@ -989,8 +840,8 @@ let rewrite_jsx self e =
                  (pexp_ident ~loc:cloc { txt = Ldot (path, "island"); loc = cloc })
                  (start @ cprops @ children_arg ~loc kids @ [ (Nolabel, [%expr ()]) ])
            | _ ->
-               Location.raise_errorf ~loc:fnloc
-                 "[yuka] Yuka.Client needs exactly one child, a component tag such as <Counter a=1 />")
+               fail ~loc:fnloc
+                 "Yuka.Client needs exactly one child, a component tag such as <Counter a=1 />")
       | Ldot (path, "createElement") ->
           let props = List.map (fun (l, v) -> (l, prop_scope (fun () -> self#expression v))) props in
           let kids = List.map (rewrite_child ~self) children in
@@ -1004,7 +855,7 @@ let rewrite_jsx self e =
           let kids = List.map (rewrite_child ~self) children in
           pexp_apply ~loc
             (pexp_ident ~loc:fnloc { txt = fn; loc = fnloc })
-            (props @ [ (Labelled "children", list_expr ~loc kids); (Nolabel, [%expr ()]) ]))
+            (props @ [ (Labelled "children", elist ~loc kids); (Nolabel, [%expr ()]) ]))
   | _ -> e
 
 let has_jsx e =
@@ -1066,7 +917,7 @@ let mapper =
          | _ -> ());
         match e.pexp_desc with
         | Pexp_extension ({ txt; loc }, _) when is_action_extension txt ->
-            Location.raise_errorf ~loc "[yuka] let%%action must be in a module, not in an expression."
+            fail ~loc "let%%action must be in a module, not in an expression."
         | Pexp_apply
             (({ pexp_desc = Pexp_ident { txt = render; _ }; _ } as f), args)
           when yuka_render render ->
@@ -1169,48 +1020,40 @@ let mapper =
 
     method! structure items =
       let top = !depth = 0 in
-      let saved_bound = !bound and saved_scope = !scope in
-      incr depth;
-      Fun.protect
-        ~finally:(fun () ->
-          decr depth;
-          structure_exit := (!bound, !scope.modules);
-          bound := saved_bound;
-          scope := saved_scope)
-        (fun () ->
-          List.concat_map
-            (fun item ->
-              List.concat_map
-                (fun item ->
-                  (match item.pstr_desc with
-                   | Pstr_value (Recursive, vbs) -> bound := List.map (fun n -> (n, 0)) (binding_vars vbs) @ !bound
-                   | Pstr_recmodule mbs -> add_modules (List.concat_map module_names mbs)
-                   | _ -> ());
-                  let saved = !hoisted in
-                  hoisted := [];
-                  let mapped =
-                    with_lint Off (fun () ->
-                        match item.pstr_desc with
-                        | Pstr_value (rf, vbs) when List.exists component vbs ->
-                            let vb b = with_lint (if component b then Enter Body else Off) (fun () -> self#value_binding b) in
-                            { item with pstr_desc = Pstr_value (rf, List.map vb vbs) }
-                        | _ -> self#structure_item item)
-                  in
-                  let found = List.rev !hoisted in
-                  hoisted := saved;
-                  (match item.pstr_desc with
-                   | Pstr_value (Nonrecursive, vbs) -> bound := binding_env vbs @ !bound
-                   | _ -> ());
-                  after_item ~top item;
-                  match found with
-                  | [] -> [ mapped ]
-                  | _ ->
-                      let loc = mapped.pstr_loc in
-                      [ pstr_open ~loc
-                          (open_infos ~loc ~override:Fresh ~expr:(pmod_structure ~loc [ pstr_value ~loc Nonrecursive found ]));
-                        mapped ])
-                (expand_action item))
-            items)
+      with_ref depth (!depth + 1) @@ fun () ->
+      scoped @@ fun () ->
+      let map_item item =
+        (match item.pstr_desc with
+         | Pstr_value (Recursive, vbs) -> bound := List.map (fun n -> (n, 0)) (binding_vars vbs) @ !bound
+         | Pstr_recmodule mbs -> add_modules (List.concat_map module_names mbs)
+         | _ -> ());
+        let mapped, found =
+          with_ref hoisted [] @@ fun () ->
+          with_lint Off @@ fun () ->
+          let mapped =
+            match item.pstr_desc with
+            | Pstr_value (rf, vbs) when List.exists component vbs ->
+                let vb b = with_lint (if component b then Enter Body else Off) (fun () -> self#value_binding b) in
+                { item with pstr_desc = Pstr_value (rf, List.map vb vbs) }
+            | _ -> self#structure_item item
+          in
+          (mapped, List.rev !hoisted)
+        in
+        (match item.pstr_desc with
+         | Pstr_value (Nonrecursive, vbs) -> bound := binding_env vbs @ !bound
+         | _ -> ());
+        after_item ~top item;
+        match found with
+        | [] -> [ mapped ]
+        | _ ->
+            let loc = mapped.pstr_loc in
+            [ pstr_open ~loc
+                (open_infos ~loc ~override:Fresh ~expr:(pmod_structure ~loc [ pstr_value ~loc Nonrecursive found ]));
+              mapped ]
+      in
+      let mapped = List.concat_map (fun item -> List.concat_map map_item (expand_action item)) items in
+      structure_exit := (!bound, !scope.modules);
+      mapped
   end
 
 let () =
@@ -1218,10 +1061,4 @@ let () =
   Form_gen.register ();
   Driver.register_transformation "yuka"
     ~preprocess_impl:Island.check_placement
-    ~impl:(fun s ->
-      scope := empty_scope;
-      depth := 0;
-      bound := [];
-      in_hole := false;
-      lint := Off;
-      mapper#structure (Css_ppx.attach s))
+    ~impl:(fun s -> mapper#structure (Css_ppx.attach s))

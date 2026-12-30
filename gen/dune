@@ -2,7 +2,7 @@
  (name yuka_cli)
  (public_name yuka)
  (modules yuka_cli cli yuka_routes_cmd yuka_islands yuka_css css_scan yuka_dev source_text)
- (libraries unix yuka_routes)
+ (libraries unix compiler-libs.common yuka_routes)
  (package yuka))
 
 (copy_files#

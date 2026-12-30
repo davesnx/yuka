@@ -1,10 +1,15 @@
-open Platform
-
-let on_window name handler = Base.own (!platform.on_window name (fun e -> Scheduler.batch (fun () -> handler e)))
+let on_window name handler =
+  let listener e = Scheduler.batch (fun () -> handler e) in
+  Web.DOM.Window.addEventListener name listener Web.DOM.window;
+  Base.own (fun () -> Web.DOM.Window.removeEventListener name listener Web.DOM.window)
 let navigate ?(replace = false) ?(keep_scroll = false) ?transition url =
   if Url.unsafe ~tag:"a" "href" url then Types.log "navigate" url
-  else !platform.navigate ~replace ~keep_scroll ~transition url
-let refresh () = !platform.refresh ()
+  else
+    match !Platform.navigate with
+    | Some navigate -> navigate ~replace ~keep_scroll ~transition url
+    | None -> Host.navigate replace url
+
+let refresh () = !Platform.refresh ()
 
 let block check =
   let open Navigation_stub in
@@ -33,7 +38,7 @@ let replace_url url =
   if Url.unsafe ~tag:"a" "href" url || not (Host.same_origin url) then Types.log "replace_url" url
   else begin
     Host.history_replace_url url;
-    loaded := Host.current_url ()
+    Platform.loaded := Host.current_url ()
   end
 
 let set_cookie ?max_age ?(path = "/") ?(same_site = `Lax) ?(secure = false) name value =
@@ -42,8 +47,8 @@ let set_cookie ?max_age ?(path = "/") ?(same_site = `Lax) ?(secure = false) name
        ~secure:(secure || same_site = `None)
        ~http_only:false name value)
 
-let focus id = Scheduler.after (fun () -> !platform.focus id)
-let scroll_into_view id = Scheduler.after (fun () -> !platform.scroll_into_view id)
+let focus id = Scheduler.after (fun () -> Host.focus id)
+let scroll_into_view id = Scheduler.after (fun () -> Host.scroll_into_view id)
 let on_frame handler =
   Base.own
     (Host.on_frame (fun time ->

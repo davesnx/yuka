@@ -243,8 +243,8 @@ let start ~load ?lazy_entries ?(transitions = false) entries =
       scroll_table := Some t;
       Option.iter Host.scroll_box_to (Host.table_get t !shown_key)
   | Some _ -> ());
-  Platform.client_navigate := Some (navigate ?link:None);
-  Platform.client_refresh := refresh;
+  Platform.navigate := Some (navigate ?link:None);
+  Platform.refresh := refresh;
   match !router with
   | Some r -> r.boot !settings
   | None when Array.length (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "meta[name=yuka-prefetch][content=visible],meta[name=yuka-prefetch][content=idle]" doc)) > 0 ->
@@ -254,8 +254,6 @@ let start ~load ?lazy_entries ?(transitions = false) entries =
   | None -> ()
 
 let stop () =
-  Platform.client_navigate := None;
-  Platform.client_refresh := Platform.reload;
   Navigation_state.set None;
   on := false;
   cancel ();
@@ -265,6 +263,8 @@ let stop () =
   (match !listening with
   | Some doc ->
       listening := None;
+      Platform.navigate := None;
+      Platform.refresh := Platform.reload;
       Web.DOM.Window.removeEventListener "click" on_click Web.DOM.window;
       List.iter (fun n -> Web.DOM.EventTarget.removeEventListener n on_link doc) link_events;
       List.iter (fun n -> Web.DOM.EventTarget.removeEventListener n on_leave doc) leave_events;

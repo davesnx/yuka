@@ -282,7 +282,7 @@ let answers =
           let a, _, _ = Async.make () in
           a
         in
-        let p = Private.stream ~sleep:never ~write (fun () -> island gated "s") in
+        let p = One_page.stream ~sleep:never ~write (fun () -> island gated "s") in
         let all () = String.concat "" (List.rev !chunks) in
         Alcotest.(check bool) "pending element" true
           (contains (all ()) {|data-yuka-answer="r:gated &quot;s&quot;" data-pending></script>|});
@@ -306,7 +306,7 @@ let answers =
           fire := resolve;
           a
         in
-        let p = Private.stream ~sleep ~write (fun () -> island gated "t") in
+        let p = One_page.stream ~sleep ~write (fun () -> island gated "t") in
         !fire ();
         Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
         Alcotest.(check bool) "timeout" true
@@ -318,7 +318,7 @@ let answers =
           let a, _, _ = Async.make () in
           a
         in
-        let p = Private.settled ~sleep:never (fun () -> island gated "n") in
+        let p = One_page.settled ~sleep:never (fun () -> island gated "n") in
         settle 0 "N";
         match Async.status p with
         | Async.Done html ->
@@ -343,7 +343,7 @@ let fill_and_rollback =
         in
         let value, resolve, _ = Async.make () in
         let p =
-          Private.stream ~sleep:never ~write (fun () ->
+          One_page.stream ~sleep:never ~write (fun () ->
               runtime_island ~name:"Fill" ~props:`Null (fun () ->
                   Await.make ~async:value ~loading:(text "wait")
                     ~children:(fun v ->

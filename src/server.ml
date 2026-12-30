@@ -23,29 +23,14 @@ let import_map ~url packages =
     (fun pkg -> (pkg ^ "/", url ^ "/node_modules/" ^ pkg ^ "/"))
     packages
 
-let head ~extra ?head ?(early = false) ?(import_map = []) ?(title = "")
-    ?(styles = []) ?(scripts = []) () =
-  let attr = Printer.escape ~quote:true in
-  let styles =
-    List.map
-      (fun s -> "<link rel=\"stylesheet\" href=\"" ^ attr s ^ "\">")
-      styles
-  in
-  let scripts =
-    List.map
-      (fun s ->
-        "<script type=\"module\""
-        ^ (if early then " async" else "")
-        ^ " src=\"" ^ attr s ^ "\"></script>")
-      scripts
-  in
+let head ~extra ~head ~import_map ~title ~styles =
+  let style s = "<link rel=\"stylesheet\" href=\"" ^ Printer.escape ~quote:true s ^ "\">" in
   String.concat ""
-    ([ "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>";
-       Printer.escape ~quote:false title;
-       "</title>" ]
+    ([ "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>"; Printer.escape ~quote:false title; "</title>" ]
     @ import_map_script import_map
-    @ [ extra; Option.value head ~default:"" ]
-    @ styles @ scripts @ [ "</head><body>" ])
+    @ [ extra; head ]
+    @ List.map style styles
+    @ [ "</head><body>" ])
 
 let value_script id (json : Json.t) =
   "<script type=\"application/json\" data-yuka-async=\"" ^ id ^ "\">"
@@ -82,182 +67,6 @@ let broken session items =
              Some ("<template data-yuka-failed=\"" ^ id ^ "\">" ^ html ^ "</template>")
          | Types.Pending_async _ | Types.Pending_answer _ -> None)
        items)
-
-let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready ?frame ?keep
-    ?(shown = false) ~timeout ~sleep build ~on_shell ~on_fill ~on_value =
-  let session = Printer.session ~streaming:true ~islands_only:true in
-  session.context <- context;
-  session.form <- form;
-  session.csrf <- csrf;
-  session.preload <- preload;
-  session.entry <- entry;
-  session.current <- current;
-  session.id_prefix <- id_prefix;
-  session.route_printed <- route_printed;
-  session.id_scope <- id_prefix ^ "p-";
-  let frame =
-    match frame with
-    | Some f -> Some (fun (s : Types.session) -> if s.pending = [] then Some (f ~islands:(s.islands > 0)) else None)
-    | None -> None
-  in
-  let shell = Printer.print ?frame ?keep session (fun () -> build ()) in
-  let fills = List.exists is_await session.pending in
-  let result, resolve, fail = Async.make () in
-  let shown = ref shown in
-  let chain = ref (on_shell ~fills ~failed:(fun () -> broken session (List.rev session.pending)) shell) in
-  let emit f = chain := Async.bind !chain f in
-  let outstanding = ref [] in
-  let finished = ref false in
-  let on_timeout : (unit -> unit) option ref = ref None in
-  let conclude () =
-    if not !finished then begin
-      finished := true;
-      on_timeout := None;
-      Async.on_settled !chain (function
-        | Async.Done () -> resolve (session.islands > 0)
-        | Async.Failed m -> fail m
-        | Async.Pending -> ())
-    end
-  in
-  let abort exn =
-    if not !finished then begin
-      finished := true;
-      on_timeout := None;
-      let message = Host.exn_to_string exn in
-      Async.on_settled !chain (fun _ -> fail message)
-    end
-  in
-  let remove id =
-    outstanding := List.filter (fun p -> pending_id p <> id) !outstanding
-  in
-  let is_outstanding id = List.exists (fun p -> pending_id p = id) !outstanding in
-  let held = ref [] and started = ref false and ready = ref false in
-  let check_ready () =
-    match on_ready with
-    | Some on_ready when !started && (not !ready) && !held = [] ->
-        ready := true;
-        shown := true;
-        on_ready ~fills:(List.exists is_await !outstanding) ~failed:(broken session !outstanding)
-    | Some _ | None -> ()
-  in
-  let release id =
-    if List.mem id !held then begin
-      held := List.filter (fun h -> h <> id) !held;
-      check_ready ()
-    end
-  in
-  let rec register ?(ahead = true) () =
-    let items = Printer.take_pending session in
-    outstanding := !outstanding @ items;
-    let failed = if ahead && !shown then broken session items else "" in
-    List.iter
-      (function
-        | Types.Pending_await { id; blocking = `Yes | `Timeout _; _ } when Option.is_some on_ready && not !ready -> held := id :: !held
-        | Types.Pending_await _ | Types.Pending_async _ | Types.Pending_answer _ -> ())
-      items;
-    List.iter
-      (fun pending ->
-        match pending with
-        | Types.Pending_await { id; subscribe; fill; inside_island; blocking; _ } ->
-            (match blocking with
-            | `Timeout seconds when List.mem id !held -> Async.on_settled (sleep seconds) (fun _ -> release id)
-            | `Timeout _ | `Yes | `No -> ());
-            subscribe (fun () -> settled_fill id inside_island fill)
-        | Types.Pending_async { id; async } ->
-            Async.on_settled async (fun status -> settled_value id status)
-        | Types.Pending_answer { key; answer } ->
-            Async.on_settled answer (fun status -> settled_answer key status))
-      items;
-    failed
-  and check_done () = if !outstanding = [] then conclude ()
-  and settled_fill id inside fill =
-    if (not !finished) && is_outstanding id then begin
-      remove id;
-      match fill () with
-      | html ->
-          let failed = register () in
-          let links = Printer.take_answers session ^ Printer.take_links session ^ failed in
-          emit (fun () -> on_fill id inside links html);
-          check_done ();
-          release id
-      | exception exn -> abort exn
-    end
-  and settled_value id status =
-    if (not !finished) && is_outstanding id then begin
-      remove id;
-      let json : Json.t =
-        match status with
-        | Async.Done v -> `Assoc [ ("ok", v) ]
-        | Async.Failed m -> `Assoc [ ("error", `String (Types.async_error ~session:(Some session) id m)) ]
-        | Async.Pending -> `Assoc [ ("error", `String "pending") ]
-      in
-      emit (fun () -> on_value (value_script id json));
-      check_done ()
-    end
-  and settled_answer key status =
-    let id = "answer:" ^ key in
-    if (not !finished) && is_outstanding id then begin
-      remove id;
-      let json : Json.t =
-        match status with
-        | Async.Done j -> j
-        | Async.Failed _ | Async.Pending -> timeout_answer ()
-      in
-      emit (fun () -> on_value (Printer.answer_script key json));
-      check_done ()
-    end
-  in
-  let rec expire () =
-    match !outstanding with
-    | [] -> conclude ()
-    | pending :: _ -> (
-        remove (pending_id pending);
-        match pending with
-        | Types.Pending_await { id; fill_failed; inside_island; _ } -> (
-            match fill_failed "timeout" with
-            | html ->
-                let failed = register () in
-                let links = Printer.take_answers session ^ Printer.take_links session ^ failed in
-                emit (fun () -> on_fill id inside_island links html);
-                expire ()
-            | exception exn -> abort exn)
-        | Types.Pending_async { id; _ } ->
-            emit (fun () ->
-                on_value (value_script id (`Assoc [ ("error", `String "timeout") ])));
-            expire ()
-        | Types.Pending_answer { key; _ } ->
-            emit (fun () -> on_value (Printer.answer_script key (timeout_answer ())));
-            expire ())
-  in
-  ignore (register ~ahead:false ());
-  if !outstanding = [] then conclude ()
-  else
-    begin
-      on_timeout := Some expire;
-      Async.on_settled (sleep timeout) (fun _ ->
-          match !on_timeout with
-          | None -> ()
-          | Some f ->
-              on_timeout := None;
-              f ());
-      started := true;
-      check_ready ()
-    end;
-  result
-
-let stream ?head:head_html ?early ?import_map ?(timeout = 10.) ?title ?styles
-    ?scripts ?preload ~sleep ~write build =
-  let ( >>= ) = Async.bind in
-  drive ?preload ~shown:true ~timeout ~sleep
-    (fun () -> build ())
-    ~on_shell:(fun ~fills ~failed shell ->
-      write
-        (head ~extra:(if fills then Printer.fill_script else "") ?head:head_html ?early ?import_map ?title
-           ?styles ?scripts ())
-      >>= fun () -> write (shell ^ failed ()))
-    ~on_fill:(fun id _ links html -> write (links ^ fill_chunk id html))
-    ~on_value:write
-  >>= fun _ -> write "</body></html>"
 
 let find_from text part from =
   let n = String.length part in
@@ -302,71 +111,154 @@ type page =
 let line (json : Json.t) = Json.to_string json ^ "\n"
 let part id html = line (`List [ `String id; `String html ])
 
-let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~sleep build =
-  let document = ref "" and values = Buffer.create 64 and streaming = ref false in
-  let early = ref [] in
-  let writer = ref (fun piece ->
-    early := piece :: !early;
-    Async.return ())
+let page ~timeout ~stream ?preload ?entry ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ~context ~current ?frame
+    ?keep ~sleep build =
+  let session = Printer.session ~streaming:true ~islands_only:true in
+  session.context <- Some context;
+  session.form <- form;
+  session.csrf <- csrf;
+  session.preload <- preload;
+  session.entry <- entry;
+  session.current <- Some current;
+  session.id_prefix <- id_prefix;
+  session.route_printed <- route_printed;
+  session.id_scope <- id_prefix ^ "p-";
+  let frame =
+    Option.map (fun f (s : Types.session) -> if s.pending = [] then Some (f ~islands:(s.islands > 0)) else None) frame
   in
-  let send piece = !writer piece in
-  let finished, finish, fail_finished = Async.make () in
+  let document = ref (Printer.print ?frame ?keep session build) and values = Buffer.create 64 in
   let result, resolve, fail = Async.make () in
-  let decided = ref false and driven = ref false and ready = ref None in
-  let decide f = if not !decided then begin decided := true; f () end in
+  let ended, finish, fail_ended = Async.make () in
+  let written = ref (Async.return ()) and early = ref [] and writer = ref None in
+  let send piece =
+    match !writer with
+    | None -> early := piece :: !early
+    | Some write -> written := Async.bind !written (fun () -> write piece)
+  in
   let rest write =
-    let flushed = List.fold_left (fun a piece -> Async.bind a (fun () -> write piece)) (Async.return ()) (List.rev !early) in
+    writer := Some write;
+    List.iter send (List.rev !early);
     early := [];
-    writer := (fun piece -> Async.bind flushed (fun () -> write piece));
-    let ended, resolve, fail = Async.make () in
-    Async.on_settled finished (function
-      | Async.Done islands -> Async.on_settled flushed (function Async.Failed m -> fail m | _ -> resolve islands)
-      | Async.Failed m -> Async.on_settled flushed (fun _ -> fail m)
-      | Async.Pending -> ());
-    ended
+    let r, resolve, fail = Async.make () in
+    Async.on_result ended (fun outcome ->
+        Async.on_result !written (fun w ->
+            match (outcome, w) with
+            | Ok islands, Ok () -> resolve islands
+            | Error m, _ | Ok _, Error m -> fail m));
+    r
   in
-  let send_shell ~fills ~failed =
-    decide (fun () ->
-        streaming := true;
-        resolve (Streamed { shell = !document ^ Buffer.contents values ^ failed; fills; rest }))
+  let outstanding = ref [] and held = ref [] in
+  let started = ref false and streaming = ref false and finished = ref false in
+  let on_timeout = ref ignore in
+  let close f =
+    if not !finished then begin
+      finished := true;
+      on_timeout := ignore;
+      f ()
+    end
   in
-  let driven_result =
-    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~timeout ~sleep
-      ?on_ready:(if stream then Some (fun ~fills ~failed -> if !driven then send_shell ~fills ~failed else ready := Some (fills, failed)) else None)
-      (fun () -> build ())
-      ~on_shell:(fun ~fills:_ ~failed:_ shell ->
-        document := shell;
-        Async.return ())
-      ~on_fill:(fun id inside links html ->
-        if !streaming then Async.bind (if links = "" then Async.return () else send (Value links)) (fun () -> send (Fill (id, html)))
-        else begin
-          document := fill_marker !document id ~inside html;
-          Buffer.add_string values links;
-          Async.return ()
-        end)
-      ~on_value:(fun html ->
-        if !streaming then send (Value html)
-        else begin
-          Buffer.add_string values html;
-          Async.return ()
-        end)
+  let conclude () =
+    close (fun () ->
+        let islands = session.islands > 0 in
+        if !streaming then finish islands
+        else resolve (Settled { body = (match Buffer.contents values with "" -> !document | v -> !document ^ v); islands }))
   in
-  driven := true;
-  Async.on_settled driven_result (function
-    | Async.Done islands ->
-        finish islands;
-        decide (fun () -> resolve (Settled { body = (match Buffer.contents values with "" -> !document | v -> !document ^ v); islands }))
-    | Async.Failed m ->
-        fail_finished m;
-        decide (fun () -> fail m)
-    | Async.Pending -> ());
-  Option.iter (fun (fills, failed) -> send_shell ~fills ~failed) !ready;
+  let abort exn = close (fun () -> (if !streaming then fail_ended else fail) (Host.exn_to_string exn)) in
+  let script html = if !streaming then send (Value html) else Buffer.add_string values html in
+  let start_stream () =
+    if stream && !started && (not !streaming) && (not !finished) && !held = [] then begin
+      streaming := true;
+      let shell = !document ^ Buffer.contents values ^ broken session !outstanding in
+      resolve (Streamed { shell; fills = List.exists is_await !outstanding; rest })
+    end
+  in
+  let release id =
+    if List.mem id !held then begin
+      held := List.filter (fun h -> h <> id) !held;
+      start_stream ()
+    end
+  in
+  let take id k =
+    if (not !finished) && List.exists (fun p -> pending_id p = id) !outstanding then begin
+      outstanding := List.filter (fun p -> pending_id p <> id) !outstanding;
+      k ()
+    end
+  in
+  let rec register () =
+    let items = Printer.take_pending session in
+    outstanding := !outstanding @ items;
+    let failed = if !streaming then broken session items else "" in
+    List.iter
+      (function
+        | Types.Pending_await { id; blocking = `Yes | `Timeout _; _ } when stream && not !streaming -> held := id :: !held
+        | Types.Pending_await _ | Types.Pending_async _ | Types.Pending_answer _ -> ())
+      items;
+    List.iter
+      (fun pending ->
+        let settled k = take (pending_id pending) k in
+        let value html =
+          script html;
+          check_done ()
+        in
+        match pending with
+        | Types.Pending_await { id; subscribe; fill; inside_island; blocking; _ } ->
+            (match blocking with
+            | `Timeout seconds when List.mem id !held -> Async.on_settled (sleep seconds) (fun _ -> release id)
+            | `Timeout _ | `Yes | `No -> ());
+            subscribe (fun () ->
+                settled (fun () ->
+                    print id inside_island fill (fun () ->
+                        check_done ();
+                        release id)))
+        | Types.Pending_async { id; async } ->
+            Async.on_result async (fun r ->
+                settled (fun () ->
+                    value
+                      (value_script id
+                         (match r with
+                         | Ok v -> `Assoc [ ("ok", v) ]
+                         | Error m -> `Assoc [ ("error", `String (Types.async_error ~session:(Some session) id m)) ]))))
+        | Types.Pending_answer { key; answer } ->
+            Async.on_result answer (fun r ->
+                settled (fun () ->
+                    value (Printer.answer_script key (match r with Ok j -> j | Error _ -> timeout_answer ())))))
+      items;
+    failed
+  and check_done () = if !outstanding = [] then conclude ()
+  and print id inside render next =
+    match render () with
+    | html ->
+        let failed = register () in
+        let links = Printer.take_answers session ^ Printer.take_links session ^ failed in
+        if links <> "" then script links;
+        if !streaming then send (Fill (id, html)) else document := fill_marker !document id ~inside html;
+        next ()
+    | exception exn -> abort exn
+  in
+  let rec expire () =
+    match !outstanding with
+    | [] -> conclude ()
+    | pending :: _ ->
+        take (pending_id pending) (fun () ->
+            match pending with
+            | Types.Pending_await { id; fill_failed; inside_island; _ } ->
+                print id inside_island (fun () -> fill_failed "timeout") expire
+            | Types.Pending_async { id; _ } ->
+                script (value_script id (`Assoc [ ("error", `String "timeout") ]));
+                expire ()
+            | Types.Pending_answer { key; _ } ->
+                script (Printer.answer_script key (timeout_answer ()));
+                expire ())
+  in
+  ignore (register ());
+  if !outstanding = [] then conclude ()
+  else begin
+    on_timeout := expire;
+    Async.on_settled (sleep timeout) (fun _ -> !on_timeout ());
+    started := true;
+    start_stream ()
+  end;
   result
-
-let settled ?timeout ?preload ?entry ?current ?id_prefix ?form ?csrf ?context ~sleep build =
-  Async.map
-    (function Settled { body; _ } -> body | Streamed { shell; _ } -> shell)
-    (page ?timeout ?preload ?entry ?current ?id_prefix ?form ?csrf ?context ~sleep build)
 
 let normalize path =
   let rec go p =
@@ -376,85 +268,66 @@ let normalize path =
   in
   go path
 
-let preload_urls ?(caller = "Yuka.Server.modules") ~manifest ~base ?metafile ?entry () =
+let parse ~caller what text = Result.map_error (fun m -> caller ^ ": bad " ^ what ^ " JSON: " ^ m) (Json.of_string text)
+
+let manifest_paths ~caller text =
   let ( let* ) = Result.bind in
-  let parse what text =
-    Result.map_error (fun m -> caller ^ ": bad " ^ what ^ " JSON: " ^ m) (Json.of_string text)
-  in
+  let* json = parse ~caller "manifest" text in
   let rec strings = function
     | [] -> Ok []
-    | (name, `String p) :: rest ->
-        let* rest = strings rest in
-        Ok ((name, normalize p) :: rest)
+    | (name, `String p) :: rest -> Result.map (fun rest -> (name, normalize p) :: rest) (strings rest)
     | (name, _) :: _ -> Error (caller ^ ": manifest entry " ^ name ^ " is not a string")
   in
-  let* paths =
-    let* json = parse "manifest" manifest in
-    match json with
-    | `Assoc fields -> strings fields
-    | _ -> Error (caller ^ ": manifest is not an object")
+  match json with `Assoc fields -> strings fields | _ -> Error (caller ^ ": manifest is not an object")
+
+type output = { file : string; entry_point : string option; imports : string list }
+
+let output (file, (json : Json.t)) =
+  let fields = function `Assoc fields -> fields | _ -> [] in
+  let static_import import =
+    let import = fields import in
+    match (List.assoc_opt "path" import, List.assoc_opt "kind" import) with
+    | Some (`String path), Some (`String "import-statement") -> Some path
+    | _ -> None
   in
-  let* outputs =
-    match metafile with
-    | None -> Ok None
-    | Some text -> (
-        let* json = parse "metafile" text in
-        match json with
-        | `Assoc top -> (
-            match List.assoc_opt "outputs" top with
-            | Some (`Assoc outs) ->
-                Ok
-                  (Some
-                     (List.filter_map
-                        (fun (file, v) ->
-                          match v with
-                          | `Assoc o ->
-                              let entry_point =
-                                match List.assoc_opt "entryPoint" o with
-                                | Some (`String e) -> Some (normalize e)
-                                | _ -> None
-                              in
-                              let static_imports =
-                                match List.assoc_opt "imports" o with
-                                | Some (`List imports) ->
-                                    List.filter_map
-                                      (function
-                                        | `Assoc import -> (
-                                            match (List.assoc_opt "path" import, List.assoc_opt "kind" import) with
-                                            | Some (`String path), Some (`String "import-statement") -> Some path
-                                            | _ -> None)
-                                        | _ -> None)
-                                      imports
-                                | _ -> []
-                              in
-                              Some (file, entry_point, static_imports)
-                          | _ -> None)
-                        outs))
-            | _ -> Error (caller ^ ": metafile has no outputs object"))
-        | _ -> Error (caller ^ ": metafile is not an object"))
+  let json = fields json in
+  {
+    file;
+    entry_point = (match List.assoc_opt "entryPoint" json with Some (`String e) -> Some (normalize e) | _ -> None);
+    imports = (match List.assoc_opt "imports" json with Some (`List l) -> List.filter_map static_import l | _ -> []);
+  }
+
+let outputs ~caller metafile =
+  Result.bind (parse ~caller "metafile" metafile) (function
+    | `Assoc top -> (
+        match List.assoc_opt "outputs" top with
+        | Some (`Assoc outs) -> Ok (List.map output outs)
+        | _ -> Error (caller ^ ": metafile has no outputs object"))
+    | _ -> Error (caller ^ ": metafile is not an object"))
+
+let module_preload ~caller ~manifest ~base =
+  Result.map
+    (fun paths name -> match List.assoc_opt name paths with Some path -> [ base ^ path ] | None -> [])
+    (manifest_paths ~caller manifest)
+
+let bundle_preload ~caller ~manifest ~base ~entry outputs =
+  let rec reach seen file =
+    if List.mem file seen then seen
+    else
+      match List.find_opt (fun o -> String.equal o.file file) outputs with
+      | None -> seen
+      | Some o -> List.fold_left reach (file :: seen) o.imports
   in
-  Ok (fun name ->
-    match List.assoc_opt name paths with
-    | None -> []
-    | Some path -> (
-        match outputs with
-        | None -> [ base ^ path ]
-        | Some outs -> (
-            match List.find_opt (fun (_, entry_point, _) -> entry_point = Some path) outs with
-            | None -> []
-            | Some (file, _, _) ->
-                let rec reach seen file =
-                  if List.mem file seen then seen
-                  else
-                    match List.find_opt (fun (output, _, _) -> output = file) outs with
-                    | None -> seen
-                    | Some (_, _, static_imports) -> List.fold_left reach (file :: seen) static_imports
-                in
-                let island = reach [] file in
-                let files = match entry with None -> island | Some entry -> reach island entry in
-                List.rev files
-                |> List.filter (fun output -> Some output <> entry)
-                |> List.map (fun output -> base ^ output))))
+  let island path = List.find_opt (fun o -> o.entry_point = Some path) outputs in
+  Result.map
+    (fun paths name ->
+      match Option.bind (List.assoc_opt name paths) island with
+      | None -> []
+      | Some { file; _ } ->
+          List.rev (reach (reach [] file) entry)
+          |> List.filter (fun file -> not (String.equal file entry))
+          |> List.map (fun file -> base ^ file))
+    (manifest_paths ~caller manifest)
 
 let reject message = Async.failed (Types.reject message)
 
@@ -477,95 +350,75 @@ let current_context () =
 
 let call f context x = Async.guard (fun x -> f context x) x
 
-type answer = Output of Json.t | Redirect of Json.t * string | Bad_input of string
+type form_outcome = Saved of string option | Unprocessable of (string option * string) list
+type answer = { output : Json.t; redirect : string option }
 
-let with_redirect j location = match j with `Assoc fields -> `Assoc (fields @ [ ("redirect", `String location) ]) | j -> j
+type implementation = {
+  answer : Types.context -> Json.t -> (answer, string) result Async.t;
+  post : (Types.context -> (string * string) list -> form_outcome Async.t) option;
+}
 
-let registry : (string * (Types.context -> Json.t -> answer Async.t)) list ref = ref []
+let registry : (string * implementation) list ref = ref []
+let find_action name = List.assoc_opt name !registry
+let find_form name = Option.bind (find_action name) (fun i -> i.post)
 
-let find_action name =
-  match List.find_opt (fun (n, _) -> String.equal n name) !registry with Some (_, f) -> Some f | None -> None
+let outcome name (context : Types.context) = function
+  | Ok (Ok answer) -> Ok answer
+  | Ok (Error m) -> Error (Status.Rejected ("invalid input: " ^ m))
+  | Error m -> (
+      match rejection m with
+      | Some shown -> Error (Status.Rejected shown)
+      | None ->
+          context.log `Error ("action " ^ name ^ " failed: " ^ m);
+          Error Status.Server)
 
-
-type failure = Unknown | Bad of string | Refused of string | Broke of string
-
-let run context name input k =
-  match find_action name with
-  | None ->
-      k (Error Unknown);
-      ignore
-  | Some handler ->
-      let live = ref true in
-      Async.on_settled (handler context input) (fun st ->
-          if !live then
-            match st with
-            | Async.Done (Output j) -> k (Ok j)
-            | Async.Done (Redirect (j, location)) -> k (Ok (with_redirect j location))
-            | Async.Done (Bad_input m) -> k (Error (Bad m))
-            | Async.Failed m -> (
-                match rejection m with
-                | Some message -> k (Error (Refused message))
-                | None -> k (Error (Broke m)))
-            | Async.Pending -> ());
-      fun () -> live := false
+let answer_json { output; redirect } =
+  match (output, redirect) with
+  | `Assoc fields, Some location -> `Assoc (fields @ [ ("redirect", `String location) ])
+  | j, _ -> j
 
 let send name input k =
   let context = current_context () in
-  run context name input (fun r ->
-      k
-        (match r with
-        | Ok j -> Ok j
-        | Error Unknown -> Error Status.Not_found
-        | Error (Bad m) -> Error (Status.Rejected ("invalid input: " ^ m))
-        | Error (Refused m) -> Error (Status.Rejected m)
-        | Error (Broke m) ->
-            context.log `Error ("action " ^ name ^ " failed: " ^ m);
-            Error Status.Server))
+  match find_action name with
+  | None ->
+      k (Error Status.Not_found);
+      ignore
+  | Some { answer; _ } ->
+      let live = ref true in
+      Async.on_result (answer context input) (fun r -> if !live then k (Result.map answer_json (outcome name context r)));
+      fun () -> live := false
 
-let register action f encode =
+let register ?post action f encode =
   let name = Action.name action in
   if Option.is_some (find_action name) then
     invalid_arg ("Yuka.Server.Action.implement: already implemented: " ^ name);
-  let input = Action.input action in
-  registry :=
-    ( name,
-      fun context json ->
-        match Codec.decode input json with
-        | Error m -> Async.return (Bad_input m)
-        | Ok v ->
-            Async.map encode (call f context v) )
-    :: !registry;
+  let answer context json =
+    match Codec.decode (Action.input action) json with
+    | Error m -> Async.return (Error m)
+    | Ok v -> Async.map (fun o -> Ok (encode o)) (call f context v)
+  in
+  registry := (name, { answer; post }) :: !registry;
   Bridge.send := send
 
-let implement action f = register action f (fun o -> Output (Codec.encode (Action.output action) o))
-
-type form_outcome = Saved of string option | Unprocessable of (string option * string) list
-
-let forms : (string * (Types.context -> (string * string) list -> form_outcome Async.t)) list ref = ref []
-let find_form name = List.assoc_opt name !forms
+let implement action f = register action f (fun o -> { output = Codec.encode (Action.output action) o; redirect = None })
 
 let implement_form (type i o f) (action : (i, (o, f Form_core.errors) result, [ `Form ]) Action.t) ?redirect
     (f : Types.context -> i -> (o, f Form_core.errors) result Async.t) =
   let (Action.Form (t, _)) = Action.form action in
   let t : (i, f) Form_core.t = t in
-  let output = Action.output action in
+  let redirect o = Option.map (fun r -> r o) redirect in
   let encode result =
-    match (result, redirect) with
-    | Ok o, Some r -> Redirect (Codec.encode output result, r o)
-    | _ -> Output (Codec.encode output result)
+    { output = Codec.encode (Action.output action) result; redirect = Result.fold ~ok:redirect ~error:(fun _ -> None) result }
   in
-  register action f encode;
-  let run context values =
+  let post context values =
     match Form_core.decode t values with
     | Error e -> Async.return (Unprocessable (Form_core.named t e))
     | Ok input ->
         Async.map
-          (function
-            | Ok o -> Saved (match redirect with Some r -> Some (r o) | None -> None)
-            | Error e -> Unprocessable (Form_core.named t e))
+          (function Ok o -> Saved (redirect o) | Error e -> Unprocessable (Form_core.named t e))
           (call f context input)
   in
-  forms := (Action.name action, run) :: !forms
+  register ~post action f encode
 
 let max_body = 1_048_576
 
@@ -687,26 +540,14 @@ let answer_action ?origins ~(context : Types.context) ~live ~name handler body =
   | Error m -> Async.return (action_error 400 ("invalid JSON: " ^ m))
   | Ok json ->
       let result, resolve, _ = Async.make () in
-      Async.on_settled (call handler context json) (function
-        | Async.Done (Bad_input m) -> resolve (action_error 400 ("invalid input: " ^ m))
-        | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: live ())))
-        | Async.Done (Redirect (j, location)) ->
-            if local_location ?origins ~host location then
-              resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: live ())))
-            else begin
-              context.log `Error ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
-              resolve (action_error 500 "action failed")
-            end
-        | Async.Failed m -> (
-            match rejection m with
-            | Some message -> resolve (action_error 400 message)
-            | None ->
-                context.log `Error ("action " ^ name ^ " failed: " ^ m);
-                resolve (action_error 500 "action failed"))
-        | Async.Pending -> ());
+      Async.on_result (call handler.answer context json) (fun r ->
+          resolve
+            (match outcome name context r with
+            | Ok { redirect = Some location; _ } when not (local_location ?origins ~host location) ->
+                context.log `Error
+                  ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
+                action_error 500 "action failed"
+            | Ok answer -> (200, Json.to_string (`Assoc (("ok", answer_json answer) :: live ())))
+            | Error (Status.Rejected m) -> action_error 400 m
+            | Error (Status.Forbidden | Not_found | Server | Network _ | Protocol _) -> action_error 500 "action failed"));
       result
-
-let handle_action ~live ~name ~header ~body =
-  match accept_action ~name header with
-  | Error e -> Async.return e
-  | Ok handler -> answer_action ~context:{ (empty_context ()) with header } ~live ~name handler body

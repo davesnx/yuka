@@ -1,657 +1,851 @@
 open App
 open Pages
+open Names
 
 let root_headers = [ ("x-frame-options", "DENY"); ("x-a", "root") ]
 let minute = Yuka.Server.public ~max_age:60 ()
 let uncached = Yuka.Server.no_cache
 
-let rules_0 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers ] ~cache:(Yuka.Server.(no_store) [@warning "-33"]) ~prerender:false ()
-
-let rules_1 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers ] ~cache:(Yuka.Server.(no_store) [@warning "-33"]) ~prerender:true ()
-
-let rules_2 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers ] ~cache:(Yuka.Server.(minute) [@warning "-33"]) ~prerender:false ()
-
-let rules_3 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("X-A", "team")] ] ~cache:(Yuka.Server.(private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Hover ~prerender:false ()
-
-let rules_4 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("X-A", "team")] ] ~cache:(Yuka.Server.(private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Off ~prerender:false ()
-
-let rules_5 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("X-A", "team")] ] ~cache:(Yuka.Server.(private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
-
-let rules_6 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("X-A", "team")] ] ~cache:(Yuka.Server.(uncached) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
-
-let rules_7 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("X-A", "team")]; [("Cache-Control", "no-store")] ] ~cache:(Yuka.Server.(private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
-
-let rules_8 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("X-A", "team")] ] ~cache:(Yuka.Server.(public ~s_max_age:600 ~max_age:60 ()) [@warning "-33"]) ~prefetch:`Hover ~prerender:false ()
-
-let rules_9 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers; [("Vary", "Cookie")] ] ~cache:(Yuka.Server.(no_store) [@warning "-33"]) ~prerender:false ()
-
-let rules_10 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers ] ~cache:(Yuka.Server.(public ~max_age:3600 ()) [@warning "-33"]) ~prerender:false ()
-
-let rules_11 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers ] ~cache:(Yuka.Server.(public ~max_age:60 ()) [@warning "-33"]) ~prerender:false ()
-
-let rules_12 =
-  Yuka.Server.Generated.rules ~headers:[ root_headers ] ~cache:(Yuka.Server.(minute) [@warning "-33"]) ~prefetch:`Visible ~prerender:false ()
-
-let layer_0 : Yuka.Server.Generated.layer =
-  { Yuka.Server.Generated.key = "L0"; wrap = (fun children -> Layouts.root ~children ()) }
-
-let fallback_0 : Yuka.Server.Generated.fallback =
+let yuka_rules_0 =
+  Yuka.Server.Generated.rules ~headers:[root_headers]
+    ~cache:((let open Yuka.Server in no_store)[@warning "-33"])
+    ~prerender:false ()
+let yuka_rules_1 =
+  Yuka.Server.Generated.rules ~headers:[root_headers]
+    ~cache:((let open Yuka.Server in no_store)[@warning "-33"])
+    ~prerender:true ()
+let yuka_rules_2 =
+  Yuka.Server.Generated.rules ~headers:[root_headers]
+    ~cache:((let open Yuka.Server in minute)[@warning "-33"])
+    ~prerender:false ()
+let yuka_rules_3 =
+  Yuka.Server.Generated.rules ~headers:[root_headers; [("X-A", "team")]]
+    ~cache:((let open Yuka.Server in private_cache ~max_age:5)
+    [@warning "-33"]) ~prefetch:`Hover ~prerender:false ()
+let yuka_rules_4 =
+  Yuka.Server.Generated.rules ~headers:[root_headers; [("X-A", "team")]]
+    ~cache:((let open Yuka.Server in private_cache ~max_age:5)
+    [@warning "-33"]) ~prefetch:`Off ~prerender:false ()
+let yuka_rules_5 =
+  Yuka.Server.Generated.rules ~headers:[root_headers; [("X-A", "team")]]
+    ~cache:((let open Yuka.Server in private_cache ~max_age:5)
+    [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
+let yuka_rules_6 =
+  Yuka.Server.Generated.rules ~headers:[root_headers; [("X-A", "team")]]
+    ~cache:((let open Yuka.Server in uncached)[@warning "-33"])
+    ~prefetch:`Idle ~prerender:false ()
+let yuka_rules_7 =
+  Yuka.Server.Generated.rules
+    ~headers:[root_headers;
+             [("X-A", "team")];
+             [("Cache-Control", "no-store")]]
+    ~cache:((let open Yuka.Server in private_cache ~max_age:5)
+    [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
+let yuka_rules_8 =
+  Yuka.Server.Generated.rules ~headers:[root_headers; [("X-A", "team")]]
+    ~cache:((let open Yuka.Server in public ~s_max_age:600 ~max_age:60 ())
+    [@warning "-33"]) ~prefetch:`Hover ~prerender:false ()
+let yuka_rules_9 =
+  Yuka.Server.Generated.rules ~headers:[root_headers; [("Vary", "Cookie")]]
+    ~cache:((let open Yuka.Server in no_store)[@warning "-33"])
+    ~prerender:false ()
+let yuka_rules_10 =
+  Yuka.Server.Generated.rules ~headers:[root_headers]
+    ~cache:((let open Yuka.Server in public ~max_age:3600 ())
+    [@warning "-33"]) ~prerender:false ()
+let yuka_rules_11 =
+  Yuka.Server.Generated.rules ~headers:[root_headers]
+    ~cache:((let open Yuka.Server in public ~max_age:60 ())[@warning "-33"])
+    ~prerender:false ()
+let yuka_rules_12 =
+  Yuka.Server.Generated.rules ~headers:[root_headers]
+    ~cache:((let open Yuka.Server in minute)[@warning "-33"])
+    ~prefetch:`Visible ~prerender:false ()
+let yuka_layer_0 : Yuka.Server.Generated.layer =
   {
-    Yuka.Server.Generated.layers =
-      [
-        layer_0;
-      ];
-    not_found = (fun path -> not_found ~path ());
-    error = (fun () -> error ());
+    Yuka.Server.Generated.key = "L0";
+    wrap = (fun yuka_children -> Layouts.root ~children:yuka_children ())
   }
-
-let resolve (req : Yuka.Server.request) (route : Cycle_shared.Routes.t) : Yuka.Server.Generated.target =
+let yuka_fallback_0 : Yuka.Server.Generated.fallback =
+  {
+    Yuka.Server.Generated.layers = [yuka_layer_0];
+    not_found = (fun yuka_path -> not_found ~path:yuka_path ());
+    error = (fun () -> error ())
+  }
+let resolve (yuka_req : Yuka.Server.request) (route : Cycle_shared.Routes.t)
+  : Yuka.Server.Generated.target=
   match route with
   | Cycle_shared.Routes.Home ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = home ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (home ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Plain ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_1;
+          rules = yuka_rules_1;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = plain ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (plain ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Entry ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.entry ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.entry ());
+                       overlay = None
+                     })))
         }
-  | Cycle_shared.Routes.Search { q; tag } ->
+  | Cycle_shared.Routes.Search { q = yuka_arg_q; tag = yuka_arg_tag } ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.find ~q ~tag ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page =
+                         (App.Pages.find ~q:yuka_arg_q ~tag:yuka_arg_tag ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Islands ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.islands ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.islands ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Slow ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.slow ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.slow ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Slow_public ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_2;
+          rules = yuka_rules_2;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.slow ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.slow ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Twice ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.twice ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.twice ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Blocking ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.blocking ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.blocking ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Blocking_public ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_2;
+          rules = yuka_rules_2;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.blocking ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.blocking ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Broken ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.broken ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.broken ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Boom ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              let exploding = App.Loaders.exploding req in
-              Yuka.Server.Generated.loaded exploding (fun exploding ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.boom ~exploding ();
-                     overlay = None;
-                   })));
+            ((fun () ->
+                let yuka_arg_exploding = App.Loaders.exploding yuka_req in
+                Yuka.Server.Generated.loaded yuka_arg_exploding
+                  (fun yuka_arg_exploding ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers = [yuka_layer_0];
+                            page =
+                              (App.Pages.boom ~exploding:yuka_arg_exploding
+                                 ());
+                            overlay = None
+                          }))))
         }
   | Cycle_shared.Routes.Greet ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
-          guards = [ (fun () -> App.Guards.greet req) ];
-          fallback = fallback_0;
+          rules = yuka_rules_0;
+          guards = [(fun () -> App.Guards.greet yuka_req)];
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              let greeting = App.Loaders.greeting req in
-              Yuka.Server.Generated.loaded greeting (fun greeting ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.greet ~greeting ();
-                     overlay = None;
-                   })));
+            ((fun () ->
+                let yuka_arg_greeting = App.Loaders.greeting yuka_req in
+                Yuka.Server.Generated.loaded yuka_arg_greeting
+                  (fun yuka_arg_greeting ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers = [yuka_layer_0];
+                            page =
+                              (App.Pages.greet ~greeting:yuka_arg_greeting ());
+                            overlay = None
+                          }))))
         }
   | Cycle_shared.Routes.Sum ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = true;
           cross_origin = false;
-          guards = [ (fun () -> App.Guards.sum req) ];
-          run = (fun () -> App.Api.sum req);
+          guards = [(fun () -> App.Guards.sum yuka_req)];
+          run = ((fun () -> App.Api.sum yuka_req))
         }
-  | Cycle_shared.Routes.Member { team; user } ->
+  | Cycle_shared.Routes.Member { team = yuka_arg_team; user = yuka_arg_user }
+      ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_3;
-          guards = [ (fun () -> App.Guards.outer req ~team); (fun () -> App.Guards.inner req ~team ~user) ];
-          fallback = fallback_0;
-          load =
+          rules = yuka_rules_3;
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team);
             (fun () ->
-              let squad = App.Loaders.squad req ~team in
-              let profile = App.Loaders.profile req ~team ~user in
-              Yuka.Server.Generated.loaded squad (fun squad ->
-              Yuka.Server.Generated.loaded profile (fun profile ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                         { Yuka.Server.Generated.key = Yuka.Server.Generated.data_key (Stdlib.String.concat "/" [ "L1"; Yuka.Router.encode (Yuka.Router.Param.encode Params.Team.param team) ]) (squad); wrap = (fun children -> App.Layouts.team ~team ~squad ~children ()) };
-                       ];
-                     page = App.Pages.member ~team ~user ~squad ~profile ();
-                     overlay = None;
-                   }))));
+               App.Guards.inner yuka_req ~team:yuka_arg_team
+                 ~user:yuka_arg_user)];
+          fallback = yuka_fallback_0;
+          load =
+            ((fun () ->
+                let yuka_arg_squad =
+                  App.Loaders.squad yuka_req ~team:yuka_arg_team in
+                let yuka_arg_profile =
+                  App.Loaders.profile yuka_req ~team:yuka_arg_team
+                    ~user:yuka_arg_user in
+                Yuka.Server.Generated.loaded yuka_arg_squad
+                  (fun yuka_arg_squad ->
+                     Yuka.Server.Generated.loaded yuka_arg_profile
+                       (fun yuka_arg_profile ->
+                          Yuka.Async.return
+                            (Stdlib.Ok
+                               {
+                                 Yuka.Server.Generated.layers =
+                                   [yuka_layer_0;
+                                   {
+                                     Yuka.Server.Generated.key =
+                                       (Yuka.Server.Generated.data_key
+                                          (Stdlib.String.concat "/"
+                                             ["L1";
+                                             Yuka.Router.encode
+                                               (Yuka.Router.Param.encode
+                                                  Params.Team.param
+                                                  yuka_arg_team)])
+                                          yuka_arg_squad);
+                                     wrap =
+                                       ((fun yuka_children ->
+                                           App.Layouts.team
+                                             ~team:yuka_arg_team
+                                             ~squad:yuka_arg_squad
+                                             ~children:yuka_children ()))
+                                   }];
+                                 page =
+                                   (App.Pages.member ~team:yuka_arg_team
+                                      ~user:yuka_arg_user
+                                      ~squad:yuka_arg_squad
+                                      ~profile:yuka_arg_profile ());
+                                 overlay = None
+                               })))))
         }
-  | Cycle_shared.Routes.Team_form { team } ->
+  | Cycle_shared.Routes.Team_form { team = yuka_arg_team } ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_4;
-          guards = [ (fun () -> App.Guards.outer req ~team) ];
-          fallback = fallback_0;
+          rules = yuka_rules_4;
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team)];
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              let squad = App.Loaders.squad req ~team in
-              Yuka.Server.Generated.loaded squad (fun squad ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                         { Yuka.Server.Generated.key = Yuka.Server.Generated.data_key (Stdlib.String.concat "/" [ "L1"; Yuka.Router.encode (Yuka.Router.Param.encode Params.Team.param team) ]) (squad); wrap = (fun children -> App.Layouts.team ~team ~squad ~children ()) };
-                       ];
-                     page = App.Pages.team_form ~team ~squad ();
-                     overlay = None;
-                   })));
+            ((fun () ->
+                let yuka_arg_squad =
+                  App.Loaders.squad yuka_req ~team:yuka_arg_team in
+                Yuka.Server.Generated.loaded yuka_arg_squad
+                  (fun yuka_arg_squad ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers =
+                              [yuka_layer_0;
+                              {
+                                Yuka.Server.Generated.key =
+                                  (Yuka.Server.Generated.data_key
+                                     (Stdlib.String.concat "/"
+                                        ["L1";
+                                        Yuka.Router.encode
+                                          (Yuka.Router.Param.encode
+                                             Params.Team.param yuka_arg_team)])
+                                     yuka_arg_squad);
+                                wrap =
+                                  ((fun yuka_children ->
+                                      App.Layouts.team ~team:yuka_arg_team
+                                        ~squad:yuka_arg_squad
+                                        ~children:yuka_children ()))
+                              }];
+                            page =
+                              (App.Pages.team_form ~team:yuka_arg_team
+                                 ~squad:yuka_arg_squad ());
+                            overlay = None
+                          }))))
         }
-  | Cycle_shared.Routes.Team_idle { team; user } ->
+  | Cycle_shared.Routes.Team_idle
+      { team = yuka_arg_team; user = yuka_arg_user } ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_5;
-          guards = [ (fun () -> App.Guards.outer req ~team); (fun () -> App.Guards.inner req ~team ~user) ];
-          fallback = fallback_0;
-          load =
+          rules = yuka_rules_5;
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team);
             (fun () ->
-              let squad = App.Loaders.squad req ~team in
-              let profile = App.Loaders.profile req ~team ~user in
-              Yuka.Server.Generated.loaded squad (fun squad ->
-              Yuka.Server.Generated.loaded profile (fun profile ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                         { Yuka.Server.Generated.key = Yuka.Server.Generated.data_key (Stdlib.String.concat "/" [ "L1"; Yuka.Router.encode (Yuka.Router.Param.encode Params.Team.param team) ]) (squad); wrap = (fun children -> App.Layouts.team ~team ~squad ~children ()) };
-                       ];
-                     page = App.Pages.member ~team ~user ~squad ~profile ();
-                     overlay = None;
-                   }))));
+               App.Guards.inner yuka_req ~team:yuka_arg_team
+                 ~user:yuka_arg_user)];
+          fallback = yuka_fallback_0;
+          load =
+            ((fun () ->
+                let yuka_arg_squad =
+                  App.Loaders.squad yuka_req ~team:yuka_arg_team in
+                let yuka_arg_profile =
+                  App.Loaders.profile yuka_req ~team:yuka_arg_team
+                    ~user:yuka_arg_user in
+                Yuka.Server.Generated.loaded yuka_arg_squad
+                  (fun yuka_arg_squad ->
+                     Yuka.Server.Generated.loaded yuka_arg_profile
+                       (fun yuka_arg_profile ->
+                          Yuka.Async.return
+                            (Stdlib.Ok
+                               {
+                                 Yuka.Server.Generated.layers =
+                                   [yuka_layer_0;
+                                   {
+                                     Yuka.Server.Generated.key =
+                                       (Yuka.Server.Generated.data_key
+                                          (Stdlib.String.concat "/"
+                                             ["L1";
+                                             Yuka.Router.encode
+                                               (Yuka.Router.Param.encode
+                                                  Params.Team.param
+                                                  yuka_arg_team)])
+                                          yuka_arg_squad);
+                                     wrap =
+                                       ((fun yuka_children ->
+                                           App.Layouts.team
+                                             ~team:yuka_arg_team
+                                             ~squad:yuka_arg_squad
+                                             ~children:yuka_children ()))
+                                   }];
+                                 page =
+                                   (App.Pages.member ~team:yuka_arg_team
+                                      ~user:yuka_arg_user
+                                      ~squad:yuka_arg_squad
+                                      ~profile:yuka_arg_profile ());
+                                 overlay = None
+                               })))))
         }
-  | Cycle_shared.Routes.Team_uncached { team } ->
+  | Cycle_shared.Routes.Team_uncached { team = yuka_arg_team } ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_6;
-          guards = [ (fun () -> App.Guards.outer req ~team) ];
-          fallback = fallback_0;
+          rules = yuka_rules_6;
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team)];
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              let squad = App.Loaders.squad req ~team in
-              Yuka.Server.Generated.loaded squad (fun squad ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                         { Yuka.Server.Generated.key = Yuka.Server.Generated.data_key (Stdlib.String.concat "/" [ "L1"; Yuka.Router.encode (Yuka.Router.Param.encode Params.Team.param team) ]) (squad); wrap = (fun children -> App.Layouts.team ~team ~squad ~children ()) };
-                       ];
-                     page = App.Pages.team_form ~team ~squad ();
-                     overlay = None;
-                   })));
+            ((fun () ->
+                let yuka_arg_squad =
+                  App.Loaders.squad yuka_req ~team:yuka_arg_team in
+                Yuka.Server.Generated.loaded yuka_arg_squad
+                  (fun yuka_arg_squad ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers =
+                              [yuka_layer_0;
+                              {
+                                Yuka.Server.Generated.key =
+                                  (Yuka.Server.Generated.data_key
+                                     (Stdlib.String.concat "/"
+                                        ["L1";
+                                        Yuka.Router.encode
+                                          (Yuka.Router.Param.encode
+                                             Params.Team.param yuka_arg_team)])
+                                     yuka_arg_squad);
+                                wrap =
+                                  ((fun yuka_children ->
+                                      App.Layouts.team ~team:yuka_arg_team
+                                        ~squad:yuka_arg_squad
+                                        ~children:yuka_children ()))
+                              }];
+                            page =
+                              (App.Pages.team_form ~team:yuka_arg_team
+                                 ~squad:yuka_arg_squad ());
+                            overlay = None
+                          }))))
         }
-  | Cycle_shared.Routes.Team_headed { team } ->
+  | Cycle_shared.Routes.Team_headed { team = yuka_arg_team } ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_7;
-          guards = [ (fun () -> App.Guards.outer req ~team) ];
-          fallback = fallback_0;
+          rules = yuka_rules_7;
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team)];
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              let squad = App.Loaders.squad req ~team in
-              Yuka.Server.Generated.loaded squad (fun squad ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                         { Yuka.Server.Generated.key = Yuka.Server.Generated.data_key (Stdlib.String.concat "/" [ "L1"; Yuka.Router.encode (Yuka.Router.Param.encode Params.Team.param team) ]) (squad); wrap = (fun children -> App.Layouts.team ~team ~squad ~children ()) };
-                       ];
-                     page = App.Pages.team_form ~team ~squad ();
-                     overlay = None;
-                   })));
+            ((fun () ->
+                let yuka_arg_squad =
+                  App.Loaders.squad yuka_req ~team:yuka_arg_team in
+                Yuka.Server.Generated.loaded yuka_arg_squad
+                  (fun yuka_arg_squad ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers =
+                              [yuka_layer_0;
+                              {
+                                Yuka.Server.Generated.key =
+                                  (Yuka.Server.Generated.data_key
+                                     (Stdlib.String.concat "/"
+                                        ["L1";
+                                        Yuka.Router.encode
+                                          (Yuka.Router.Param.encode
+                                             Params.Team.param yuka_arg_team)])
+                                     yuka_arg_squad);
+                                wrap =
+                                  ((fun yuka_children ->
+                                      App.Layouts.team ~team:yuka_arg_team
+                                        ~squad:yuka_arg_squad
+                                        ~children:yuka_children ()))
+                              }];
+                            page =
+                              (App.Pages.team_form ~team:yuka_arg_team
+                                 ~squad:yuka_arg_squad ());
+                            overlay = None
+                          }))))
         }
-  | Cycle_shared.Routes.Team_json { team } ->
+  | Cycle_shared.Routes.Team_json { team = yuka_arg_team } ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_8;
+          rules = yuka_rules_8;
           action = false;
           cross_origin = false;
-          guards = [ (fun () -> App.Guards.outer req ~team) ];
-          run = (fun () -> App.Api.team req ~team);
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team)];
+          run = ((fun () -> App.Api.team yuka_req ~team:yuka_arg_team))
         }
-  | Cycle_shared.Routes.Rename { team } ->
+  | Cycle_shared.Routes.Rename { team = yuka_arg_team } ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_3;
+          rules = yuka_rules_3;
           action = true;
           cross_origin = false;
-          guards = [ (fun () -> App.Guards.outer req ~team) ];
-          run = (fun () -> App.Api.rename req ~team);
+          guards =
+            [(fun () -> App.Guards.outer yuka_req ~team:yuka_arg_team)];
+          run = ((fun () -> App.Api.rename yuka_req ~team:yuka_arg_team))
         }
   | Cycle_shared.Routes.Varied ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_9;
+          rules = yuka_rules_9;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.plain ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.plain ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Asset ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_10;
+          rules = yuka_rules_10;
           action = false;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.asset req);
+          run = ((fun () -> App.Api.asset yuka_req))
         }
   | Cycle_shared.Routes.Live_page ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.live ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.live ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Live_public ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_11;
+          rules = yuka_rules_11;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = App.Pages.live ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (App.Pages.live ());
+                       overlay = None
+                     })))
         }
   | Cycle_shared.Routes.Plain_public ->
       Yuka.Server.Generated.Page
         {
-          rules = rules_12;
+          rules = yuka_rules_12;
           guards = [];
-          fallback = fallback_0;
+          fallback = yuka_fallback_0;
           load =
-            (fun () ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                       ];
-                     page = plain ();
-                     overlay = None;
-                   }));
+            ((fun () ->
+                Yuka.Async.return
+                  (Stdlib.Ok
+                     {
+                       Yuka.Server.Generated.layers = [yuka_layer_0];
+                       page = (plain ());
+                       overlay = None
+                     })))
         }
-  | Cycle_shared.Routes.Echo { lang; q; n; tag } ->
+  | Cycle_shared.Routes.Echo
+      { lang = yuka_arg_lang; q = yuka_arg_q; n = yuka_arg_n;
+        tag = yuka_arg_tag }
+      ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = false;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.echo req ~lang ~q ~n ~tag);
+          run =
+            ((fun () ->
+                App.Api.echo yuka_req ~lang:yuka_arg_lang ~q:yuka_arg_q
+                  ~n:yuka_arg_n ~tag:yuka_arg_tag))
         }
-  | Cycle_shared.Routes.Echo_post { lang } ->
+  | Cycle_shared.Routes.Echo_post { lang = yuka_arg_lang } ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = true;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.echo_post req ~lang);
+          run = ((fun () -> App.Api.echo_post yuka_req ~lang:yuka_arg_lang))
         }
   | Cycle_shared.Routes.Cookies ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = false;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.cookies req);
+          run = ((fun () -> App.Api.cookies yuka_req))
         }
   | Cycle_shared.Routes.Bad_header ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = false;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.bad_header req);
+          run = ((fun () -> App.Api.bad_header yuka_req))
         }
   | Cycle_shared.Routes.Put_thing ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = true;
           cross_origin = false;
-          guards = [ (fun () -> App.Guards.thing req) ];
-          run = (fun () -> App.Api.thing req);
+          guards = [(fun () -> App.Guards.thing yuka_req)];
+          run = ((fun () -> App.Api.thing yuka_req))
         }
   | Cycle_shared.Routes.Hook ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = true;
           cross_origin = true;
           guards = [];
-          run = (fun () -> App.Api.hook req);
+          run = ((fun () -> App.Api.hook yuka_req))
         }
-  | Cycle_shared.Routes.Org_item { org; n } ->
-      let layer_2 = { Yuka.Server.Generated.key = Stdlib.String.concat "/" [ "L2"; Yuka.Router.encode org ]; wrap = (fun children -> App.Layouts.org ~org ~children ()) } in
+  | Cycle_shared.Routes.Org_item { org = yuka_arg_org; n = yuka_arg_n } ->
+      let yuka_layer_2 =
+        {
+          Yuka.Server.Generated.key =
+            (Stdlib.String.concat "/" ["L2"; Yuka.Router.encode yuka_arg_org]);
+          wrap =
+            (fun yuka_children ->
+               App.Layouts.org ~org:yuka_arg_org ~children:yuka_children ())
+        } in
       Yuka.Server.Generated.Page
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           guards = [];
-          fallback = {
-            Yuka.Server.Generated.layers =
-              [
-                layer_0;
-                layer_2;
-              ];
-            not_found = (fun path -> App.Pages.org_missing ~org ~path ());
-            error = (fun () -> error ());
-          };
+          fallback =
+            {
+              Yuka.Server.Generated.layers = [yuka_layer_0; yuka_layer_2];
+              not_found =
+                ((fun yuka_path ->
+                    App.Pages.org_missing ~org:yuka_arg_org ~path:yuka_path
+                      ()));
+              error = ((fun () -> error ()))
+            };
           load =
-            (fun () ->
-              let org_item = App.Loaders.org_item req ~org ~n in
-              Yuka.Server.Generated.loaded org_item (fun org_item ->
-              Yuka.Async.return
-                (Stdlib.Ok
-                   {
-                     Yuka.Server.Generated.layers =
-                       [
-                         layer_0;
-                         layer_2;
-                       ];
-                     page = App.Pages.org_item ~org ~n ~org_item ();
-                     overlay = Some (App.Pages.org_dialog ~org ~n ~org_item ());
-                   })));
+            ((fun () ->
+                let yuka_arg_org_item =
+                  App.Loaders.org_item yuka_req ~org:yuka_arg_org
+                    ~n:yuka_arg_n in
+                Yuka.Server.Generated.loaded yuka_arg_org_item
+                  (fun yuka_arg_org_item ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers =
+                              [yuka_layer_0; yuka_layer_2];
+                            page =
+                              (App.Pages.org_item ~org:yuka_arg_org
+                                 ~n:yuka_arg_n ~org_item:yuka_arg_org_item ());
+                            overlay =
+                              (Some
+                                 (App.Pages.org_dialog ~org:yuka_arg_org
+                                    ~n:yuka_arg_n ~org_item:yuka_arg_org_item
+                                    ()))
+                          }))))
+        }
+  | Cycle_shared.Routes.Names_issue { id = yuka_arg_id; q = yuka_arg_q } ->
+      let yuka_layer_3 =
+        {
+          Yuka.Server.Generated.key =
+            (Stdlib.String.concat "/"
+               ["L3"; Stdlib.string_of_int yuka_arg_id]);
+          wrap =
+            (fun yuka_children ->
+               children ~id:yuka_arg_id ~children:yuka_children ())
+        } in
+      Yuka.Server.Generated.Page
+        {
+          rules = yuka_rules_0;
+          guards = [(fun () -> req yuka_req ~id:yuka_arg_id)];
+          fallback =
+            {
+              Yuka.Server.Generated.layers = [yuka_layer_0; yuka_layer_3];
+              not_found =
+                ((fun yuka_path -> path ~id:yuka_arg_id ~path:yuka_path ()));
+              error = ((fun () -> error ()))
+            };
+          load =
+            ((fun () ->
+                let yuka_arg_issue =
+                  App.Loaders.issue yuka_req ~id:yuka_arg_id in
+                Yuka.Server.Generated.loaded yuka_arg_issue
+                  (fun yuka_arg_issue ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers =
+                              [yuka_layer_0; yuka_layer_3];
+                            page =
+                              (issue ~id:yuka_arg_id ~q:yuka_arg_q
+                                 ~issue:yuka_arg_issue ());
+                            overlay =
+                              (Some
+                                 (id ~id:yuka_arg_id ~q:yuka_arg_q
+                                    ~issue:yuka_arg_issue ()))
+                          }))))
+        }
+  | Cycle_shared.Routes.Names_layer { id = yuka_arg_id } ->
+      let yuka_layer_3 =
+        {
+          Yuka.Server.Generated.key =
+            (Stdlib.String.concat "/"
+               ["L3"; Stdlib.string_of_int yuka_arg_id]);
+          wrap =
+            (fun yuka_children ->
+               children ~id:yuka_arg_id ~children:yuka_children ())
+        } in
+      Yuka.Server.Generated.Page
+        {
+          rules = yuka_rules_0;
+          guards = [(fun () -> req yuka_req ~id:yuka_arg_id)];
+          fallback =
+            {
+              Yuka.Server.Generated.layers = [yuka_layer_0; yuka_layer_3];
+              not_found =
+                ((fun yuka_path -> path ~id:yuka_arg_id ~path:yuka_path ()));
+              error = ((fun () -> error ()))
+            };
+          load =
+            ((fun () ->
+                let yuka_arg_layer_0 = layer_0 yuka_req ~id:yuka_arg_id in
+                Yuka.Server.Generated.loaded yuka_arg_layer_0
+                  (fun yuka_arg_layer_0 ->
+                     Yuka.Async.return
+                       (Stdlib.Ok
+                          {
+                            Yuka.Server.Generated.layers =
+                              [yuka_layer_0; yuka_layer_3];
+                            page =
+                              (fallback_0 ~id:yuka_arg_id
+                                 ~layer_0:yuka_arg_layer_0 ());
+                            overlay = None
+                          }))))
+        }
+  | Cycle_shared.Routes.Names_rules { id = yuka_arg_id } ->
+      Yuka.Server.Generated.Handler
+        {
+          rules = yuka_rules_0;
+          action = false;
+          cross_origin = false;
+          guards = [(fun () -> req yuka_req ~id:yuka_arg_id)];
+          run = ((fun () -> rules_0 yuka_req ~id:yuka_arg_id))
         }
   | Cycle_shared.Routes.Feed ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_1;
+          rules = yuka_rules_1;
           action = false;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.feed req);
+          run = ((fun () -> App.Api.feed yuka_req))
         }
   | Cycle_shared.Routes.Later ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = false;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.later req);
+          run = ((fun () -> App.Api.later yuka_req))
         }
   | Cycle_shared.Routes.Clear_feed ->
       Yuka.Server.Generated.Handler
         {
-          rules = rules_0;
+          rules = yuka_rules_0;
           action = true;
           cross_origin = false;
           guards = [];
-          run = (fun () -> App.Api.clear req);
+          run = ((fun () -> App.Api.clear yuka_req))
         }
-
 let app =
-  Yuka.Server.Generated.app ~build:"7f6903338d943f5e346dbd787eca68c9"
-    ~headers:(root_headers)
-    ~prerender:[ "/plain"; "/feed.xml" ]
-    ~pages:[ rules_0; rules_1; rules_2; rules_3; rules_4; rules_5; rules_6; rules_7; rules_9; rules_11; rules_12 ]
-    ~find:Cycle_shared.Routes.find ~resolve ~missing:fallback_0
+  Yuka.Server.Generated.app ~build:"5ce2e339f10e79fee4784a5b52a9fa9d"
+    ~headers:root_headers ~prerender:["/plain"; "/feed.xml"]
+    ~pages:[yuka_rules_0;
+           yuka_rules_1;
+           yuka_rules_2;
+           yuka_rules_3;
+           yuka_rules_4;
+           yuka_rules_5;
+           yuka_rules_6;
+           yuka_rules_7;
+           yuka_rules_9;
+           yuka_rules_11;
+           yuka_rules_12] ~find:Cycle_shared.Routes.find ~resolve
+    ~missing:yuka_fallback_0

@@ -1,0 +1,4 @@
+(library
+ (name one_page)
+ (modes native melange)
+ (libraries yuka))

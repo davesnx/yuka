@@ -1,16 +1,19 @@
-open Platform
-
 type t = Types.event
 
-let target_value e = !platform.target_value e
-let target_checked e = !platform.target_checked e
-let key e = !platform.key e
-let meta_key e = !platform.meta_key e
-let ctrl_key e = !platform.ctrl_key e
-let prevent_default e = !platform.prevent_default e
-let stop_propagation e = !platform.stop_propagation e
-let target_tag e = !platform.target_tag e
-let shift_key e = !platform.shift_key e
-let alt_key e = !platform.alt_key e
-let client_x e = !platform.client_x e
-let client_y e = !platform.client_y e
+let target e = Host.target_element (Web.DOM.Event.target e)
+let target_value e = Web.DOM.HTMLInputElement.value (target e)
+let target_checked e = Web.DOM.HTMLInputElement.checked (target e)
+let key e = Web.DOM.KeyboardEvent.key e
+let meta_key e = Web.DOM.MouseEvent.metaKey e
+let ctrl_key e = Web.DOM.MouseEvent.ctrlKey e
+let prevent_default e = Web.DOM.Event.preventDefault e
+
+let stop_propagation e =
+  Host.set_flag e Platform.stopped_key true;
+  Web.DOM.Event.stopPropagation e
+
+let target_tag e = Web.DOM.Element.localName (target e)
+let shift_key e = Web.DOM.MouseEvent.shiftKey e
+let alt_key e = Web.DOM.MouseEvent.altKey e
+let client_x e = Web.DOM.MouseEvent.clientX e
+let client_y e = Web.DOM.MouseEvent.clientY e

@@ -88,27 +88,6 @@ type backend = ..
     | Dynamic of string * (unit -> string option)
     | Handler of string * (event -> unit)
 
-
-  type platform = {
-    target_value : event -> string;
-    target_checked : event -> bool;
-    key : event -> string;
-    meta_key : event -> bool;
-    ctrl_key : event -> bool;
-    prevent_default : event -> unit;
-    on_window : string -> (event -> unit) -> unit -> unit;
-    stop_propagation : event -> unit;
-    target_tag : event -> string;
-    shift_key : event -> bool;
-    alt_key : event -> bool;
-    client_x : event -> float;
-    client_y : event -> float;
-    navigate : replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit;
-    refresh : unit -> unit;
-    focus : string -> unit;
-    scroll_into_view : string -> unit;
-  }
-
   type router = {
     boot : bool * (unit -> unit) -> unit;
     navigate : replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit;

@@ -1,30 +1,18 @@
 type island = { name : string; path : string }
 
 let fail = Cli.fail
-let find_from = Source_text.find_from
-let code_only = Source_text.code_only
+let read_file path = In_channel.with_open_bin path In_channel.input_all
 
-let read_file path =
-  let ic = open_in_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_in ic)
-    (fun () -> really_input_string ic (in_channel_length ic))
-
-let is_ident_char = Source_text.is_ident_char
-
-let has_island src =
-  let code = code_only src in
-  let n = String.length code in
-  let rec go keyword i =
-    let k = String.length keyword in
-    match find_from ~sub:keyword code i with
-    | None -> false
-    | Some p ->
-        let at_line_start = p = 0 || code.[p - 1] = '\n' in
-        let whole = p + k >= n || not (is_ident_char code.[p + k] || code.[p + k] = '.') in
-        (at_line_start && whole) || go keyword (p + k)
-  in
-  go "let[@client]" 0 || go "let[@yuka.client]" 0
+let rec has_island : Source_text.token list -> bool = function
+  | { token = LET; line_start = true } :: { token = LBRACKETAT; _ } :: rest | { token = LBRACKETATAT; _ } :: rest -> (
+      match rest with
+      | { token = LIDENT "client"; _ } :: { token = RBRACKET; _ } :: _
+      | { token = LIDENT "yuka"; _ } :: { token = DOT; _ } :: { token = LIDENT "client"; _ } :: { token = RBRACKET; _ } :: _
+        ->
+          true
+      | rest -> has_island rest)
+  | _ :: rest -> has_island rest
+  | [] -> false
 
 type sexp = Atom of string | List of sexp list
 
@@ -37,10 +25,13 @@ let sexps path text =
       match text.[i] with
       | ' ' | '\t' | '\n' | '\r' -> skip (i + 1)
       | ';' -> ( match String.index_from_opt text i '\n' with Some j -> skip j | None -> n)
-      | '#' when i + 1 < n && text.[i + 1] = '|' -> (
-          match find_from ~sub:"|#" text (i + 2) with
-          | Some j -> skip (j + 2)
-          | None -> fail "%s: a #| comment has no end" path)
+      | '#' when i + 1 < n && text.[i + 1] = '|' ->
+          let rec close j =
+            if j + 1 >= n then fail "%s: a #| comment has no end" path
+            else if text.[j] = '|' && text.[j + 1] = '#' then j + 2
+            else close (j + 1)
+          in
+          skip (close (i + 2))
       | '#' when i + 1 < n && text.[i + 1] = ';' -> skip (snd (one (skip (i + 2))))
       | _ -> i
   and one i =
@@ -134,7 +125,7 @@ let read_dune dir =
       let library =
         match (field "name" fields, field "public_name" fields) with
         | Some [ Atom name ], _ -> name
-        | None, Some [ Atom name ] when name <> "" && String.for_all (fun c -> is_ident_char c && c <> '\'') name -> name
+        | None, Some [ Atom name ] when name <> "" && String.for_all (function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' -> true | _ -> false) name -> name
         | None, Some [ Atom name ] ->
             fail "%s: the library has no (name ...), and its public_name %s is not a library name" path name
         | _ -> fail "%s: the library has no (name ...)" path
@@ -176,7 +167,7 @@ let scan dir =
   in
   List.filter_map
     (fun f ->
-      if not (has_island (read_file f)) then None
+      if not (has_island (Source_text.tokens f (read_file f))) then None
       else
         let name = String.capitalize_ascii library ^ "." ^ String.capitalize_ascii (stem f) in
         let path = Filename.concat (Filename.dirname f) (stem f) ^ ".js" in

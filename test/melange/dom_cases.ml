@@ -741,7 +741,7 @@ let stop_propagation_and_tag () =
 
 let modifier_event : unit -> node =
   [%mel.raw
-    "function () { return new window.MouseEvent('click', { bubbles: true, shiftKey: true, altKey: false, clientX: 12, clientY: 34 }) }"]
+    "function () { return new window.MouseEvent('click', { bubbles: true, shiftKey: true, altKey: false, clientX: 12.5, clientY: 34 }) }"]
 
 let active_id : unit -> string =
   [%mel.raw "function () { return document.activeElement ? document.activeElement.id : '' }"]
@@ -769,7 +769,7 @@ let modifiers () =
           [])
   in
   dispatch (query c "button") (modifier_event ());
-  check "shift, alt and position" "truefalse 12,34" !seen;
+  check "shift, alt and position" "truefalse 12.5,34" !seen;
   click (query c "button");
   check "plain click" "falsefalse 0,0" !seen;
   dispose ()
@@ -1621,7 +1621,7 @@ let css_loading_fill () =
     p
   in
   ignore
-    (Private.stream ~sleep:never ~write (fun () ->
+    (One_page.stream ~sleep:never ~write (fun () ->
          div []
            [ Await.make ~async:a ~loading:(use_css x (span [ text "L" ]))
                ~children:(fun n -> use_css x (span [ text (ints n) ]))

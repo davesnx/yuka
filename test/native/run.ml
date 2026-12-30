@@ -73,19 +73,17 @@ let value_script id json =
     "<script type=\"application/json\" data-yuka-async=\"%s\">%s</script>" id
     json
 
-let stream ?head ?early ?import_map ?timeout ?(sleep = never_sleep) ?title
-    ?styles ?scripts build write =
-  Yuka.Private.stream ?head ?early ?import_map ?timeout ?title ?styles ?scripts
-    ~sleep ~write build
+let stream ?config ?(sleep = never_sleep) ?title build write = One_page.stream ?config ?title ~sleep ~write build
 
-let document ?head ?early ?import_map ?title ?styles ?scripts build =
-  let b = Buffer.create 256 in
-  let write text =
-    Buffer.add_string b text;
-    Async.return ()
-  in
-  ignore (Yuka.Private.stream ?head ?early ?import_map ?title ?styles ?scripts ~sleep:never_sleep ~write build);
-  Buffer.contents b
+let document ?config ?title build =
+  let write, chunks = recorder () in
+  get (stream ?config ?title build write);
+  String.concat "" (chunks ())
+
+let modules ?(packages = []) manifest =
+  Result.get_ok (Server.modules ~dir:"js" ~entry:"m.js" ~manifest ~packages ~digest:"d")
+
+let entry_script = "<script type=\"module\" async src=\"/_yuka/app/m.js\"></script>"
 
 let memo_released () =
   let shared = Yuka.State.make 1 in
@@ -223,11 +221,11 @@ let page_cases =
   let open Alcotest in
   let page () =
     let html =
-      document ~title:"A & B" ~styles:[ "/a.css" ] ~scripts:[ "/m.js" ]
+      document ~title:"A & B" ~config:(Server.config ~styles:[ "/a.css" ] ())
         (fun () -> Yuka.element "p" [] [ Yuka.text "hi" ])
     in
     check string "document"
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>A &amp; B</title><link rel=\"stylesheet\" href=\"/a.css\"><script type=\"module\" src=\"/m.js\"></script></head><body><p>hi</p></body></html>"
+      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>A &amp; B</title><meta name=\"yuka-build\" content=\"b\"><meta name=\"yuka-prefetch\" content=\"off\"><link rel=\"stylesheet\" href=\"/a.css\"></head><body><p>hi</p></body></html>"
       html
   in
   let to_string () =
@@ -265,9 +263,9 @@ let page_cases =
   let respond () =
     let write, chunks = recorder () in
     get
-      (Yuka.Private.stream ~sleep:never_sleep ~write (fun () -> Yuka.text "x"));
+      (One_page.stream ~sleep:never_sleep ~write (fun () -> Yuka.text "x"));
     check string "body"
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title></title></head><body>x</body></html>"
+      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title></title><meta name=\"yuka-build\" content=\"b\"><meta name=\"yuka-prefetch\" content=\"off\"></head><body>x</body></html>"
       (String.concat "" (chunks ()))
   in
   let component_effect () =
@@ -332,7 +330,7 @@ let headers ?(content_type = json_type) ?(origin = Some "https://x.test") ?(host
   | _ -> None
 
 let post ?content_type ?origin ?host ?fetch_site name body =
-  get (Yuka.Private.handle_action ~name ~header:(headers ?content_type ?origin ?host ?fetch_site ()) ~body)
+  get (One_page.action ~name ~header:(headers ?content_type ?origin ?host ?fetch_site ()) ~body)
 
 let logged f =
   let messages = ref [] in
@@ -502,7 +500,8 @@ let stream_cases =
     get p;
     check list_of "chunks"
       [ "<!--[s1-->Lo<!--]-->" ^ failed_template "s1" "";
-        failed_template "s2" "" ^ fill "s1" "<p>1<!--[s2-->Li<!--]--></p>";
+        failed_template "s2" "";
+        fill "s1" "<p>1<!--[s2-->Li<!--]--></p>";
         fill "s2" "i2";
         "</body></html>" ]
       (List.tl (chunks ()))
@@ -699,7 +698,7 @@ let stream_cases =
     let a, resolve, _ = Async.make () in
     let write, chunks = recorder () in
     let p =
-      Yuka.Private.stream ~sleep:never_sleep ~write (fun () -> text_await a "a")
+      One_page.stream ~sleep:never_sleep ~write (fun () -> text_await a "a")
     in
     resolve 1;
     get p;
@@ -749,10 +748,13 @@ let stream_cases =
       else Async.return ()
     in
     let a, resolve, _ = Async.make () in
-    let p = stream (fun () -> text_await a "a") write in
-    resolve 1;
-    check bool "the result fails although the last write works" true
-      (match Async.status p with Async.Failed _ -> true | _ -> false)
+    let (), messages =
+      logged (fun () ->
+          let p = stream (fun () -> text_await a "a") write in
+          resolve 1;
+          get p)
+    in
+    check list_of "the failure is logged although the last write works" [ "socket closed" ] messages
   in
   [ test_case "shell then fills in settle order" `Quick shell_and_order;
     test_case "settled value is inline" `Quick settled_inline;
@@ -768,19 +770,18 @@ let stream_cases =
     test_case "Codec.async decode" `Quick codec_async;
     test_case "respond streams" `Quick respond_streams;
     test_case "writes are sequenced" `Quick write_order;
-    test_case "a failed write fails the stream" `Quick write_failure ]
+    test_case "a failed write ends the stream and is logged" `Quick write_failure ]
 
 let page_extra_cases =
   let open Alcotest in
   let page_head () =
-    let html =
-      document ~head:"<meta name=\"x\" content=\"y\">"
-        ~import_map:[ ("yuka/", "/js/node_modules/yuka/"); ("m<", "/m") ]
-        ~title:"T" ~styles:[ "/a.css" ] ~scripts:[ "/m.js" ]
-        (fun () -> Yuka.text "x")
+    let config =
+      Server.config ~head:"<meta name=\"x\" content=\"y\">" ~styles:[ "/a.css" ]
+        ~assets:(modules ~packages:[ "yuka"; "m<" ] "{}") ()
     in
+    let html = document ~title:"T" ~config (fun () -> Yuka.text "x") in
     check string "head content"
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>T</title><script type=\"importmap\">{\"imports\":{\"yuka/\":\"/js/node_modules/yuka/\",\"m\\u003c\":\"/m\"}}</script><meta name=\"x\" content=\"y\"><link rel=\"stylesheet\" href=\"/a.css\"><script type=\"module\" src=\"/m.js\"></script></head><body>x</body></html>"
+      ("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>T</title><script type=\"importmap\">{\"imports\":{\"yuka/\":\"/_yuka/app/node_modules/yuka/\",\"m\\u003c/\":\"/_yuka/app/node_modules/m\\u003c/\"}}</script><meta name=\"yuka-build\" content=\"" ^ One_page.build_id config ^ "\"><meta name=\"yuka-prefetch\" content=\"off\"><meta name=\"x\" content=\"y\"><link rel=\"stylesheet\" href=\"/a.css\"></head><body>x</body></html>")
       html
   in
   let no_import_map () =
@@ -791,14 +792,14 @@ let page_extra_cases =
     let write, chunks = recorder () in
     let a, resolve, _ = Async.make () in
     let p =
-      stream ~head:"<b></b>" ~import_map:[ ("p/", "/p/") ]
-        ~scripts:[ "/m.js" ]
-        (fun () -> text_await a "a")
+      stream
+        ~config:(Server.config ~head:"<b></b>" ~assets:(modules ~packages:[ "p" ] "{}") ())
+        (fun () -> Yuka.fragment [ island (Async.return 1); text_await a "a" ])
         write
     in
     resolve 1;
     get p;
-    let head = List.hd (chunks ()) in
+    let head = String.concat "" (chunks ()) in
     let index part =
       let n = String.length part in
       let rec at i =
@@ -818,12 +819,12 @@ let page_extra_cases =
   let respond_head () =
     let write, chunks = recorder () in
     get
-      (Yuka.Private.stream ~head:"<i></i>" ~import_map:[ ("p/", "/p/") ]
+      (One_page.stream ~config:(Server.config ~head:"<i></i>" ~assets:(modules ~packages:[ "p" ] "{}") ())
          ~sleep:never_sleep ~write
          (fun () -> Yuka.text "x"));
     let body = String.concat "" (chunks ()) in
     check bool "head and map" true
-      (contains body "<i></i>" && contains body "\"p/\":\"/p/\"")
+      (contains body "<i></i>" && contains body "\"p/\":\"/_yuka/app/node_modules/p/\"")
   in
   let map_of_packages () =
     check
@@ -861,7 +862,7 @@ let reject_cases =
   in
   let after_a_wait () =
     let waiting =
-      Yuka.Private.handle_action ~name:"rejecting_late" ~header:(headers ()) ~body:"1"
+      One_page.action ~name:"rejecting_late" ~header:(headers ()) ~body:"1"
     in
     check bool "pending" true (is_pending waiting);
     late_open ();
@@ -930,7 +931,7 @@ let timeout_cases =
     let sleep, fire, requested = manual_sleep () in
     let write, chunks = recorder () in
     let p =
-      stream ~timeout:0.05 ~sleep
+      stream ~config:(Server.config ~timeout:0.05 ()) ~sleep
         (fun () ->
           let prop = island b in
           Yuka.fragment
@@ -979,7 +980,8 @@ let timeout_cases =
     get p;
     check list_of "inner times out too"
       [ "<!--[s1-->Lo<!--]-->" ^ failed_template "s1" "";
-        failed_template "s2" "" ^ fill "s1" "<!--[s2-->Li<!--]-->";
+        failed_template "s2" "";
+        fill "s1" "<!--[s2-->Li<!--]-->";
         fill "s2" "";
         "</body></html>" ]
       (List.tl (chunks ()))
@@ -1003,7 +1005,8 @@ let timeout_cases =
     get p;
     check list_of "await in the failed element is timed out too"
       [ "<!--[s1-->Lo<!--]-->" ^ failed_template "s1" "<!--[s2-->Li<!--]-->";
-        failed_template "s3" "" ^ fill "s1" "<!--[s3-->Li<!--]-->";
+        failed_template "s3" "";
+        fill "s1" "<!--[s3-->Li<!--]-->";
         fill "s3" "";
         "</body></html>" ]
       (List.tl (chunks ()))
@@ -1040,8 +1043,7 @@ let timeout_cases =
 
 let settled_cases =
   let open Alcotest in
-  let render ?timeout ?(sleep = never_sleep) build =
-    Yuka.Private.settled ?timeout ~sleep build
+  let render ?(sleep = never_sleep) build = One_page.settled ~sleep build
   in
   let simple () =
     let a, resolve_a, _ = Async.make () in
@@ -1179,23 +1181,15 @@ let navigation_cases =
       (browser_only (fun () -> Yuka.render ~islands:(Yuka.runtime_registry []) ()))
   in
   let early_head () =
-    let html = document ~early:true ~scripts:[ "/a.js"; "/b.js" ] (fun () -> Yuka.text "x") in
-    check bool "async module scripts" true
-      (contains html
-         "<script type=\"module\" async src=\"/a.js\"></script><script type=\"module\" async src=\"/b.js\"></script>");
-    check bool "not async by default" true
-      (contains
-         (document ~scripts:[ "/a.js" ] (fun () -> Yuka.text "x"))
-         "<script type=\"module\" src=\"/a.js\"></script>");
-    check bool "early false" false
-      (contains
-         (document ~early:false ~scripts:[ "/a.js" ] (fun () -> Yuka.text "x"))
-         "async");
+    let config = Server.config ~assets:(modules "{}") () in
+    check bool "async module script before the first island" true
+      (contains (document ~config (fun () -> island (Async.return 1))) (entry_script ^ "<yuka-island"));
+    check bool "no script without an island" false
+      (contains (document ~config (fun () -> Yuka.text "x")) "<script");
+    let a, _, _ = Async.make () in
     let write, chunks = recorder () in
-    get (stream ~early:true ~scripts:[ "/a.js" ] (fun () -> Yuka.text "x") write);
-    check bool "stream head" true
-      (contains (List.hd (chunks ()))
-         "<script type=\"module\" async src=\"/a.js\"></script>");
+    ignore (stream ~config (fun () -> island a) write);
+    check bool "in the shell of a stream" true (contains (List.nth (chunks ()) 1) entry_script)
   in
   let build () =
     let a, resolve, _ = Async.make () in
@@ -1209,7 +1203,7 @@ let navigation_cases =
   in
   let navigation () =
     let view, release = build () in
-    let p = Yuka.Private.settled ~sleep:never_sleep view in
+    let p = One_page.settled ~sleep:never_sleep view in
     check bool "waits for the values" true (is_pending p);
     release ();
     let body = get p in
@@ -1223,7 +1217,7 @@ let navigation_cases =
   let normal_request () =
     let view, release = build () in
     let write, chunks = recorder () in
-    let p = Yuka.Private.stream ~sleep:never_sleep ~write view in
+    let p = One_page.stream ~sleep:never_sleep ~write view in
     release ();
     get p;
     check bool "streamed with fills" true
@@ -1234,7 +1228,7 @@ let navigation_cases =
     let never, _, _ = Async.make () in
     let sleep, fire, requested = manual_sleep () in
     let p =
-      Yuka.Private.settled ~timeout:0.05 ~sleep (fun () ->
+      One_page.settled ~config:(Server.config ~timeout:0.05 ()) ~sleep (fun () ->
           text_await ~failed:(fun m -> Yuka.text ("E:" ^ m)) never "a")
     in
     check (list (float 0.)) "the given timeout is used" [ 0.05 ] (requested ());
@@ -1332,7 +1326,7 @@ let loading_cases =
   let isl ?start name =
     Yuka.runtime_island ?start ~name ~props:(`Int 1) (fun () -> Yuka.text "")
   in
-  let link url = Printf.sprintf "<link rel=\"modulepreload\" href=\"%s\">" url in
+  let link url = Printf.sprintf "<link rel=\"modulepreload\" href=\"/_yuka/app%s\">" url in
   let count text part =
     let n = String.length part in
     let rec go i acc =
@@ -1341,10 +1335,13 @@ let loading_cases =
     in
     go 0 0
   in
-  let preload name = [ "/js/" ^ name ^ ".js" ] in
-  let shell ?preload build =
+  let with_manifest manifest = Server.config ~assets:(modules manifest) () in
+  let config =
+    with_manifest {|{"Counter":"js/Counter.js","Related":"js/Related.js","Outer":"js/Outer.js","Inner":"js/Inner.js"}|}
+  in
+  let shell ?config build =
     let write, chunks = recorder () in
-    get (Yuka.Private.stream ?preload ~sleep:never_sleep ~write build);
+    get (One_page.stream ?config ~sleep:never_sleep ~write build);
     List.nth (chunks ()) 1
   in
   let data_start () =
@@ -1359,7 +1356,7 @@ let loading_cases =
   in
   let once () =
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.fragment [ isl "Counter"; isl ~start:`Visible "Counter"; isl "Related" ])
     in
     check int "Counter once" 1 (count out (link "/js/Counter.js"));
@@ -1368,10 +1365,10 @@ let loading_cases =
       (contains out (link "/js/Counter.js" ^ "<yuka-island data-name=\"Counter\""))
   in
   let lazy_none () =
-    let out = shell ~preload (fun () -> isl ~start:(`Lazy `Idle) "Counter") in
+    let out = shell ~config (fun () -> isl ~start:(`Lazy `Idle) "Counter") in
     check bool "no link" false (contains out "modulepreload");
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.fragment [ isl ~start:(`Lazy `Visible) "Counter"; isl "Counter" ])
     in
     check int "a later non-lazy use gets the link" 1
@@ -1381,7 +1378,7 @@ let loading_cases =
     let saved = fun _ m -> prerr_endline m in
     Yuka.Server.set_default_log (fun _ _ -> ());
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.fragment
             [ Yuka.Catch.make
                 ~fallback:(fun ~error:_ ~reset:_ -> Yuka.text "f")
@@ -1400,12 +1397,12 @@ let loading_cases =
       (contains (shell (fun () -> isl "Counter")) "modulepreload")
   in
   let none_result () =
-    let out = shell ~preload:(fun _ -> []) (fun () -> isl "Counter") in
+    let out = shell ~config:(with_manifest "{}") (fun () -> isl "Counter") in
     check bool "no url, no link" false (contains out "modulepreload")
   in
   let escaped () =
     let out =
-      shell ~preload:(fun _ -> [ "/a\"b&c.js" ]) (fun () -> isl "Counter")
+      shell ~config:(with_manifest {|{"Counter":"a\"b&c.js"}|}) (fun () -> isl "Counter")
     in
     check bool "escaped" true (contains out (link "/a&quot;b&amp;c.js"))
   in
@@ -1413,7 +1410,7 @@ let loading_cases =
     let a, resolve, _ = Async.make () in
     let write, chunks = recorder () in
     let p =
-      Yuka.Private.stream ~preload ~sleep:never_sleep ~write (fun () ->
+      One_page.stream ~config ~sleep:never_sleep ~write (fun () ->
           Yuka.fragment
             [ isl "Counter";
               Yuka.Await.make ~async:a ~loading:Yuka.empty
@@ -1431,7 +1428,7 @@ let loading_cases =
   in
   let respond_navigating () =
     check int "link in the settled body" 1
-      (count (get (Yuka.Private.settled ~preload ~sleep:never_sleep (fun () -> isl "Counter"))) (link "/js/Counter.js"))
+      (count (get (One_page.settled ~config ~sleep:never_sleep (fun () -> isl "Counter"))) (link "/js/Counter.js"))
   in
   let outer_open = "<yuka-island data-name=\"Outer\"" in
   let between out =
@@ -1454,7 +1451,7 @@ let loading_cases =
   in
   let nested_in_render () =
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           outer_with (fun () ->
               Yuka.Private.element
                 (Yuka.Private.node (isl "Inner"))))
@@ -1470,7 +1467,7 @@ let loading_cases =
   in
   let nested_in_slot () =
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.runtime_island ~name:"Outer" ~props:(`Int 1) (fun () -> Yuka.runtime_slot (Some (isl "Inner"))))
     in
     let inside, after = between out in
@@ -1482,7 +1479,7 @@ let loading_cases =
     let saved = fun _ m -> prerr_endline m in
     Yuka.Server.set_default_log (fun _ _ -> ());
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           outer_with (fun () ->
               Yuka.Catch.make
                 ~fallback:(fun ~error:_ ~reset:_ -> Yuka.text "f")
@@ -1497,7 +1494,7 @@ let loading_cases =
   in
   let nested_dedup () =
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.fragment
             [ outer_with (fun () ->
                   Yuka.Private.element (Yuka.Private.node (isl "Inner")));
@@ -1509,7 +1506,7 @@ let loading_cases =
     let a, resolve, _ = Async.make () in
     let write, chunks = recorder () in
     let p =
-      Yuka.Private.stream ~preload ~sleep:never_sleep ~write (fun () ->
+      One_page.stream ~config ~sleep:never_sleep ~write (fun () ->
           Yuka.runtime_island ~name:"Outer" ~props:(`Int 1) (fun () ->
               Yuka.Private.element
                 (Yuka.Private.node
@@ -1537,7 +1534,7 @@ let loading_cases =
   in
   let manifest = {|{"Demo_shared.Counter":"./islands/counter.js","Demo_shared.Related":"demo/shared/related.js"}|} in
   let urls () =
-    let f = Result.get_ok (Yuka.Private.preload_urls ~manifest ~base:"/assets/" ()) in
+    let f = Result.get_ok (Yuka.Private.module_preload ~manifest ~base:"/assets/") in
     check (list string) "leading ./ removed" [ "/assets/islands/counter.js" ]
       (f "Demo_shared.Counter");
     check (list string) "plain path" [ "/assets/demo/shared/related.js" ]
@@ -1548,11 +1545,11 @@ let loading_cases =
     {|{"inputs":{},"outputs":{"dist/counter-3F2A.js":{"entryPoint":"islands/counter.js","bytes":10},"dist/chunk-X.js":{"bytes":5},"dist/related-9.js":{"entryPoint":"app/demo/shared/related.js"}}}|}
   in
   let urls_metafile () =
-    let f = Result.get_ok (Yuka.Private.preload_urls ~manifest ~base:"/" ~metafile ()) in
+    let f = Result.get_ok (Yuka.Private.bundle_preload ~manifest ~base:"/" ~metafile ~entry:"") in
     check (list string) "exact" [ "/dist/counter-3F2A.js" ] (f "Demo_shared.Counter");
     check (list string) "suffix only is no match" [] (f "Demo_shared.Related");
     let g =
-      Result.get_ok (Yuka.Private.preload_urls ~manifest:{|{"Other":"other.js"}|} ~base:"/" ~metafile ())
+      Result.get_ok (Yuka.Private.bundle_preload ~manifest:{|{"Other":"other.js"}|} ~base:"/" ~metafile ~entry:"")
     in
     check (list string) "no output" [] (g "Other")
   in
@@ -1560,7 +1557,7 @@ let loading_cases =
     let metafile =
       {|{"outputs":{"o/long.js":{"entryPoint":"x/islands/counter.js"},"o/exact.js":{"entryPoint":"./islands/counter.js"}}}|}
     in
-    let f = Result.get_ok (Yuka.Private.preload_urls ~manifest ~base:"" ~metafile ()) in
+    let f = Result.get_ok (Yuka.Private.bundle_preload ~manifest ~base:"" ~metafile ~entry:"") in
     check (list string) "exact first" [ "o/exact.js" ] (f "Demo_shared.Counter")
   in
   let chain_metafile =
@@ -1578,18 +1575,19 @@ let loading_cases =
   in
   let chain_manifest = {|{"A":"islands/a.js","Other":"islands/other.js","Lazy":"islands/lazy.js"}|} in
   let urls_static_imports () =
-    let f = Result.get_ok (Yuka.Private.preload_urls ~manifest:chain_manifest ~base:"/" ~metafile:chain_metafile ~entry:"b/main.js" ()) in
+    let f = Result.get_ok (Yuka.Private.bundle_preload ~manifest:chain_manifest ~base:"/" ~metafile:chain_metafile ~entry:"b/main.js") in
     check (list string) "the island, its static closure, then the rest of the entry closure"
       [ "/b/a-1.js"; "/b/chunk-A.js"; "/b/chunk-B.js"; "/b/chunk-C.js"; "/b/chunk-E.js" ]
       (f "A");
-    let g = Result.get_ok (Yuka.Private.preload_urls ~manifest:chain_manifest ~base:"/" ~metafile:chain_metafile ()) in
+    let g = Result.get_ok (Yuka.Private.bundle_preload ~manifest:chain_manifest ~base:"/" ~metafile:chain_metafile ~entry:"") in
     check (list string) "without an entry" [ "/b/a-1.js"; "/b/chunk-A.js"; "/b/chunk-B.js"; "/b/chunk-C.js" ]
       (g "A")
   in
   let static_imports_on_page () =
-    let preload = Result.get_ok (Yuka.Private.preload_urls ~manifest:chain_manifest ~base:"/" ~metafile:chain_metafile ~entry:"b/main.js" ()) in
+    let assets = Result.get_ok (Server.bundle ~dir:"js" ~entry:"b/main.js" ~manifest:chain_manifest ~metafile:chain_metafile) in
+    let config = Server.config ~assets () in
     let out =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.fragment [ isl ~start:(`Lazy `Idle) "Lazy"; isl "A"; isl "Other"; isl ~start:`Visible "A" ])
     in
     List.iter
@@ -1597,24 +1595,24 @@ let loading_cases =
       [ "/b/a-1.js"; "/b/chunk-A.js"; "/b/chunk-B.js"; "/b/chunk-C.js"; "/b/chunk-E.js"; "/b/other-1.js" ];
     List.iter
       (fun file -> check bool (file ^ " not preloaded") false (contains out file))
-      [ "/b/main.js"; "/b/dyn-1.js"; "/b/lazy-1.js"; "/b/chunk-L.js" ]
+      [ link "/b/main.js"; "/b/dyn-1.js"; "/b/lazy-1.js"; "/b/chunk-L.js" ]
   in
   let urls_bad () =
     let error = function Ok _ -> Alcotest.fail "accepted" | Error m -> m in
     let starts prefix m = check bool m true (String.starts_with ~prefix m) in
-    starts "Yuka.Server.modules: bad manifest JSON: " (error (Yuka.Private.preload_urls ~manifest:"{" ~base:"" ()));
+    starts "Yuka.Server.modules: bad manifest JSON: " (error (Yuka.Private.module_preload ~manifest:"{" ~base:""));
     check string "manifest not an object" "Yuka.Server.modules: manifest is not an object"
-      (error (Yuka.Private.preload_urls ~manifest:"[]" ~base:"" ()));
-    starts "Yuka.Server.modules: bad metafile JSON: "
-      (error (Yuka.Private.preload_urls ~manifest ~base:"" ~metafile:"x" ()));
-    check string "metafile without outputs" "Yuka.Server.modules: metafile has no outputs object"
-      (error (Yuka.Private.preload_urls ~manifest ~base:"" ~metafile:"{}" ()))
+      (error (Yuka.Private.module_preload ~manifest:"[]" ~base:""));
+    starts "Yuka.Server.bundle: bad metafile JSON: "
+      (error (Yuka.Private.bundle_preload ~manifest ~base:"" ~metafile:"x" ~entry:""));
+    check string "metafile without outputs" "Yuka.Server.bundle: metafile has no outputs object"
+      (error (Yuka.Private.bundle_preload ~manifest ~base:"" ~metafile:"{}" ~entry:""))
   in
   [ test_case "data-start from the trigger" `Quick data_start;
     test_case "preload once per island name" `Quick once;
     test_case "a dropped island in a Catch keeps the preload link" `Quick catch_keeps_link;
     test_case "no preload for lazy" `Quick lazy_none;
-    test_case "no preload without the function" `Quick no_function;
+    test_case "no preload without assets" `Quick no_function;
     test_case "no preload without a url" `Quick none_result;
     test_case "preload url is escaped" `Quick escaped;
     test_case "preload in a streamed part" `Quick streamed;
@@ -1624,11 +1622,11 @@ let loading_cases =
     test_case "no queued link for an island dropped by a Catch" `Quick nested_in_failed_catch;
     test_case "no preload in a fill inside an island" `Quick await_in_island;
     test_case "preload when navigating" `Quick respond_navigating;
-    test_case "preload_urls without metafile" `Quick urls;
-    test_case "preload_urls with metafile" `Quick urls_metafile;
-    test_case "preload_urls matches only equal paths" `Quick urls_exact_wins;
-    test_case "preload_urls bad input" `Quick urls_bad;
-    test_case "preload_urls follows static imports" `Quick urls_static_imports;
+    test_case "module_preload" `Quick urls;
+    test_case "bundle_preload with metafile" `Quick urls_metafile;
+    test_case "bundle_preload matches only equal paths" `Quick urls_exact_wins;
+    test_case "bundle_preload bad input" `Quick urls_bad;
+    test_case "bundle_preload follows static imports" `Quick urls_static_imports;
     test_case "preload the static imports of the islands and the entry" `Quick static_imports_on_page ]
 
 let css_cases =
@@ -1645,9 +1643,9 @@ let css_cases =
     in
     go 0 0
   in
-  let shell ?preload build =
+  let shell ?config build =
     let write, chunks = recorder () in
-    let p = Yuka.Private.stream ?preload ~sleep:never_sleep ~write build in
+    let p = One_page.stream ?config ~sleep:never_sleep ~write build in
     (p, chunks)
   in
   let first_use () =
@@ -1677,9 +1675,9 @@ let css_cases =
     let isl name content =
       Yuka.runtime_island ~name ~props:`Null (fun () -> content)
     in
-    let preload name = [ "/js/" ^ name ^ ".js" ] in
+    let config = Server.config ~assets:(modules {|{"Counter":"js/Counter.js"}|}) () in
     let p, chunks =
-      shell ~preload (fun () ->
+      shell ~config (fun () ->
           Yuka.fragment
             [ isl "Counter"
                 (Yuka.use_css x (Yuka.element "div" [] [ span "a"; Yuka.use_css y (span "b") ]));
@@ -1689,7 +1687,7 @@ let css_cases =
     let out = List.nth (chunks ()) 1 in
     check bool "the sheets of Counter before Counter, after its modulepreload" true
       (contains out
-         ("<link rel=\"modulepreload\" href=\"/js/Counter.js\">" ^ link "x" ^ link "y"
+         ("<link rel=\"modulepreload\" href=\"/_yuka/app/js/Counter.js\">" ^ link "x" ^ link "y"
         ^ "<yuka-island data-name=\"Counter\""));
     check int "x once" 1 (count out "x.css");
     check int "y once" 1 (count out "y.css");

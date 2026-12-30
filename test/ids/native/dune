@@ -1,7 +1,7 @@
 (executable
  (name page)
  (modules page)
- (libraries ids_cases yuka))
+ (libraries ids_cases one_page yuka))
 
 (rule
  (with-stdout-to

@@ -315,3 +315,23 @@ let[@yuka.client] is an island too:
   {
     "Ns.Counter": "./ns/counter.js"
   }
+
+The ppx takes the attribute after the binding too, so it is an island:
+
+  $ mkdir after && printf '(library (name after))\n' > after/dune
+  $ printf 'let make () =\n  ()\n[@@client]\n' > after/short.mlx
+  $ printf 'let make () = () [@@yuka.client]\n' > after/long.mlx
+  $ printf 'let make () = () [@@clientx]\n(* [@@client] *)\n' > after/other.mlx
+  $ yuka islands --manifest --dir after
+  {
+    "After.Long": "./after/long.js",
+    "After.Short": "./after/short.js"
+  }
+
+A file that OCaml cannot read is an error:
+
+  $ mkdir unread && printf '(library (name unread))\n' > unread/dune
+  $ printf 'let x = 1\nlet y = "a\n' > unread/view.mlx
+  $ yuka islands --manifest --dir unread
+  yuka islands: unread/view.mlx: OCaml cannot read line 2
+  [1]

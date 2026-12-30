@@ -1,6 +1,7 @@
 Server output errors point into Routes.ml
 
   $ gen () { cat > Routes.ml; yuka routes --server --shared-module Shared.Routes --source Routes.ml > out.ml; }
+  $ flat () { awk '{ top = /^[^ ]/; $1 = $1; printf "%s%s", (NR == 1 ? "" : top ? "\n" : " "), $0 } END { print "" }' "$@"; }
 
 not_found under a layout that takes a loader result
 
@@ -41,9 +42,9 @@ not_found below a loader but outside data layouts is fine
   >       [ Router.route Issue ~path:"/" ~page:Pages.issue ];
   >   ]
   > EOF
-  $ grep 'not_found =' out.ml
-      not_found = Yuka.Server.Generated.default_not_found;
-              not_found = (fun path -> Pages.missing ~id ~path ());
+  $ flat out.ml | grep -o 'not_found = [^;]*;'
+  not_found = Yuka.Server.Generated.default_not_found;
+  not_found = ((fun yuka_path -> Pages.missing ~id:yuka_arg_id ~path:yuka_path ()));
 
 not_found gets the params of the path of its node and ~path, so no param
 there can be named path
@@ -72,20 +73,12 @@ the param is bound
   >       ];
   >   ]
   > EOF
-  $ grep -c '^let fallback' out.ml
+  $ grep -c '^let yuka_fallback' out.ml
   1
-  $ grep 'let layer_0' out.ml
-        let layer_0 = { Yuka.Server.Generated.key = Stdlib.String.concat "/" [ "L0"; Yuka.Router.encode team ]; wrap = (fun children -> Layouts.team ~team ~children ()) } in
-  $ grep -A 8 'fallback = {' out.ml
-            fallback = {
-              Yuka.Server.Generated.layers =
-                [
-                  layer_0;
-                ];
-              not_found = (fun path -> NF.page ~team ~path ());
-              error = Yuka.Server.Generated.default_error;
-            };
-            load =
+  $ flat out.ml | grep -o 'let yuka_layer_0 = {[^}]*} in'
+  let yuka_layer_0 = { Yuka.Server.Generated.key = (Stdlib.String.concat "/" ["L0"; Yuka.Router.encode yuka_arg_team]); wrap = (fun yuka_children -> Layouts.team ~team:yuka_arg_team ~children:yuka_children ()) } in
+  $ flat out.ml | grep -o 'fallback = {[^}]*}; load ='
+  fallback = { Yuka.Server.Generated.layers = [yuka_layer_0]; not_found = ((fun yuka_path -> NF.page ~team:yuka_arg_team ~path:yuka_path ())); error = Yuka.Server.Generated.default_error }; load =
 
 A method node takes ~search as a route does: the handler gets the search
 fields of the node and of the groups above it, after the path params
@@ -101,9 +94,9 @@ fields of the node and of the groups above it, after the path params
   >       ];
   >   ]
   > EOF
-  $ grep -E 'run =' out.ml
-            run = (fun () -> Handlers.item req ~id ~lang ~q ~page);
-            run = (fun () -> Handlers.save req ~id ~lang);
+  $ flat out.ml | grep -o 'run = [^}]*[^ }]'
+  run = ((fun () -> Handlers.item yuka_req ~id:yuka_arg_id ~lang:yuka_arg_lang ~q:yuka_arg_q ~page:yuka_arg_page))
+  run = ((fun () -> Handlers.save yuka_req ~id:yuka_arg_id ~lang:yuka_arg_lang))
 
   $ gen <<'EOF'
   > Router.make
@@ -142,14 +135,8 @@ skips the origin check
 Each method node on one path is its own route: find gives each one, and
 any other method is Wrong_method with the methods of the path
 
-  $ yuka routes --shared --source Routes.ml | grep -A 6 '| \[ "item" \]'
-    | [ "item" ] -> (
-        match meth with
-        | `GET | `HEAD -> Yuka.Router.Found Item
-        | `PUT -> Yuka.Router.Found Put
-        | `PATCH -> Yuka.Router.Found Patch
-        | `DELETE -> Yuka.Router.Found Delete
-        | _ -> Yuka.Router.Wrong_method [ `GET; `PUT; `PATCH; `DELETE ])
+  $ yuka routes --shared --source Routes.ml | flat | grep -o '"item"::\[\] -> .* _ -> Yuka.Router.Wrong_method \[[^]]*\]'
+  "item"::[] -> (match meth with | `GET | `HEAD -> Yuka.Router.Found Item | `PUT -> Yuka.Router.Found Put | `PATCH -> Yuka.Router.Found Patch | `DELETE -> Yuka.Router.Found Delete | _ -> Yuka.Router.Wrong_method [`GET; `PUT; `PATCH; `DELETE]) | "hook"::[] -> (match meth with | `POST -> Yuka.Router.Found Hook | _ -> Yuka.Router.Wrong_method [`POST]
 
   $ gen <<'EOF'
   > Router.make [ Router.post Hook ~path:"/hook" ~handler:Handlers.hook ~cross_origin:yes ]
@@ -177,8 +164,8 @@ A cache value is read with Yuka.Server opened
   $ gen <<'EOF'
   > Router.make ~cache:(public ~max_age:60 ()) [ Router.route A ~path:"/" ~page:Pages.a ]
   > EOF
-  $ grep 'cache' out.ml
-    Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(public ~max_age:60 ()) [@warning "-33"]) ~prerender:false ()
+  $ flat out.ml | grep 'cache'
+  let yuka_rules_0 = Yuka.Server.Generated.rules ~headers:[] ~cache:((let open Yuka.Server in public ~max_age:60 ())[@warning "-33"]) ~prerender:false ()
 
 Items before the tree go, as written, at the top of the server module; a
 let in ~cache keeps its own value, and a punned label is a short path
@@ -201,12 +188,12 @@ let in ~cache keeps its own value, and a punned label is a short path
   let week = Yuka.Server.public ~max_age:604800 ()
   let security = [ ("x-frame-options", "DENY") ]
   
-  let rules_0 =
-  $ grep -e 'cache' -e 'not_found =' -e 'page =' -e '~headers:(' out.ml
-    Yuka.Server.Generated.rules ~headers:[ security ] ~cache:(Yuka.Server.(week) [@warning "-33"]) ~prerender:false ()
-      not_found = (fun path -> not_found ~path ());
-                       page = about ();
-      ~headers:(security)
+  let yuka_rules_0 =
+  $ flat out.ml | grep -o -e '.*cache.*' -e 'not_found = [^;]*;' -e 'page = [^;]*;' -e '~headers:security ~prerender:\[.*'
+  let yuka_rules_0 = Yuka.Server.Generated.rules ~headers:[security] ~cache:((let open Yuka.Server in week)[@warning "-33"]) ~prerender:false ()
+  not_found = (fun yuka_path -> not_found ~path:yuka_path ());
+  page = (about ());
+  ~headers:security ~prerender:[] ~pages:[yuka_rules_0] ~find:Shared.Routes.find ~resolve ~missing:yuka_fallback_0
 
 The shared module leaves the items out
 
@@ -232,8 +219,8 @@ user's value
   $ head -2 out.ml
   let routes = Pages.about
   
-  $ grep 'page =' out.ml
-                       page = routes ();
+  $ flat out.ml | grep -o 'page = [^;]*;'
+  page = (routes ());
 
 An overlay page gets the arguments of the page; a route without one has None
 
@@ -245,11 +232,11 @@ An overlay page gets the arguments of the page; a route without one has None
   >     Router.route Home ~path:"/" ~page:Pages.home;
   >   ]
   > EOF
-  $ grep -e 'page =' -e 'overlay =' out.ml
-                       page = Pages.issue ~id ~tab ~issue ();
-                       overlay = Some (Pages.issue_dialog ~id ~tab ~issue ());
-                       page = Pages.home ();
-                       overlay = None;
+  $ flat out.ml | grep -o -e 'page = [^;]*;' -e 'overlay = [^}]*[^ }]'
+  page = (Pages.issue ~id:yuka_arg_id ~tab:yuka_arg_tab ~issue:yuka_arg_issue ());
+  overlay = (Some (Pages.issue_dialog ~id:yuka_arg_id ~tab:yuka_arg_tab ~issue:yuka_arg_issue ()))
+  page = (Pages.home ());
+  overlay = None
 
   $ gen <<'EOF'
   > Router.make
@@ -258,11 +245,11 @@ An overlay page gets the arguments of the page; a route without one has None
   >       [ Router.route Issue ~path:"/" ~page:Pages.issue ?overlay:issue ];
   >   ]
   > EOF
-  File "Routes.ml", line 4, characters 64-69:
-  Error: ?overlay:issue is hidden by the param, search field or loader result issue of the route Issue; write it with its module path
-  [1]
+  $ flat out.ml | grep -o 'overlay = [^}]*[^ }]'
+  overlay = (Some (issue ~id:yuka_arg_id ~issue:yuka_arg_issue ()))
 
-A short attachment that the generated code would hide
+A short attachment can have the name of a param, a search field, a loader
+result or an argument: the names of the generated code start with yuka_
 
   $ gen <<'EOF'
   > Router.make
@@ -271,32 +258,35 @@ A short attachment that the generated code would hide
   >       [ Router.route Issue ~path:"/" ~page:issue ];
   >   ]
   > EOF
-  File "Routes.ml", line 4, characters 43-48:
-  Error: ~page:issue is hidden by the param, search field or loader result issue of the route Issue; write it with its module path
-  [1]
+  $ flat out.ml | grep -o 'page = [^;]*;'
+  page = (issue ~id:yuka_arg_id ~issue:yuka_arg_issue ());
 
   $ gen <<'EOF'
   > Router.make [ Router.route Issue ~path:"/issue/:id<string>" ~page:id ]
   > EOF
-  File "Routes.ml", line 1, characters 66-68:
-  Error: ~page:id is hidden by the param, search field or loader result id of the route Issue; write it with its module path
-  [1]
+  $ flat out.ml | grep -o 'page = [^;]*;'
+  page = (id ~id:yuka_arg_id ());
 
   $ gen <<'EOF'
   > Router.make ~layout:children [ Router.route A ~path:"/" ~page:Pages.a ]
   > EOF
-  File "Routes.ml", line 1, characters 20-28:
-  Error: ~layout:children is hidden by a name of the generated server code (req, children, path, rules_N, layer_N, fallback_N); write it with its module path
-  [1]
+  $ flat out.ml | grep 'wrap ='
+  let yuka_layer_0 : Yuka.Server.Generated.layer = { Yuka.Server.Generated.key = "L0"; wrap = (fun yuka_children -> children ~children:yuka_children ()) }
 
   $ gen <<'EOF'
   > Router.make [ Router.route A ~path:"/" ~page:Pages.a ~guard:rules_0 ]
   > EOF
-  File "Routes.ml", line 1, characters 60-67:
-  Error: ~guard:rules_0 is hidden by a name of the generated server code (req, children, path, rules_N, layer_N, fallback_N); write it with its module path
+  $ grep 'guards =' out.ml
+            guards = [(fun () -> rules_0 yuka_req)];
+
+  $ gen <<'EOF'
+  > Router.make [ Router.route A ~path:"/" ~page:yuka_page ]
+  > EOF
+  File "Routes.ml", line 1, characters 45-54:
+  Error: ~page:yuka_page: names that start with yuka_ are for the generated code
   [1]
 
-The generated code names its request req
+The label req is reserved
 
   $ gen <<'EOF'
   > Router.make [ Router.route A ~path:"/" ~page:Pages.a ~loader:Loaders.req ]
@@ -338,18 +328,18 @@ not those of a method node such as Router.get
   >       ];
   >   ]
   > EOF
-  $ grep -e 'Generated.rules' -e 'rules = ' -e '~pages' out.ml
-    Yuka.Server.Generated.rules ~headers:[  ] ~prefetch:`Visible ~prerender:false ()
-    Yuka.Server.Generated.rules ~headers:[  ] ~prefetch:`Off ~prerender:false ()
-    Yuka.Server.Generated.rules ~headers:[  ] ~prefetch:`Hover ~prerender:false ()
-    Yuka.Server.Generated.rules ~headers:[  ] ~prefetch:`Trajectory ~prerender:false ()
-            rules = rules_0;
-            rules = rules_1;
-            rules = rules_2;
-            rules = rules_3;
-            rules = rules_1;
-            rules = rules_1;
-      ~pages:[ rules_0; rules_1; rules_2; rules_3 ]
+  $ flat out.ml | grep -o -e '.*Generated.rules.*' -e 'rules = yuka[^;]*;' -e '~pages:[^]]*]'
+  let yuka_rules_0 = Yuka.Server.Generated.rules ~headers:[] ~prefetch:`Visible ~prerender:false ()
+  let yuka_rules_1 = Yuka.Server.Generated.rules ~headers:[] ~prefetch:`Off ~prerender:false ()
+  let yuka_rules_2 = Yuka.Server.Generated.rules ~headers:[] ~prefetch:`Hover ~prerender:false ()
+  let yuka_rules_3 = Yuka.Server.Generated.rules ~headers:[] ~prefetch:`Trajectory ~prerender:false ()
+  rules = yuka_rules_0;
+  rules = yuka_rules_1;
+  rules = yuka_rules_2;
+  rules = yuka_rules_3;
+  rules = yuka_rules_1;
+  rules = yuka_rules_1;
+  ~pages:[yuka_rules_0; yuka_rules_1; yuka_rules_2; yuka_rules_3]
 
   $ gen <<'EOF'
   > Router.make
@@ -358,10 +348,10 @@ not those of a method node such as Router.get
   >     Router.route B ~path:"/b" ~page:Pages.b ~prefetch:`Off;
   >   ]
   > EOF
-  $ grep -e 'Generated.rules' -e '~pages' out.ml
-    Yuka.Server.Generated.rules ~headers:[  ] ~prerender:false ()
-    Yuka.Server.Generated.rules ~headers:[  ] ~prefetch:`Off ~prerender:false ()
-      ~pages:[ rules_0; rules_1 ]
+  $ flat out.ml | grep -o -e '.*Generated.rules.*' -e '~pages:[^]]*]'
+  let yuka_rules_0 = Yuka.Server.Generated.rules ~headers:[] ~prerender:false ()
+  let yuka_rules_1 = Yuka.Server.Generated.rules ~headers:[] ~prefetch:`Off ~prerender:false ()
+  ~pages:[yuka_rules_0; yuka_rules_1]
 
 `Idle with a ~cache that has a max-age on the route or on a node above it,
 or with a ~cache the generator cannot read (a let), is accepted
@@ -378,7 +368,7 @@ or with a ~cache the generator cannot read (a let), is accepted
   >       Router.route C ~path:"/c" ~page:Pages.c ~cache:none ~prefetch:`Idle;
   >     ]
   > EOF
-  $ grep -e 'Generated.rules' out.ml
-    Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(public ~max_age:60 ()) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
-    Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
-    Yuka.Server.Generated.rules ~headers:[  ] ~cache:(Yuka.Server.(none) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
+  $ flat out.ml | grep 'Generated.rules'
+  let yuka_rules_0 = Yuka.Server.Generated.rules ~headers:[] ~cache:((let open Yuka.Server in public ~max_age:60 ())[@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
+  let yuka_rules_1 = Yuka.Server.Generated.rules ~headers:[] ~cache:((let open Yuka.Server in private_cache ~max_age:5) [@warning "-33"]) ~prefetch:`Idle ~prerender:false ()
+  let yuka_rules_2 = Yuka.Server.Generated.rules ~headers:[] ~cache:((let open Yuka.Server in none)[@warning "-33"]) ~prefetch:`Idle ~prerender:false ()

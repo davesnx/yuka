@@ -1,5 +1,6 @@
 open App
 open Pages
+open Names
 
 let root_headers = [ ("x-frame-options", "DENY"); ("x-a", "root") ]
 let minute = Yuka.Server.public ~max_age:60 ()
@@ -72,6 +73,13 @@ let routes =
               Router.route Org_item ~path:"/:n<int>" ~page:App.Pages.org_item
                 ?overlay:App.Pages.org_dialog ~loader:App.Loaders.org_item;
             ];
+        ];
+      Router.group ~path:"/names/:id<int>" ~layout:children ~guard:req ~not_found:path
+        [
+          Router.route Names_issue ~path:"/issue" ~page:issue ?overlay:id ~loader:App.Loaders.issue
+            ~search:{ q = optional string };
+          Router.route Names_layer ~path:"/layer" ~page:fallback_0 ~loader:layer_0;
+          Router.get Names_rules ~path:"/rules" ~handler:rules_0;
         ];
       Router.get Feed ~path:"/feed.xml" ~handler:App.Api.feed
         ~prerender:true;

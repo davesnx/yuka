@@ -1,11 +1,11 @@
 open Ppxlib
 open Ast_builder.Default
+open Common
 
 type target = Server | Browser
 
 let mode : expression option ref = ref None
 let () = Driver.Cookies.add_simple_handler "compilation-mode" Ast_pattern.__ ~f:(fun v -> mode := v)
-let fail ~loc fmt = Location.raise_errorf ~loc ("[yuka] " ^^ fmt)
 
 let shape =
   "let%action <name> = Yuka.Action.mutation ~input:<codec> ~output:<codec> (fun ctx input -> ...), or the same \

@@ -236,20 +236,16 @@ module Private = struct
   type env = Scheduler.env
 
   let print s build = print s build
-
-  let stream ?head ?early ?import_map ?timeout ?title ?styles ?scripts ?preload ~sleep ~write build =
-    Server.stream ?head ?early ?import_map ?timeout ?title ?styles ?scripts ?preload ~sleep ~write (Kind.fn build)
-
-  let settled ?timeout ?preload ?id_prefix ~sleep build =
-    Server.settled ?timeout ?preload ?id_prefix ~sleep (Kind.fn build)
   let import_map = Server.import_map
   let set_form (s : session) f = s.form <- Some f
   let set_csrf (s : session) f = s.csrf <- Some f
   let reset_live () = !Bridge.reset_live ()
   let query = Router.query
-  let preload_urls ~manifest ~base ?metafile ?entry () = Server.preload_urls ~manifest ~base ?metafile ?entry ()
-  let handle_action ~name ~header ~body =
-    Server.handle_action ~live:(Live_server.mark_json (Live_server.main ())) ~name ~header ~body
+  let module_preload = Server.module_preload ~caller:"Yuka.Server.modules"
+
+  let bundle_preload ~manifest ~base ~metafile ~entry =
+    let caller = "Yuka.Server.bundle" in
+    Result.bind (Server.outputs ~caller metafile) (Server.bundle_preload ~caller ~manifest ~base ~entry)
 
   let dev_script ?(base = "") state = Cycle.dev_script ~base state
   let dev_events = Cycle.dev_events ~log:(fun level m -> !Types.default_log level m)
@@ -307,7 +303,8 @@ module Private = struct
 
   let server_rendering () = !(Base.server_rendering ())
   let in_browser = Host.in_browser
-  let platform = Platform.platform
+  let navigate = Platform.navigate
+  let refresh = Platform.refresh
   let entry_name (e : Island.entry) = e.name
   let entry_decode (e : Island.entry) j = e.decode j
 

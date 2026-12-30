@@ -723,11 +723,11 @@ let action_mark_cases =
           | "content-type" -> Some "application/json"
           | _ -> None
         in
-        let before = Private.handle_action ~name:"mark-echo" ~header ~body:"3" in
+        let before = One_page.action ~name:"mark-echo" ~header ~body:"3" in
         Alcotest.(check (option (pair int string))) "no bus: no mark" (Some (200, {|{"ok":3}|}))
           (match Async.status before with Async.Done r -> Some r | _ -> None);
         ignore (Live.use_bus ~name:"main" (Live.memory_bus (Live.memory ())));
-        let after = Private.handle_action ~name:"mark-echo" ~header ~body:"4" in
+        let after = One_page.action ~name:"mark-echo" ~header ~body:"4" in
         Alcotest.(check (option (pair int string))) "mark" (Some (200, {|{"ok":4,"live":["main",1]}|}))
           (match Async.status after with Async.Done r -> Some r | _ -> None) );
   ]

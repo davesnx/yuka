@@ -1003,54 +1003,11 @@ module Private : sig
   val in_browser : bool
   (** True in the browser build. *)
 
-  type platform = {
-    target_value : Event.t -> string;
-    target_checked : Event.t -> bool;
-    key : Event.t -> string;
-    meta_key : Event.t -> bool;
-    ctrl_key : Event.t -> bool;
-    prevent_default : Event.t -> unit;
-    on_window : string -> (Event.t -> unit) -> unit -> unit;
-    stop_propagation : Event.t -> unit;
-    target_tag : Event.t -> string;
-    shift_key : Event.t -> bool;
-    alt_key : Event.t -> bool;
-    client_x : Event.t -> float;
-    client_y : Event.t -> float;
-    navigate : replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit;
-    refresh : unit -> unit;
-    focus : string -> unit;
-    scroll_into_view : string -> unit;
-  }
+  val navigate : (replace:bool -> keep_scroll:bool -> transition:bool option -> string -> unit) option ref
+  (** What [Browser.navigate] calls in place of a page load, for tests. *)
 
-  val platform : platform ref
-  (** The browser runtime installs its functions here. The default raises
-      [Failure]. *)
-
-  val stream :
-    ?head:string ->
-    ?early:bool ->
-    ?import_map:(string * string) list ->
-    ?timeout:float ->
-    ?title:string ->
-    ?styles:string list ->
-    ?scripts:string list ->
-    ?preload:(string -> string list) ->
-    sleep:(float -> unit Async.t) ->
-    write:(string -> unit Async.t) ->
-    (unit -> server element) ->
-    unit Async.t
-  (** The streamed document that the request cycle sends, for tests. *)
-
-  val settled :
-    ?timeout:float ->
-    ?preload:(string -> string list) ->
-    ?id_prefix:string ->
-    sleep:(float -> unit Async.t) ->
-    (unit -> server element) ->
-    string Async.t
-  (** The settled body that the cycle sends for [Yuka-Navigate], for tests.
-      [id_prefix] is the outlet key and [-], as the cycle gives it. *)
+  val refresh : (unit -> unit) ref
+  (** What [Browser.refresh] calls, for tests. *)
 
   val import_map : url:string -> string list -> (string * string) list
 
@@ -1066,22 +1023,15 @@ module Private : sig
   (** The decoded query pairs of a request target, as the cycle reads them
       ([+] is a space). *)
 
-  val preload_urls :
-    manifest:string ->
-    base:string ->
-    ?metafile:string ->
-    ?entry:string ->
-    unit ->
-    (string -> string list, string) result
-  (** The URLs to preload for an island name. Without [metafile]: the
-      manifest path under [base]. With [metafile]: the output of the island
-      and every output it reaches through static imports, then the outputs
-      that [entry] reaches the same way, without [entry] itself. [Error]
-      with a message when [manifest] or [metafile] is not valid JSON of
-      that shape. *)
+  val module_preload : manifest:string -> base:string -> (string -> string list, string) result
+  (** The URLs to preload for an island name in {!Server.modules}: the
+      manifest path under [base]. *)
 
-  val handle_action :
-    name:string -> header:(string -> string option) -> body:string -> (int * string) Async.t
+  val bundle_preload :
+    manifest:string -> base:string -> metafile:string -> entry:string -> (string -> string list, string) result
+  (** The same for {!Server.bundle}: the output of the island and every
+      output it reaches through static imports, then the outputs that
+      [entry] reaches the same way, without [entry] itself. *)
 
   val render : Client.container -> (unit -> 'k element) -> unit -> unit
   (** [render container app] clears [container], builds the DOM of [app ()] and

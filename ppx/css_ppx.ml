@@ -1,7 +1,7 @@
 open Ppxlib
 open Ast_builder.Default
+open Common
 
-let fail ~loc fmt = Location.raise_errorf ~loc ("[yuka] " ^^ fmt)
 
 let read path = In_channel.with_open_bin path In_channel.input_all
 
@@ -38,8 +38,6 @@ let expand ~loc payload =
 let use sheet (body : expression) =
   let loc = body.pexp_loc in
   [%expr Yuka.use_css [%e pexp_ident ~loc { txt = Ldot (Lident sheet, "stylesheet"); loc }] [%e body]]
-
-let is_jsx e = List.exists (fun (a : attribute) -> a.attr_name.txt = "JSX") e.pexp_attributes
 
 let rec is_element_type t =
   match t.ptyp_desc with

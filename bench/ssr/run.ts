@@ -1,9 +1,10 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { cpus, loadavg } from "node:os";
-import { fileURLToPath } from "node:url";
+import { setTimeout as wait } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { median, writeJson } from "../lib.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -22,11 +23,11 @@ const { values: options } = parseArgs({
   },
 });
 
-const here = dirname(fileURLToPath(import.meta.url));
 const ocaml = join(resolve(options["build-dir"]), "default/bench/ssr/ocaml");
 const rows = Number(options.rows);
 const rounds = Number(options.rounds);
 const out = options.out ?? join(resolve(options["build-dir"]), "bench-ssr", "result.json");
+const baseline = options["baseline-build-dir"];
 const base = `http://127.0.0.1:${options.port}`;
 const cpu = `${cpus()[0]?.model ?? "unknown"} x${cpus().length}`;
 
@@ -37,7 +38,7 @@ interface Candidate {
   path: string;
 }
 
-const node = (file: string): Pick<Candidate, "command" | "args"> => ({ command: process.execPath, args: [join(here, "node", file)] });
+const node = (file: string): Pick<Candidate, "command" | "args"> => ({ command: process.execPath, args: [join(import.meta.dirname, "node", file)] });
 const candidates: Candidate[] = [
   { name: "dream-concat", command: join(ocaml, "dream_concat.exe"), args: [], path: "/" },
   { name: "yuka-page", command: join(ocaml, "yuka_ssr.exe"), args: [], path: "/" },
@@ -45,11 +46,11 @@ const candidates: Candidate[] = [
   { name: "server-reason-react", command: join(ocaml, "srr.exe"), args: [], path: "/" },
   { name: "react-node", ...node("react.js"), path: "/" },
   { name: "solid-node", ...node("solid.js"), path: "/" },
-  ...(options["baseline-build-dir"] === undefined
+  ...(baseline === undefined
     ? []
     : ["page", "stream"].map((kind) => ({
         name: `yuka-${kind}-baseline`,
-        command: join(resolve(options["baseline-build-dir"]!), "default/bench/ssr/ocaml/yuka_ssr.exe"),
+        command: join(resolve(baseline), "default/bench/ssr/ocaml/yuka_ssr.exe"),
         args: [],
         path: kind === "page" ? "/" : "/stream",
       }))),
@@ -63,26 +64,26 @@ interface Round {
   load: number[];
 }
 
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const perMs = new Map([["us", 0.001], ["ms", 1], ["s", 1000]]);
 
-function median(xs: number[]): number {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+function field(text: string, pattern: RegExp): number {
+  const found = pattern.exec(text);
+  if (found === null) throw new Error(`cannot read wrk output:\n${text}`);
+  const [, value, unit = "ms"] = found;
+  return Number(value) * (perMs.get(unit) ?? NaN);
 }
-
-const toMs = (v: string, unit: string) => Number(v) * ({ us: 0.001, ms: 1, s: 1000 }[unit] ?? NaN);
 
 function wrk(url: string, seconds: string): Round {
   const text = execFileSync("wrk", [`-t${options.threads}`, `-c${options.connections}`, `-d${seconds}s`, "--latency", url], { encoding: "utf8" });
-  const rps = /Requests\/sec:\s+([\d.]+)/.exec(text);
-  const p50 = /^\s+50%\s+([\d.]+)(us|ms|s)\s*$/m.exec(text);
-  const p99 = /^\s+99%\s+([\d.]+)(us|ms|s)\s*$/m.exec(text);
-  if (rps === null || p50 === null || p99 === null) throw new Error(`cannot read wrk output:\n${text}`);
   const non2xx = /Non-2xx or 3xx responses:\s+(\d+)/.exec(text);
   const socket = /Socket errors:.*?(\d+).*?(\d+).*?(\d+).*?(\d+)/.exec(text);
-  const errors = Number(non2xx?.[1] ?? 0) + (socket === null ? 0 : socket.slice(1).reduce((s, x) => s + Number(x), 0));
-  return { rps: Number(rps[1]), p50: toMs(p50[1], p50[2]), p99: toMs(p99[1], p99[2]), errors, load: loadavg() };
+  return {
+    rps: field(text, /Requests\/sec:\s+([\d.]+)/),
+    p50: field(text, /^\s+50%\s+([\d.]+)(us|ms|s)\s*$/m),
+    p99: field(text, /^\s+99%\s+([\d.]+)(us|ms|s)\s*$/m),
+    errors: [...(non2xx?.slice(1) ?? []), ...(socket?.slice(1) ?? [])].reduce((sum, x) => sum + Number(x), 0),
+    load: loadavg(),
+  };
 }
 
 async function start(c: Candidate): Promise<{ child: ChildProcess; bytes: number }> {
@@ -103,14 +104,10 @@ async function start(c: Candidate): Promise<{ child: ChildProcess; bytes: number
   }
 }
 
-const results: { name: string; bytes: number; rps: number; p50: number; p99: number; rounds: Round[] }[] = [];
-const skipped: string[] = [];
-const present = candidates.filter((c) => {
-  if (existsSync(c.command)) return true;
-  skipped.push(c.name);
-  console.error(`${c.name}: skipped, ${c.command} not found`);
-  return false;
-});
+const present = candidates.filter((c) => existsSync(c.command));
+const missing = candidates.filter((c) => !existsSync(c.command));
+const skipped = missing.map((c) => c.name);
+for (const c of missing) console.error(`${c.name}: skipped, ${c.command} not found`);
 const samples = new Map<string, { bytes: number; rounds: Round[] }>();
 const measure = async (c: Candidate, count: number) => {
   const { child, bytes } = await start(c);
@@ -126,18 +123,15 @@ const measure = async (c: Candidate, count: number) => {
 };
 if (options.interleave) for (let i = 0; i < rounds; i++) for (const c of present) await measure(c, 1);
 else for (const c of present) await measure(c, rounds);
-for (const c of present) {
-  const { bytes, rounds: taken } = samples.get(c.name)!;
-  results.push({
-    name: c.name,
-    bytes,
-    rps: median(taken.map((s) => s.rps)),
-    p50: median(taken.map((s) => s.p50)),
-    p99: median(taken.map((s) => s.p99)),
-    rounds: taken,
-  });
-  console.error(`${c.name}: ${taken.map((s) => s.rps.toFixed(0)).join(", ")} req/s`);
-}
+const results = [...samples].map(([name, { bytes, rounds: taken }]) => ({
+  name,
+  bytes,
+  rps: median(taken.map((s) => s.rps)),
+  p50: median(taken.map((s) => s.p50)),
+  p99: median(taken.map((s) => s.p99)),
+  rounds: taken,
+}));
+for (const r of results) console.error(`${r.name}: ${r.rounds.map((s) => s.rps.toFixed(0)).join(", ")} req/s`);
 
 const floor = results.find((r) => r.name === "dream-concat")?.rps;
 const row = (cols: string[]) => cols.map((c, i) => (i === 0 ? c.padEnd(22) : c.padStart(11))).join("");
@@ -154,13 +148,4 @@ const lines = [
 ];
 console.log(lines.join("\n"));
 
-mkdirSync(dirname(out), { recursive: true });
-writeFileSync(
-  out,
-  JSON.stringify(
-    { date: new Date().toISOString(), cpu, rows, threads: Number(options.threads), connections: Number(options.connections), duration: Number(options.duration), rounds, results, skipped },
-    null,
-    2,
-  ) + "\n",
-);
-console.error(`wrote ${out}`);
+writeJson(out, { date: new Date().toISOString(), cpu, rows, threads: Number(options.threads), connections: Number(options.connections), duration: Number(options.duration), rounds, results, skipped });

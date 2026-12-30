@@ -176,12 +176,8 @@ let island_of name view = runtime_island ~name ~props:`Null view
 
 let record_navigation () =
   navigated := [];
-  Private.platform :=
-    {
-      !Private.platform with
-      navigate = (fun ~replace:_ ~keep_scroll:_ ~transition:_ u -> navigated := !navigated @ [ u ]);
-      refresh = (fun () -> navigated := !navigated @ [ "refresh" ]);
-    }
+  Private.navigate := Some (fun ~replace:_ ~keep_scroll:_ ~transition:_ u -> navigated := !navigated @ [ u ]);
+  Private.refresh := fun () -> navigated := !navigated @ [ "refresh" ]
 
 let submit_in : string -> unit =
   [%mel.raw
