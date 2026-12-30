@@ -131,6 +131,16 @@ PAGES_THROTTLE ?= 4
 measure-pages: demo-bundle ## Measure JS bytes, TBT and LCP of each demo page, and LCP as plain HTML (PAGES_RUNS, PAGES_THROTTLE, CHROME_PATH)
 	node bench/pages/measure.ts --build-dir $(BUILD_DIR) --runs $(PAGES_RUNS) --throttle $(PAGES_THROTTLE)
 
+SOAK_DURATION ?= 3600
+SOAK_WARMUP ?= 300
+SOAK_INTERVAL ?= 10
+SOAK_PORT ?= 8230
+SOAK_ARGS ?=
+
+.PHONY: soak
+soak: demo-build ## Load the demo server for SOAK_DURATION seconds (pages with streamed awaits, navigation answers, actions, live sockets); fail when RSS grows or req/s falls after warm-up (SOAK_WARMUP, SOAK_INTERVAL, SOAK_PORT, SOAK_ARGS)
+	node bench/soak/run.ts --build-dir $(BUILD_DIR) --duration $(SOAK_DURATION) --warmup $(SOAK_WARMUP) --interval $(SOAK_INTERVAL) --port $(SOAK_PORT) $(SOAK_ARGS)
+
 BENCH_CHECKS ?= keyed,ssr,pages
 
 .PHONY: bench-check
