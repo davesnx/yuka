@@ -44,9 +44,18 @@ type pos = {
   doc : Web.node;
   parent : Web.node;
   mutable cur : cur;
-  adopt : bool;
+  adopt : adopter Js.null;
   svg : bool;
 }
+
+and adopter = {
+  take : (pos -> int -> (Web.node -> bool [@u]) -> cur [@u]);
+  rest : (pos -> unit [@u]);
+  slot : (pos -> slot -> bool [@u]);
+  keep : (Web.node -> string -> attr list -> attr list [@u]);
+}
+
+external adopter_of : adopter Js.null -> adopter = "%identity"
 
 type 'a row = {
   key : string;
@@ -69,20 +78,15 @@ let handlers_key event = "__yuka_" ^ event
 
 let skip pos n = pos.cur <- next_sibling n
 
-let take pos kind (matches : Web.node -> bool [@u]) : cur =
-  let c = pos.cur in
-  if pos.adopt && c != Js.null && Web.node_type (node_of c) = kind && matches (node_of c) [@u]
-  then begin
-    skip pos (node_of c);
-    c
-  end
-  else Js.null
+let take pos kind matches : cur =
+  let a = pos.adopt in
+  if a != Js.null then (adopter_of a).take pos kind matches [@u] else Js.null
 
 let comment_where pos (matches : string -> bool [@u]) data =
   let n = take pos 8 (fun [@u] n -> matches (Web.data n) [@u]) in
   if n != Js.null then node_of n
   else begin
-    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt then
+    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt != Js.null then
       Dev.mismatch pos.parent ("<!--" ^ data ^ "-->") (Js.Null.toOption pos.cur);
     let n = Web.create_comment pos.doc data in
     insert pos.parent n pos.cur;
@@ -110,14 +114,14 @@ let walk_region pos (visit : Web.node -> unit [@u]) =
   in
   go 0
 
-let drop_rest : (pos -> unit [@u]) ref = ref (fun [@u] _ -> ())
-let adopt_slot : (pos -> slot -> bool [@u]) ref = ref (fun [@u] _ _ -> false)
-
 let drop_to_end pos =
-  if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt then
-    walk_region { pos with cur = pos.cur } (fun [@u] n ->
-        Dev.mismatch pos.parent "nothing" (Some n));
-  if pos.adopt then (!drop_rest) pos [@u]
+  let a = pos.adopt in
+  if a != Js.null then begin
+    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then
+      walk_region { pos with cur = pos.cur } (fun [@u] n ->
+          Dev.mismatch pos.parent "nothing" (Some n));
+    (adopter_of a).rest pos [@u]
+  end
 
 let adopt_slot_now pos slot =
   take pos 8 (fun [@u] n -> Web.data n = "[$") != Js.null
@@ -132,9 +136,10 @@ let adopt_slot_now pos slot =
 
 let mount_slot pos slot =
   let dom = slot.dom in
-  if pos.adopt && (!adopt_slot) pos slot [@u] then ()
+  let a = pos.adopt in
+  if a != Js.null && (adopter_of a).slot pos slot [@u] then ()
   else begin
-    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt then
+    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt != Js.null then
       Dev.mismatch pos.parent "<!--[$-->" (Js.Null.toOption pos.cur);
     let start = Web.create_comment pos.doc "[$" in
     insert pos.parent start pos.cur;
@@ -161,7 +166,7 @@ let text pos s =
     n
   end
   else begin
-    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt && s <> "" then
+    if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt != Js.null && s <> "" then
       Dev.mismatch pos.parent ("\"" ^ s ^ "\"") (Js.Null.toOption pos.cur);
     let n = Web.create_text pos.doc s in
     insert pos.parent n pos.cur;
@@ -407,7 +412,7 @@ let rec mount_node pos last n =
       last := false;
       (!slot_hook) pos slot [@u]
   | Template { template; parts }
-    when pos.adopt || (not template.fixed_root) || template.clones land (if pos.svg then 2 else 1) = 0 ->
+    when pos.adopt != Js.null || (not template.fixed_root) || template.clones land (if pos.svg then 2 else 1) = 0 ->
       mount_node pos last ((uncurry2 !Template.expander) template parts [@u])
   | Template { template; parts } -> (
       match compiled pos.doc pos.svg template with
@@ -454,7 +459,7 @@ and instantiate pos (template : template) c parts =
         let anchor = if anchor < 0 then Js.null else some (get nodes anchor) in
         let inner =
           { doc; parent = get nodes (get kids (i + 1)); cur = anchor;
-            adopt = false; svg = flags land c.kid_svg <> 0 }
+            adopt = Js.null; svg = flags land c.kid_svg <> 0 }
         in
         if flags land Template_build.kid_only <> 0 then mount_children inner [ n ]
         else begin
@@ -523,11 +528,11 @@ and mount_hole pos owned f =
         | _ ->
             if start == Js.null then begin
               Web.clear pos.parent "";
-              place { pos with cur = Js.null; adopt = false } n
+              place { pos with cur = Js.null; adopt = Js.null } n
             end
             else begin
               remove_between (node_of start) (node_of !stop);
-              place { pos with cur = !stop; adopt = false } n
+              place { pos with cur = !stop; adopt = Js.null } n
             end)
 
 and mount_each :
@@ -626,7 +631,7 @@ and mount_each :
       set order j (if o == Js.undefined then -1 else fst (defined o))
     done;
     let keep = lis order in
-    let fresh anchor = { pos with cur = anchor; adopt = false } in
+    let fresh anchor = { pos with cur = anchor; adopt = Js.null } in
     let anchor = ref stop in
     let next = alloc n in
     for j = n - 1 downto 0 do
@@ -662,8 +667,6 @@ and mount_each :
       let next = State.get source in
       Scheduler.untrack (fun () -> reconcile next))
 
-let keep_hook : (Web.node -> string -> attr list -> attr list [@u]) ref = ref (fun [@u] _ _ a -> a)
-
 let mount_element pos tag attrs children =
   let svg = pos.svg || tag = "svg" in
   let raw = Web.lowercase tag in
@@ -673,18 +676,18 @@ let mount_element pos tag attrs children =
     | _ -> invalid_arg "Yuka: <script> and <style> take one text or one hole");
   let adopted = take pos 1 (fun [@u] n -> Web.local_name n = tag) in
   let is_adopted = adopted != Js.null in
-  if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt && not is_adopted then
+  if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if pos.adopt != Js.null && not is_adopted then
     Dev.mismatch pos.parent ("<" ^ tag ^ ">") (Js.Null.toOption pos.cur);
   let el =
     if is_adopted then node_of adopted
     else if svg then Web.create_element_ns pos.doc svg_ns tag
     else Web.create_element pos.doc tag
   in
-  let attrs = if is_adopted then (!keep_hook) el tag attrs [@u] else attrs in
+  let attrs = if is_adopted then (adopter_of pos.adopt).keep el tag attrs [@u] else attrs in
   let inner_svg = svg && tag <> "foreignObject" in
   let inner =
     if is_adopted then { pos with parent = el; cur = first_child el; svg = inner_svg }
-    else { pos with parent = el; cur = Js.null; adopt = false; svg = inner_svg }
+    else { pos with parent = el; cur = Js.null; adopt = Js.null; svg = inner_svg }
   in
   mount_children inner children;
   if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then if is_adopted && tag <> "textarea" then
@@ -702,7 +705,7 @@ let mount_await pos async loading failed render =
           | Async.Failed m -> failed m))
 
 let mount_catch pos last client =
-  mount_node pos last (client (if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None))
+  mount_node pos last (client (if pos.adopt != Js.null && pos.cur != Js.null then present (node_of pos.cur) else None))
 
 let use_url_check () = url_hook := fun [@u] tag name v -> Url.check ~tag ~log:Types.log name v
 
@@ -721,17 +724,17 @@ let start ~adopt container f =
     Scheduler.batch (fun () ->
         Base.mount (fun () ->
             let n = f () in
-            if not adopt then Web.clear container "";
+            if adopt == Js.null then Web.clear container "";
             let pos = { doc; parent = container; cur = first_child container; adopt; svg = false } in
             if (([%mel.raw {|typeof __YUKA_DEV__ === "undefined" || __YUKA_DEV__|}]) : bool) then begin
               mount_node pos (ref false) n;
-              if adopt then walk_region pos (fun [@u] x -> Dev.mismatch container "nothing" (Some x))
+              if adopt != Js.null then walk_region pos (fun [@u] x -> Dev.mismatch container "nothing" (Some x))
             end
             else mount_node pos (ref false) n))
   in
   dispose
 
-let render container f = start ~adopt:false container (Kind.fn f)
+let render container f = start ~adopt:Js.null container (Kind.fn f)
 let changed : Web.node list ref = ref []
 
 let rec keep el = function
@@ -744,20 +747,32 @@ let rec keep el = function
   | a :: rest -> a :: keep el rest
   | [] -> []
 
+let adopter =
+  {
+    take =
+      (fun [@u] pos kind matches ->
+        let c = pos.cur in
+        if c != Js.null && Web.node_type (node_of c) = kind && matches (node_of c) [@u] then begin
+          skip pos (node_of c);
+          c
+        end
+        else Js.null);
+    rest = (fun [@u] pos -> walk_region pos (fun [@u] n -> Web.remove n));
+    slot = (fun [@u] pos slot -> adopt_slot_now pos slot);
+    keep =
+      (fun [@u] el tag attrs ->
+        match Web.touched el tag with
+        | 0 -> attrs
+        | k ->
+            if k = 2 then changed := el :: !changed;
+            keep el attrs);
+  }
+
 let hydrate container f =
   use_element ();
-  keep_hook :=
-    (fun [@u] el tag attrs ->
-      match Web.touched el tag with
-      | 0 -> attrs
-      | k ->
-          if k = 2 then changed := el :: !changed;
-          keep el attrs);
-  drop_rest := (fun [@u] pos -> walk_region pos (fun [@u] n -> Web.remove n));
-  adopt_slot := (fun [@u] pos slot -> adopt_slot_now pos slot);
   Template.expander := (fun t p -> Template.expand t p);
   changed := [];
-  let dispose = start ~adopt:true container (Kind.fn f) in
+  let dispose = start ~adopt:(Js.Null.return adopter) container (Kind.fn f) in
   let els = !changed in
   changed := [];
   List.iter Web.fire (List.rev els);
