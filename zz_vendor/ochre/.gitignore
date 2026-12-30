@@ -1,0 +1,12 @@
+_build/
+_opam/
+*.install
+*.merlin
+.DS_Store
+*.swp
+*.swo
+*~
+\#*\#
+.\#*
+docs/_site/
+docs/_cache

@@ -1,0 +1,26 @@
+(copy_files
+ (alias doc-markdown)
+ (enabled_if %{bin-available:odoc})
+ (mode
+  (promote (until-clean)))
+ (files %{workspace_root}/_doc/_markdown/ochre/Ochre-*.md))
+
+(rule
+ (alias doc-markdown)
+ (enabled_if %{bin-available:odoc})
+ (mode
+  (promote (until-clean)))
+ (deps %{workspace_root}/_doc/_markdown/ochre/Ochre.md)
+ (targets README.md)
+ (action
+  (copy %{deps} %{targets})))
+
+(rule
+ (alias doc-markdown)
+ (enabled_if %{bin-available:odoc})
+ (mode
+  (promote (until-clean)))
+ (deps %{workspace_root}/_doc/_markdown/ochre-cli/cli.md)
+ (targets cli.md)
+ (action
+  (copy %{deps} %{targets})))

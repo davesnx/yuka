@@ -1,0 +1,20 @@
+(tests
+ (names
+  test_find
+  test_tokenize
+  test_cpp
+  test_csharp
+  test_ocaml
+  test_lenient_grammars
+  test_robust
+  test_grammar_loading
+  test_vscode_tokenizer)
+ (modes native)
+ (deps
+  (glob_files data/*))
+ (libraries alcotest ezjsonm plist-xml ochre.textmate_language yojson unix))
+
+(executable
+ (name test_vscode_compat)
+ (modules test_vscode_compat)
+ (libraries alcotest plist-xml ochre.textmate_language yojson unix))

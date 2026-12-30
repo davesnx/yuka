@@ -1,0 +1,33 @@
+(library
+ (name test_util)
+ (modules test_util)
+ (libraries oniguruma))
+
+(tests
+ (names
+  test_ascii
+  test_utf8
+  test_options
+  test_syntax
+  test_misc
+  test_regset
+  test_encodings
+  test_advanced
+  test_introspection
+  test_capture_group
+  test_gc_safety
+  test_stub_safety)
+ (modules
+  test_ascii
+  test_utf8
+  test_options
+  test_syntax
+  test_misc
+  test_regset
+  test_encodings
+  test_advanced
+  test_introspection
+  test_capture_group
+  test_gc_safety
+  test_stub_safety)
+ (libraries oniguruma test_util))

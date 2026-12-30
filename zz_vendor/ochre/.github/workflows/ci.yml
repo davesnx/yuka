@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - '*'
+  pull_request:
+    branches:
+      - main
+
+env:
+  DUNE_PROFILE: release
+  OCAMLRUNPARAM: b
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
+jobs:
+  build:
+    name: Build and test
+
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-latest
+        ocaml-compiler:
+          - 5.4.0
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup OCaml and dependencies
+        uses: ml-in-barcelona/gh-ci-action@v1.2.0
+        with:
+          ocaml-compiler: ${{ matrix.ocaml-compiler }}
+          with-doc: true
+          with-dev-setup: true
+
+      - name: Load dune cache
+        uses: ml-in-barcelona/gh-ci-action/dune-cache/load@v1.2.0
+
+      - name: Build
+        run: make build
+
+      - name: Check formatting
+        run: make format-check
+
+      - name: Run tests
+        run: make test
+
+      - name: Save dune cache
+        uses: ml-in-barcelona/gh-ci-action/dune-cache/save@v1.2.0
+
+      - name: Install dune-release
+        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest'
+        run: opam install dune-release -y
+
+      - name: Release
+        uses: davesnx/dune-release-action@v0.6.0
+        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest'
+        with:
+          packages: |
+            ochre
+            ochre-cli
+          changelog: './CHANGES.md'
+          github-token: ${{ secrets.GH_TOKEN }}
+
+  lower-bound:
+    name: Build packages on OCaml 4.14 (lower bound)
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup OCaml and dependencies
+        uses: ml-in-barcelona/gh-ci-action@v1.2.0
+        with:
+          ocaml-compiler: 4.14.2
+          with-test: false
+
+      - name: Load dune cache
+        uses: ml-in-barcelona/gh-ci-action/dune-cache/load@v1.2.0
+
+      - name: Build packages
+        run: opam exec -- dune build -p ochre,ochre-cli
+
+      - name: Save dune cache
+        uses: ml-in-barcelona/gh-ci-action/dune-cache/save@v1.2.0
+

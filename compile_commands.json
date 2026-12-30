@@ -1,0 +1,1 @@
+[{"directory":"_build/default/zz_vendor/ochre/vendor/ocaml-oniguruma/src","file":"onig_stubs.c","arguments":["gcc","-O2","-fno-strict-aliasing","-fwrapv","-fPIC","-pthread","-D_FILE_OFFSET_BITS=64","-Wall","-fdiagnostics-color=always","-fPIC","-g","-I","/home/me/workplace/davesnx/yuka/_opam/lib/ocaml","-o","onig_stubs.o","-c","onig_stubs.c"]}]
