@@ -1,15 +1,18 @@
 module Json = Json
-module Async = Async
+module Async = Async_api
 module Status = Status
 module Codec = Codec
+module Locale = Locale
 module State = State
-module Effect = struct
-  include Base.Effect
-
-  let on_change = State.on_change
-end
+module Effect = Effect_api
 
 let with_owner = Base.mount
+
+let owner_debug_name name =
+  if Dev.on then match !(Base.current_owner ()) with Some o -> Dev.name o ("`" ^ name ^ "`") | None -> ()
+
+module Dev = Dev_api
+
 let batch = Scheduler.batch
 
 type server = Types.server
@@ -17,6 +20,22 @@ type client = Types.client
 type trigger = Types.trigger
 type start = Types.start
 include Element
+module Pending = Pending
+
+let view_transition f = Host.view_transition (fun () -> batch f)
+
+let view_transition_name name =
+  let rec ok i =
+    i = String.length name
+    || (match name.[i] with
+       | 'a' .. 'z' | 'A' .. 'Z' | '_' -> true
+       | '0' .. '9' | '-' -> i > 0
+       | _ -> false)
+       && ok (i + 1)
+  in
+  if String.length name > 0 && ok 0 then "view-transition-name:" ^ name
+  else invalid_arg ("Yuka.view_transition_name: " ^ name)
+
 module Client = struct
   include Client
 
@@ -29,6 +48,7 @@ module Remote = Remote
 module Topic = Topic
 module Live = Live
 module Form = Form
+module Runtime_form_upload = Upload
 module Event = Event
 module Browser = Browser
 
@@ -65,8 +85,21 @@ module Server = struct
   type request = Types.context
   type log_level = Types.log_level
 
+  type event = Types.cycle_event =
+    | Route of { request : request; seconds : float }
+    | Guards of { request : request; seconds : float; passed : bool }
+    | Loaders of { request : request; seconds : float; ok : bool }
+    | Action of { request : request; name : string; seconds : float; status : int }
+    | Render_start of { request : request }
+    | Render_end of { request : request; status : int; seconds : float; ok : bool }
+    | Stream_end of { request : request; seconds : float; ok : bool }
+    | Live_connect of { request : request; sockets : int }
+    | Publish of { topic : string }
+
   let to_string build = Server.to_string (Kind.fn build)
-  let page ?title ?head body = Cycle.page ?title ?head (Kind.fn body)
+  module Head = Head
+
+  let page ?title ?lang ?html_attributes ?head body = Cycle.page ?title ?lang ?html_attributes ?head (Kind.fn body)
 
   module Cookie = struct
     let set = Cookie.set
@@ -77,7 +110,10 @@ module Server = struct
   module Action = struct
     let implement = Server.implement
     let reject = Server.reject
+    let invalidate = Server.invalidate
   end
+
+  let revalidate = Server.revalidate
 
   module Form = struct
     let implement = Server.implement_form
@@ -115,6 +151,7 @@ module Server = struct
     let rules = Cycle.rules
     let default_not_found = Cycle.default_not_found
     let default_error = Cycle.default_error
+    let with_heads = Cycle.with_heads
     let loaded = Cycle.loaded
     let app = Cycle.app
   end
@@ -138,6 +175,7 @@ module Server = struct
     let path = Cycle.prerender_path
     let prerenderable = Cycle.prerenderable
     let links = Cycle.links
+    let sitemap = Cycle.sitemap
     let file = Cycle.prerender_file
     let missing_page = Cycle.missing_page
     let css_files = Cycle.css_files
@@ -181,7 +219,8 @@ let render ?islands ?navigation ?transitions ?on_error ?root () =
 
 let stop () =
   Client.stop_roots ();
-  Navigation_stub.stop ()
+  Navigation_stub.stop ();
+  Platform.shown := ""
 
 type runtime_template = Template.t
 type 'kind runtime_part = 'kind Template.part
@@ -216,6 +255,7 @@ let runtime_registry ?(lazy_entries = []) ?navigation:load entries =
   {
     Client.start =
       (fun (navigation, transitions, on_error) ->
+        Platform.started ();
         Option.iter (fun f -> Client.on_error := f) on_error;
         match load with
         | Some load when navigation ->
@@ -224,6 +264,7 @@ let runtime_registry ?(lazy_entries = []) ?navigation:load entries =
   }
 
 let runtime_form_fields = Form_core.fields
+
 let runtime_form_field = Form_core.field
 let runtime_form_get = Form_core.get
 let runtime_form_finish = Form_core.finish
@@ -251,7 +292,7 @@ module Private = struct
   let handle_action ~name ~header ~body =
     Server.handle_action ~live:(Live_server.mark_json (Live_server.main ())) ~name ~header ~body
 
-  let dev_script ?(base = "") state = Cycle.dev_script ~base state
+  let dev_script ?(base = "") ?islands state = Cycle.dev_script ?islands ~base state
   let dev_events = Cycle.dev_events ~log:(fun level m -> !Types.default_log level m)
   let node = Kind.to_node
 

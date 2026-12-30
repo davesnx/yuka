@@ -2,6 +2,7 @@ type 'a t = {
   mutable value : 'a;
   mutable old : 'a;
   equal : ('a -> 'a -> bool) option;
+  key : (string * ('a -> string)) option;
   node : Scheduler.node;
 }
 
@@ -19,18 +20,21 @@ let native_same a b =
 
 let same a b = if js then a == b else native_same a b
 
+let item_key s = fst (Option.get s.key)
+
 let differs equal a b =
   match equal with
   | None -> not (same a b)
   | Some equal -> ( try not (equal a b) with _ -> true)
 
-let make ?equal value =
-  let s = { value; old = value; equal; node = Scheduler.make None Scheduler.never } in
+let make ?equal ?key value =
+  let s = { value; old = value; equal; key; node = Scheduler.make None Scheduler.never } in
   s.node.fn <-
     (fun () ->
       let c = differs equal s.old s.value in
       s.old <- s.value;
       c);
+  if Dev.on then Dev.state s.node (fun [@u] () -> Obj.repr s.value);
   s
 
 let quiet_set s value =
@@ -43,7 +47,7 @@ let peek s =
   s.value
 
 let get s =
-  if Dev.on && Scheduler.untracked () then Dev.untracked_get ();
+  if Dev.on && Scheduler.untracked () then Dev.untracked_get (Dev.name_of s.node);
   Scheduler.pull s.node;
   (if s.node.state <> 0 then
      try Scheduler.fresh s.node
@@ -70,7 +74,7 @@ let computed ?equal compute =
         Scheduler.dispose node;
         raise e
   in
-  let s = { value; old = value; equal; node } in
+  let s = { value; old = value; equal; key = None; node } in
   Scheduler.set_level node;
   let running = ref false in
   node.fn <-
@@ -84,6 +88,7 @@ let computed ?equal compute =
            s.value <- next;
            true
          end);
+  if Dev.on then Dev.state s.node (fun [@u] () -> Obj.repr s.value);
   s
 
 let dispose_computed s = Scheduler.dispose s.node

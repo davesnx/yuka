@@ -8,8 +8,11 @@
   action
   answers
   async
+  async_api
+  effect_api
   async_reader
   base
+  boundary
   bridge
   browser
   buffer
@@ -18,18 +21,24 @@
   cycle
   data_digest
   dev
+  dev_api
   element
   form_core
+  head
   island
   json_diff
   json_patch
+  kept
   live_server
+  multipart
   navigation
   navigation_state
   navigation_stub
   navigation_web
   optimistic
   page_context
+  pending
+  pending_dom
   platform
   prefetch
   printer
@@ -39,6 +48,7 @@
   server
   signal
   site
+  source
   state
   status_error
   template

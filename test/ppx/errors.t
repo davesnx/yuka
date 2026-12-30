@@ -374,16 +374,40 @@ Await without async:
   Error: [yuka] Yuka.Await needs the prop 'async'
   [1]
 
-Await without loading:
+Show without loading:
 
   $ cat > w1.mlx <<'X'
-  > let x = <Yuka.Await async=a>(fun v -> <p />)</Yuka.Await>
+  > let x = <Yuka.Show status=s>(fun v -> <p />)</Yuka.Show>
   > X
   $ run w1
-  File "w1.mlx", line 1, characters 8-19:
-  1 | let x = <Yuka.Await async=a>(fun v -> <p />)</Yuka.Await>
-              ^^^^^^^^^^^
-  Error: [yuka] Yuka.Await needs the prop 'loading'
+  File "w1.mlx", line 1, characters 8-18:
+  1 | let x = <Yuka.Show status=s>(fun v -> <p />)</Yuka.Show>
+              ^^^^^^^^^^
+  Error: [yuka] Yuka.Show needs the prop 'loading'
+  [1]
+
+Pending without fallback:
+
+  $ cat > pe0.mlx <<'X'
+  > let x = <Yuka.Pending><p /></Yuka.Pending>
+  > X
+  $ run pe0
+  File "pe0.mlx", line 1, characters 8-21:
+  1 | let x = <Yuka.Pending><p /></Yuka.Pending>
+              ^^^^^^^^^^^^^
+  Error: [yuka] Yuka.Pending takes one prop, fallback
+  [1]
+
+Pending without children:
+
+  $ cat > pe1.mlx <<'X'
+  > let x = <Yuka.Pending fallback="f" />
+  > X
+  $ run pe1
+  File "pe1.mlx", line 1, characters 8-21:
+  1 | let x = <Yuka.Pending fallback="f" />
+              ^^^^^^^^^^^^^
+  Error: [yuka] Yuka.Pending needs children
   [1]
 
 Await with a child that is not a function:
@@ -622,7 +646,7 @@ deriving form refuses a field type it cannot read:
   File "form2.mlx", line 1, characters 16-25:
   1 | type t = { at : int * int } [@@deriving form]
                       ^^^^^^^^^
-  Error: [yuka] a form field must be string, int, float, bool, an option or list of those, or Email.t with Email.of_string and Email.to_string
+  Error: [yuka] a form field must be string, int, float, bool, an option or list of those, Email.t with Email.of_string and Email.to_string, or Yuka.Form.file
   [1]
 
 deriving form refuses type parameters and labels that start with an underscore:
@@ -646,6 +670,47 @@ deriving form refuses type parameters and labels that start with an underscore:
                  ^^^^^^^
   Error: [yuka] a form field name cannot start with '_' (the form uses _yuka_ fields)
   [1]
+
+A file field needs [@max_bytes n], only a file field takes it, and a file field is not a list:
+
+  $ cat > form6.mlx <<'X'
+  > type t = { photo : Yuka.Form.file } [@@deriving form]
+  > X
+  $ run form6
+  File "form6.mlx", line 1, characters 19-33:
+  1 | type t = { photo : Yuka.Form.file } [@@deriving form]
+                         ^^^^^^^^^^^^^^
+  Error: [yuka] a Yuka.Form.file field needs [@max_bytes n]
+  [1]
+
+  $ cat > form7.mlx <<'X'
+  > type t = { name : string; [@max_bytes 10] } [@@deriving form]
+  > X
+  $ run form7
+  File "form7.mlx", line 1, characters 38-40:
+  1 | type t = { name : string; [@max_bytes 10] } [@@deriving form]
+                                            ^^
+  Error: [yuka] [@max_bytes] is for a Yuka.Form.file field
+  [1]
+
+  $ cat > form8.mlx <<'X'
+  > type t = { photos : Yuka.Form.file list } [@@deriving form]
+  > X
+  $ run form8
+  File "form8.mlx", line 1, characters 20-39:
+  1 | type t = { photos : Yuka.Form.file list } [@@deriving form]
+                          ^^^^^^^^^^^^^^^^^^^
+  Error: [yuka] a file field cannot be a list
+  [1]
+
+A file field gives the upload limits to the form:
+
+  $ cat > form9.mlx <<'X'
+  > type t = { photo : Yuka.Form.file; [@max_bytes 10] cover : Yuka.Form.file option; [@max_bytes 20] } [@@deriving form]
+  > X
+  $ run form9 | grep -A1 'Yuka.Runtime_form_upload.make'
+          ~uploads:(Yuka.Runtime_form_upload.make
+                      [("photo", 10); ("cover", 20)])
 
 String.t, Int.t, Float.t and Bool.t are the base kinds, not custom modules:
 
@@ -1112,26 +1177,26 @@ A prop reads one time also when the tag is in a hole:
   Error: Yuka: a prop reads one time; pass the State (<Label text=name />), or use State.peek.
   [1]
 
-A State.get at the top of a Yuka.each row function (form E), also in a hole:
+A State.get at the top of a Yuka.each or Yuka.each_array row function (form E), also in a hole:
 
   $ cat > re1.mlx <<'Y'
-  > let make ~rows ~sel () =
+  > let make ~rows () =
   >   <ul>
-  >     (Yuka.each ~key:(fun item -> item.id) (fun () -> Yuka.State.get rows) (fun item ->
-  >        let on = Yuka.State.get sel = item.id in
-  >        <li class_=(if on then "on" else "")>(Yuka.text item.title)</li>))
+  >     (Yuka.each rows (fun row ->
+  >        let on = Yuka.State.get row in
+  >        <li class_=(if on then "on" else "")>"item"</li>))
   >   </ul>
   > Y
   $ run re1
   File "re1.mlx", line 4, characters 16-34:
-  4 |        let on = Yuka.State.get sel = item.id in
+  4 |        let on = Yuka.State.get row in
                       ^^^^^^^^^^^^^^^^^^
   Error: Yuka: this State.get runs one time and never updates. Read it in the row markup, a memo or an effect, or use State.peek.
   [1]
   $ cat > re2.mlx <<'Y'
   > let view rows sel =
   >   Yuka.hole (fun () ->
-  >     Yuka.each ~key:(fun item -> item.id) rows (fun item ->
+  >     Yuka.each_array ~key:(fun item -> item.id) rows (fun item ->
   >       <Row selected=(Yuka.State.get sel = item.id) />))
   > Y
   $ run re2
@@ -1158,7 +1223,7 @@ Reads that run again, run later, or run one time at the top level compile:
   >     (Yuka.hole (fun () -> Yuka.text (local ())))
   >     (label ())
   >     <Label text=name on_pick=(fun () -> Yuka.State.get sel) />
-  >     (Yuka.each ~key:(fun item -> item.id) (fun () -> Yuka.State.get rows) (fun item ->
+  >     (Yuka.each_array ~key:(fun item -> item.id) (fun () -> Yuka.State.get rows) (fun item ->
   >        <li class_=(if Yuka.State.get sel = item.id then "on" else "")>(Yuka.text item.title)</li>))
   >     <Yuka.Await async=(Remote.async result) loading=(Yuka.text "...")>(fun v -> Yuka.text (v ^ Yuka.State.get name))</Yuka.Await>
   >   </div>

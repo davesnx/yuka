@@ -1,4 +1,4 @@
 (test
  (name run)
- (package yuka-dream)
- (libraries alcotest demo_index yuka yuka-dream dream lwt))
+ (package yuka-server)
+ (libraries alcotest demo_index yuka yuka-server demo_test_client lwt))

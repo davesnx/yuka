@@ -291,6 +291,72 @@ let twice () =
   ignore (prerender out);
   Alcotest.(check (list (pair string string))) "same files" first (files_of out "")
 
+let sitemap () =
+  let sitemap ?site config =
+    let out = Filename.temp_dir "yuka_out" "" in
+    ignore
+      (with_stderr (fun () ->
+           match Lwt_main.run (Yuka_server.prerender ?site ~out config Yuka_routes.app) with
+           | Ok () -> ()
+           | Error m -> Alcotest.fail m));
+    List.assoc_opt "sitemap.xml" (files_of out "")
+  in
+  let expected base =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
+    ^ String.concat ""
+        (List.map
+           (fun path -> "<url><loc>https://example.com" ^ base ^ path ^ "</loc></url>\n")
+           [ (if base = "" then "/" else ""); "/docs"; "/post/hello"; "/guide"; "/post/world" ])
+    ^ "</urlset>\n"
+  in
+  let site = "https://example.com" in
+  Alcotest.(check (option string)) "the HTML pages" (Some (expected "")) (sitemap ~site (site_config ()));
+  Alcotest.(check (option string)) "under a base" (Some (expected "/demo/x")) (sitemap ~site (site_config ~base:"/demo/x" ()));
+  Alcotest.(check (option string)) "no site" None (sitemap (site_config ()));
+  let out = Filename.concat (Filename.temp_dir "yuka_out" "") "site" in
+  match Lwt_main.run (Yuka_server.prerender ~site:"example.com" ~out config Yuka_routes.app) with
+  | Ok () -> Alcotest.fail "accepted"
+  | Error m ->
+      check_true "names the site" (contains m {|"example.com"|});
+      check_true "nothing written" (not (Sys.file_exists out))
+
+let sitemap_run ?(public = []) links =
+  let out = Filename.temp_dir "yuka_out" "" in
+  App.extra_links := links;
+  Fun.protect ~finally:(fun () -> App.extra_links := []) @@ fun () ->
+  let warnings =
+    with_stderr (fun () ->
+        match Lwt_main.run (Yuka_server.prerender ~site:"https://example.com" ~out (Yuka.Server.config ~public ()) Yuka_routes.app) with
+        | Ok () -> ()
+        | Error m -> Alcotest.fail m)
+  in
+  (files_of out "", warnings)
+
+let sitemap_directory () =
+  let skipped name file (written, warnings) =
+    check_true (name ^ ": warning") (contains warnings "/sitemap.xml is a directory, no sitemap written");
+    check_true (name ^ ": the file in it") (List.mem_assoc file written)
+  in
+  skipped "a page below it" "sitemap.xml/child/index.html" (sitemap_run [ "/sitemap.xml/child" ]);
+  skipped "a served directory" "sitemap.xml/s.css" (sitemap_run ~public:[ ("/sitemap.xml", site_static) ] [])
+
+let file_below_file () =
+  let written, warnings = sitemap_run [ "/feed.xml/child"; "/404.html/child" ] in
+  let skipped path file =
+    check_true path (contains warnings (path ^ " and another page need the same name for a file and a directory, not written"));
+    check_true file (List.mem_assoc file written)
+  in
+  skipped "/feed.xml/child" "feed.xml";
+  skipped "/404.html/child" "404.html";
+  check_true "the other pages" (List.mem_assoc "guide/index.html" written)
+
+let sitemap_error_page () =
+  let written, _ = sitemap_run [ "/404.html" ] in
+  check_true "the error page replaces the page" (contains (List.assoc "404.html" written) "missing /404.html");
+  let text = List.assoc "sitemap.xml" written in
+  check_true "the other pages" (contains text "<loc>https://example.com/guide</loc>");
+  check_true "404.html is not in the sitemap" (not (contains text "404.html"))
+
 let prerender_dev_off () =
   Unix.putenv "YUKA_DEV_FILE" "/nonexistent/yuka-dev";
   let out = Filename.temp_dir "yuka_out" "" in
@@ -299,6 +365,24 @@ let prerender_dev_off () =
   check_true "a page" (contains (read "index.html") "<title>Home</title>");
   check_true "no dev script in a page" (not (contains (read "index.html") "EventSource"));
   check_true "no dev script in 404.html" (not (contains (read "404.html") "EventSource"))
+
+let prerender_csp_hash () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let config = Yuka.Server.config ~csp:`Hash ~head:"<script>window.h=1</script>" () in
+  ignore (prerender ~config out);
+  let read name = In_channel.with_open_bin (Filename.concat out name) In_channel.input_all in
+  List.iter
+    (fun name ->
+      let page = read name in
+      check_true (name ^ ": the policy with the SHA-256 of the head script and of the speculation rules")
+        (contains page
+           {|<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="script-src 'sha256-z9dxGau2HJDQDksB0x5j3weTbs9kxMvoQ5Nk8KkQV8I=' 'sha256-noc9jWPkx7Sf6fj4Eowojtg1qcTXxDSHRgItGG0axUw=' 'strict-dynamic'; object-src 'none'; base-uri 'none'"><title>|});
+      check_true (name ^ ": no nonce") (not (contains page "nonce")))
+    [ "index.html"; "404.html" ];
+  let handler = make (Yuka.Server.config ~prerendered:out ~csp:`Hash ()) in
+  let r = call handler "/" in
+  Alcotest.(check string) "the file" (read "index.html") r.body;
+  Alcotest.(check (option string)) "no header" None (header "content-security-policy" r)
 
 let out_inside_a_served_dir () =
   let dir = Filename.temp_dir "yuka_static" "" in
@@ -483,6 +567,53 @@ let no_escape () =
 let echo = Yuka.Action.mutation ~name:"echo" ~input:Yuka.Codec.string ~output:Yuka.Codec.int
 let () = Yuka.Server.Action.implement echo (fun _ s -> Yuka.Async.return (String.length s))
 let quoted size = "\"" ^ String.make (size - 2) 'x' ^ "\""
+
+type upload = { caption : string; photo : Yuka.Form.file; [@max_bytes 10] } [@@deriving form]
+
+let upload = Yuka.Form.action ~name:"upload" ~fields:upload_form ~output:Yuka.Codec.string
+let uploaded = ref []
+
+let () =
+  Yuka.Server.Form.implement upload (fun _ u ->
+      uploaded := (u.caption ^ "|" ^ u.photo.filename ^ "|" ^ u.photo.content_type ^ "|" ^ u.photo.content) :: !uploaded;
+      Yuka.Async.return (Ok u.photo.filename))
+
+let file_upload () =
+  let handler = make config in
+  let post target parts =
+    uploaded := [];
+    let part (name, file, content) =
+      "--b0und\r\nContent-Disposition: form-data; name=\"" ^ name ^ "\""
+      ^ (match file with Some f -> "; filename=\"" ^ f ^ "\"\r\nContent-Type: text/plain" | None -> "")
+      ^ "\r\n\r\n" ^ content ^ "\r\n"
+    in
+    let headers = ("Content-Type", "multipart/form-data; boundary=b0und") :: same_origin in
+    let body = String.concat "" (List.map part parts) ^ "--b0und--\r\n" in
+    let r = call ~meth:"POST" ~headers ~body handler target in
+    (r.status, r.body)
+  in
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ] in
+  Alcotest.(check int) "a page post is 303" 303 status;
+  Alcotest.(check (list string)) "the function gets the file" [ "Cat|cat.txt|text/plain|meow" ] !uploaded;
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ] in
+  Alcotest.(check (pair int (list string))) "a file over the limit is 422, no call" (422, []) (status, !uploaded);
+  Alcotest.(check (pair int string))
+    "the island post answers JSON" (200, {|{"ok":{"value":"cat.txt"}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ]);
+  Alcotest.(check (pair int string))
+    "the island post of a file over the limit has the field error"
+    (200, {|{"ok":{"errors":[["photo","File is too large (at most 10 bytes)"]]}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ]);
+  Alcotest.(check int) "a body over the upload limit is 413" 413
+    (fst (post "/_yuka/action/upload" [ ("photo", Some "huge.txt", String.make (2 * 1_048_576) 'x') ]));
+  uploaded := [];
+  let r =
+    call ~meth:"POST"
+      ~headers:[ ("Content-Type", "multipart/form-data; boundary=b0und"); ("Origin", "http://evil.test"); ("Host", "app.test") ]
+      ~body:"--b0und\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a\"\r\n\r\nx\r\n--b0und--\r\n" handler
+      "/_yuka/action/upload"
+  in
+  Alcotest.(check (pair int (list string))) "a foreign origin is 403, no call" (403, []) (r.status, !uploaded)
 
 let body_limit () =
   let handler = make config in
@@ -710,7 +841,7 @@ let request_log () =
   List.iter
     (fun prefix ->
       match line_for prefix with
-      | Some l -> check_true (l ^ ": a time") (String.ends_with ~suffix:"ms" l)
+      | Some l -> check_true (l ^ ": a time") (contains l "ms ")
       | None -> Alcotest.failf "no line %S in %s" prefix (String.concat " | " lines))
     [ "GET /docs 200 "; "GET /slow 200 "; "GET /static/s.css 200 "; "GET /post/nope 404 " ];
   Alcotest.(check int) "one line per request" 4 (List.length lines);
@@ -718,6 +849,23 @@ let request_log () =
   got := [];
   ignore (call (quiet config) "/docs");
   Alcotest.(check int) "log_requests:false" 0 (List.length (List.filter (fun (level, _) -> level = `Info) !got))
+
+let request_ids () =
+  let got = ref [] in
+  let config = Yuka.Server.config ~log:(fun _ m -> got := m :: !got) () in
+  let id ?trust_proxy sent =
+    let r = call ~headers:[ ("X-Request-Id", sent) ] (Yuka_server.handler ?trust_proxy config Yuka_routes.app) "/request-id" in
+    match headers "x-request-id" r with
+    | [ id ] ->
+        Alcotest.(check string) "Yuka_server.request_id" id r.body;
+        check_true "the log line" (List.exists (String.ends_with ~suffix:(" " ^ id)) !got);
+        id
+    | ids -> Alcotest.failf "%d ids" (List.length ids)
+  in
+  let made id = String.length id = 32 && id <> "proxy-1" in
+  check_true "the client's id is not used" (made (id "proxy-1"));
+  Alcotest.(check string) "the proxy's id" "proxy-1" (id ~trust_proxy:true "proxy-1");
+  List.iter (fun bad -> check_true "not a valid id" (made (id ~trust_proxy:true bad))) [ "a b"; "<b>"; String.make 129 'a' ]
 
 let with_temp_dir prefix f =
   let dir = Filename.temp_dir prefix "" in
@@ -865,6 +1013,58 @@ let secure () =
   check_true "Secure" (List.mem "Secure" (List.map String.trim (String.split_on_char ';' (List.hd (set_cookies r)))));
   let plain = call ~headers:(with_cookie ("yuka-session", snd (cookie_of (call (make config) "/session")))) handler "/session" in
   Alcotest.(check int) "the plain cookie name is not read" 1 (List.length (set_cookies plain))
+
+let env () =
+  let module Env = Yuka_server.Env in
+  let fields =
+    Env.(
+      let+ secret = required "YUKA_TEST_SECRET" string
+      and+ port = default "YUKA_TEST_PORT" int 8080
+      and+ dsn = optional "YUKA_TEST_DSN" string in
+      (secret, port, dsn))
+  in
+  let check name expected = Alcotest.(check (result (triple string int (option string)) string)) name expected (Env.read fields) in
+  check "a required variable that is not set" (Error "YUKA_TEST_SECRET is not set");
+  Unix.putenv "YUKA_TEST_PORT" "hunter2";
+  check "every error, without the value" (Error "YUKA_TEST_SECRET is not set\nYUKA_TEST_PORT is not valid");
+  Unix.putenv "YUKA_TEST_SECRET" "s";
+  Unix.putenv "YUKA_TEST_PORT" "";
+  check "an empty value is not set" (Ok ("s", 8080, None));
+  Unix.putenv "YUKA_TEST_PORT" "90";
+  Unix.putenv "YUKA_TEST_DSN" "dsn";
+  check "all set" (Ok ("s", 90, Some "dsn"))
+
+let flash () =
+  let module Request = Yuka.Server.Request in
+  let request ?(headers = []) () = Yuka.Server.Testing.request ~header:(fun name -> List.assoc_opt name headers) () in
+  (match Yuka_server.Flash.set sessions (request ()) (String.make 5000 'a') with
+  | Error _ -> ()
+  | Ok () -> Alcotest.fail "a message longer than a cookie");
+  let handler =
+    Yuka_server.handler ~sessions ~log_requests:false
+      (Yuka.Server.config
+         ~before:(fun request ->
+           if Request.path request = "/save" then begin
+             (match Yuka_server.Flash.set sessions request {js|Saved; é|js} with Ok () -> () | Error m -> Alcotest.fail m);
+             Yuka.Async.map Option.some (Yuka.Server.see_other "/docs")
+           end
+           else
+             Yuka.Async.map Option.some
+               (Yuka.Server.text (Option.value (Yuka_server.Flash.take sessions request) ~default:"none")))
+         ())
+      Yuka_routes.app
+  in
+  let saved = call handler "/save" in
+  let name, value = cookie_of saved in
+  Alcotest.(check string) "the cookie name" "yuka-flash" name;
+  let prefetched = call ~headers:(("Yuka-Prefetch", "hover") :: with_cookie (name, value)) handler "/docs" in
+  Alcotest.(check (pair string (list string))) "a prefetch leaves it" ("none", []) (prefetched.body, set_cookies prefetched);
+  let shown = call ~headers:(with_cookie (name, value)) handler "/docs" in
+  Alcotest.(check string) "the next page" {js|Saved; é|js} shown.body;
+  check_true "and removes it" (List.exists (fun c -> contains c "yuka-flash=;" && contains c "Max-Age=0") (set_cookies shown));
+  Alcotest.(check string) "a forged message" "none" (call ~headers:(with_cookie (name, "Forged." ^ String.make 64 'a')) handler "/docs").body;
+  let without = call handler "/docs" in
+  Alcotest.(check (pair string (list string))) "no message" ("none", []) (without.body, set_cookies without)
 
 let signed_cookies () =
   let request cookie = Yuka.Server.Testing.request ~header:(function "cookie" -> Some cookie | _ -> None) () in
@@ -1113,13 +1313,13 @@ let live_silent () =
   Lwt_main.run (wait_for "the server socket is closed" (fun () -> open_fds () <= baseline))
 
 let lifetime () =
-  let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:2. ~secret ()) ~log_requests:false config Yuka_routes.app in
+  let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:6. ~secret ()) ~log_requests:false config Yuka_routes.app in
   Unix.sleepf (1.05 -. Float.rem (Unix.gettimeofday ()) 1.);
   let cookie, token = session_and_token handler in
   let id, _ = session_id handler (with_cookie cookie) in
   let got, cookies = session_id handler (with_cookie cookie) in
   Alcotest.(check (pair string int)) "fresh: kept, no new cookie" (id, 0) (got, List.length cookies);
-  Unix.sleepf 1.3;
+  Unix.sleepf 4.;
   let r = call ~headers:(with_cookie cookie) handler "/session" in
   let renewed = cookie_of r in
   Alcotest.(check string) "under half its life: the same id" id r.body;
@@ -1127,7 +1327,7 @@ let lifetime () =
   (match live_hello handler ~cookie:(cookie_text renewed) token with
   | Ws.Text t -> check_true "the token is valid with the renewed cookie" (contains t {|"t":"hello"|})
   | f -> Alcotest.failf "the token with the renewed cookie: %s" (Ws.show f));
-  Unix.sleepf 1.3;
+  Unix.sleepf 3.;
   Alcotest.(check string) "an expired token" "close 4403" (Ws.show (live_hello handler ~cookie:(cookie_text renewed) token));
   Alcotest.(check string) "the renewed cookie keeps the session" id (fst (session_id handler (with_cookie renewed)));
   let got, cookies = session_id handler (with_cookie cookie) in
@@ -1135,7 +1335,7 @@ let lifetime () =
 
 let absolute_limit () =
   let handler =
-    Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:2. ~max_lifetime:3. ~secret ()) ~log_requests:false config
+    Yuka_server.handler ~sessions:(Yuka_server.sessions ~lifetime:4. ~max_lifetime:6. ~secret ()) ~log_requests:false config
       Yuka_routes.app
   in
   Unix.sleepf (1.05 -. Float.rem (Unix.gettimeofday ()) 1.);
@@ -1143,19 +1343,19 @@ let absolute_limit () =
   let r = call handler "/session" in
   let id = r.body in
   let rec use cookie =
-    Unix.sleepf 0.6;
+    Unix.sleepf 1.2;
     let at = Unix.gettimeofday () -. started in
     let r = call ~headers:(with_cookie cookie) handler "/session" in
     if r.body <> id then (at, r)
-    else if at > 4.5 then Alcotest.failf "the session %s is still valid after %.1f seconds" id at
+    else if at > 9. then Alcotest.failf "the session %s is still valid after %.1f seconds" id at
     else use (match set_cookies r with [] -> cookie | _ -> cookie_of r)
   in
   let at, r = use (cookie_of r) in
-  let limit = 3. -. Float.rem started 1. in
+  let limit = 6. -. Float.rem started 1. in
   check_true
     (Printf.sprintf "a new session after the absolute limit, not before (%.2f s, limit %.2f s)" at limit)
     (at >= limit -. 0.1);
-  check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 4.);
+  check_true (Printf.sprintf "a new session at the first request after the limit (%.1f s)" at) (at < 8.);
   Alcotest.(check string) "the new session is kept" r.body (fst (session_id handler (with_cookie (cookie_of r))))
 
 let error_handler () =
@@ -1772,11 +1972,16 @@ let () =
     [
       ( "prerender",
         [
+          case "~site writes sitemap.xml of the HTML pages" sitemap;
+          case "no sitemap over a sitemap.xml directory" sitemap_directory;
+          case "a /404.html page is not in the sitemap" sitemap_error_page;
+          case "a route below the file name of another page" file_below_file;
           case "seeds, crawled links, 404.html, assets" pages;
           case "twice gives the same files" twice;
           case "under a base: requests and links have it, file names do not" based;
           case "the handler serves prerendered files" serve;
           case "a prerender with ~dev:true writes no dev script" prerender_dev_off;
+          case "a prerender with ~csp:`Hash writes the policy with the hashes in each page" prerender_csp_hash;
           case "out inside a served directory is refused" out_inside_a_served_dir;
         ] );
       ( "cycle",
@@ -1796,6 +2001,7 @@ let () =
       ( "body",
         [
           case "the body limit" body_limit;
+          case "a multipart post with a file" file_upload;
           case "Expect: 100-continue" expect_continue;
           case "a refused body is skipped by its framing" refused_body_framing;
           case "an unread body is not a next request" unread_body;
@@ -1814,6 +2020,7 @@ let () =
         [
           case "Console reaches the log" log;
           case "one line per request" request_log;
+          case "request ids" request_ids;
           case "failures after the head reach the config log" failure_logs;
           case "error lines have no query" no_query_in_error_logs;
           case "a log that raises" raising_log;
@@ -1825,6 +2032,8 @@ let () =
           case "no sessions" no_sessions;
           case "secure cookies" secure;
           case "signed cookies" signed_cookies;
+          case "environment" env;
+          case "flash messages" flash;
           case "a short secret is refused" short_secret;
           case "renewal and expiry" lifetime;
           case "renewal stops at the absolute limit" absolute_limit;

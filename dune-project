@@ -54,11 +54,8 @@
    (= :version))
   (dream
    (>= 1.0.0~alpha8))
+  digestif
   lwt
-  (mlx
-   (and
-    :with-test
-    (>= 0.12)))
   (alcotest :with-test)
   (odoc :with-doc)))
 
@@ -100,6 +97,10 @@
   magic-mime
   (mirage-crypto-rng
    (>= 1.2.0))
+  (mlx
+   (and
+    :with-test
+    (>= 0.12)))
   (alcotest :with-test)
   (odoc :with-doc)))
 

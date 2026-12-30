@@ -10,6 +10,11 @@ module Signed_cookie = struct
   let get = Session.verified_cookie
 end
 
+module Flash = struct
+  let set = Session.set_flash
+  let take = Session.take_flash
+end
+
 type connection = {
   fd : Lwt_unix.file_descr;
   peer : Unix.sockaddr;
@@ -58,6 +63,41 @@ let force_close c =
     (try Lwt_unix.shutdown c.fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ());
     Lwt.async (fun () -> close_socket c)
   end
+
+module Env = struct
+  module Param = Yuka.Router.Param
+
+  type 'a t = unit -> ('a, string list) result
+
+  let string = Param.string
+  let int = Param.int
+  let bool = Param.bool
+
+  let optional name param () =
+    match Sys.getenv_opt name with
+    | None | Some "" -> Ok None
+    | Some value -> (
+        match Param.decode param value with
+        | Some value -> Ok (Some value)
+        | None -> Error [ name ^ " is not valid" ])
+
+  let ( let+ ) field f () = Result.map f (field ())
+  let default name param value = ( let+ ) (optional name param) (Option.value ~default:value)
+
+  let required name param () =
+    Result.bind (optional name param ()) (Option.to_result ~none:[ name ^ " is not set" ])
+
+  let ( and+ ) a b () =
+    match (a (), b ()) with
+    | Ok a, Ok b -> Ok (a, b)
+    | Error a, Error b -> Error (a @ b)
+    | Error e, Ok _ | Ok _, Error e -> Error e
+
+  let read fields = Result.map_error (String.concat "\n") (fields ())
+
+  let read_exn fields =
+    match read fields with Ok value -> value | Error message -> invalid_arg ("environment:\n" ^ message)
+end
 
 module Io = struct
   type socket = connection
@@ -131,6 +171,7 @@ type request = {
   store : Session.t option;
   mutable session : session;
   mutable head_sent : bool;
+  id : string;
   log : Yuka.Server.log_level -> string -> unit;
   finish : int -> unit;
 }
@@ -257,6 +298,8 @@ end
 module Cycle = Yuka.Server.Adapter.Make (Backend)
 
 let request yuka_request = Option.map (fun r -> r.reqd) (Cycle.backend_request yuka_request)
+let request_id yuka_request = Option.map (fun r -> r.id) (Cycle.backend_request yuka_request)
+let id_header = "x-request-id"
 let framing = [ "content-length"; "transfer-encoding" ]
 let without names headers = List.filter (fun (n, _) -> not (List.mem (String.lowercase_ascii n) names)) headers
 let has name headers = List.exists (fun (n, _) -> String.lowercase_ascii n = name) headers
@@ -271,12 +314,12 @@ let cookie_headers r =
 
 let start r ~status ~headers respond =
   r.head_sent <- true;
-  let headers = headers @ cookie_headers r in
+  let headers = without [ id_header ] headers @ cookie_headers r @ [ (id_header, r.id) ] in
   let refused reason =
     r.log `Error ("Yuka_server: the answer to " ^ path r ^ " cannot be sent (" ^ reason ^ "); answered 500");
     let text = "Internal Server Error" in
     Reqd.respond_with_string r.reqd
-      (Ache.Response.create ~headers:(Ache.Headers.of_list plain_headers) `Internal_server_error)
+      (Ache.Response.create ~headers:(Ache.Headers.of_list (plain_headers @ [ (id_header, r.id) ])) `Internal_server_error)
       (if is_head r then "" else text);
     r.finish 500;
     None
@@ -523,9 +566,19 @@ let send r = function
 let method_name r = Ache.Method.to_string (ache_request r).meth
 
 let request_line r status started =
-  Printf.sprintf "%s %s %d %.1fms" (method_name r) (path r) status ((Unix.gettimeofday () -. started) *. 1000.)
+  Printf.sprintf "%s %s %d %.1fms %s" (method_name r) (path r) status ((Unix.gettimeofday () -. started) *. 1000.) r.id
 
-let handler ?node ?sessions ?(log_requests = true) config app : handler =
+let valid_id id =
+  id <> ""
+  && String.length id <= 128
+  && String.for_all (function 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' | '~' | '+' | '/' | '=' -> true | _ -> false) id
+
+let id_of ~trust_proxy reqd =
+  match Ache.Headers.get (Reqd.request reqd).headers id_header with
+  | Some id when trust_proxy && valid_id id -> id
+  | _ -> Session.random_hex 16
+
+let handler ?node ?sessions ?(log_requests = true) ?(trust_proxy = false) config app : handler =
   let log level message = try Yuka.Server.Adapter.log config level message with _ -> () in
   fun conn reqd ->
     let started = Unix.gettimeofday () in
@@ -536,6 +589,7 @@ let handler ?node ?sessions ?(log_requests = true) config app : handler =
         store = sessions;
         session = Unasked;
         head_sent = false;
+        id = id_of ~trust_proxy reqd;
         log;
         finish = (fun status -> if log_requests then log `Info (request_line r status started));
       }
@@ -915,10 +969,10 @@ let supervise ~workers ~address ~listening work =
       reap ();
       Option.iter failwith !failed)
 
-let run ?interface ?port ?listening ?(workers = 1) ?sessions ?node ?log_requests ?write_timeout ?live_timeout ?max_connections
-    ?drain_timeout config app =
+let run ?interface ?port ?listening ?(workers = 1) ?sessions ?node ?log_requests ?trust_proxy ?write_timeout ?live_timeout
+    ?max_connections ?drain_timeout config app =
   if workers < 1 then invalid_arg (Printf.sprintf "Yuka_server.run: workers %d is not positive" workers);
-  let handler = handler ?node ?sessions ?log_requests config app in
+  let handler = handler ?node ?sessions ?log_requests ?trust_proxy config app in
   if workers = 1 then
     until_signal ~signals:[ Sys.sigint; Sys.sigterm ] (fun stop ->
         serve ?interface ?port ~stop ?listening ?write_timeout ?live_timeout ?max_connections ?drain_timeout handler)
@@ -1033,9 +1087,9 @@ let check_out out config =
   | Some (_, dir) -> Error (Printf.sprintf "Yuka_server.prerender: out %S is inside the served directory %S" out dir)
   | None -> Ok ()
 
-let write_pages ~out config app =
+let write_pages ~sitemap ~out config app =
   let ( let* ) = Lwt.bind in
-  let seen = Hashtbl.create 64 and queue = Queue.create () in
+  let seen = Hashtbl.create 64 and queue = Queue.create () and pages = ref [] and written = ref [ "404.html" ] in
   let add path =
     if not (Hashtbl.mem seen path) then begin
       Hashtbl.add seen path ();
@@ -1043,6 +1097,7 @@ let write_pages ~out config app =
     end
   in
   let warn path fmt = Printf.eprintf ("yuka-server prerender: %s " ^^ fmt ^^ "\n%!") path in
+  let clash a b = String.starts_with ~prefix:(a ^ "/") b || String.starts_with ~prefix:(b ^ "/") a in
   let rec visit () =
     match Queue.take_opt queue with
     | None -> Lwt.return_unit
@@ -1052,16 +1107,22 @@ let write_pages ~out config app =
         let status = response.status in
         let ok = status >= 200 && status < 300 in
         match Yuka.Server.Prerender.file path with
+        | Some file when ok && List.exists (clash file) !written ->
+            warn path "and another page need the same name for a file and a directory, not written";
+            visit ()
         | Some file when ok ->
             write_file (Filename.concat out file) body;
-            if is_html response then
+            written := file :: !written;
+            if is_html response then begin
+              if file <> "404.html" then pages := path :: !pages;
               List.iter
                 (fun link ->
                   match Yuka.Server.Prerender.path config link with
                   | Some link when (not (Hashtbl.mem seen link)) && Yuka.Server.Prerender.prerenderable config app link ->
                       add link
                   | _ -> ())
-                (Yuka.Server.Prerender.links body);
+                (Yuka.Server.Prerender.links body)
+            end;
             visit ()
         | None when ok ->
             warn path "answered %d but cannot be a file name, not written" status;
@@ -1079,10 +1140,25 @@ let write_pages ~out config app =
   List.iter
     (fun (prefix, dir) -> copy dir (Filename.concat out (String.sub prefix 1 (String.length prefix - 1))))
     (Yuka.Server.Prerender.served_dirs config);
+  Option.iter
+    (fun sitemap ->
+      let file = Filename.concat out "sitemap.xml" in
+      if List.mem "sitemap.xml" !written then warn "/sitemap.xml" "is a page of the app, no sitemap written"
+      else if Sys.file_exists file && Sys.is_directory file then
+        warn "/sitemap.xml" "is a directory, no sitemap written"
+      else write_file file (sitemap (List.rev_map (Yuka.Server.Prerender.target config) !pages)))
+    sitemap;
   Lwt.return_unit
 
-let prerender ~out config app =
-  let config = Yuka.Server.Prerender.config config in
-  match check_out out config with
+let prerender ?site ~out config app =
+  let config =
+    Yuka.Server.Prerender.config ~sha256:(fun s -> Digestif.SHA256.(to_raw_string (digest_string s))) config
+  in
+  let sitemap =
+    match site with
+    | Some site -> Result.map Option.some (Yuka.Server.Prerender.sitemap ~site)
+    | None -> Ok None
+  in
+  match Result.bind sitemap (fun sitemap -> Result.map (fun () -> sitemap) (check_out out config)) with
   | Error _ as e -> Lwt.return e
-  | Ok () -> Lwt.map Result.ok (write_pages ~out config app)
+  | Ok sitemap -> Lwt.map Result.ok (write_pages ~sitemap ~out config app)

@@ -14,18 +14,23 @@ let config =
     ~public:[ ("/static", "static") ]
     ~styles:[ "/static/style.css" ] ()
 
-let handler = Dream.set_secret "test" @@ Dream.cookie_sessions @@ Yuka_dream.handler config Yuka_routes.app
+let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~secret:"a test secret of at least 32 bytes" ()) config Yuka_routes.app
 
-let call ?(meth = `GET) ?(headers = []) ?(body = "") target =
-  let response = Dream.test handler (Dream.request ~method_:meth ~target ~headers body) in
-  (Dream.status_to_int (Dream.status response), response, Lwt_main.run (Dream.body response))
+let fetch ?meth ?headers ?body handler target =
+  match Demo_test_client.request ?meth ?headers ?body handler target with
+  | Ok response -> response
+  | Error message -> Alcotest.fail message
+
+let call ?meth ?headers ?body target =
+  let response = fetch ?meth ?headers ?body handler target in
+  (response.status, response, response.body)
 
 let get target =
   let status, _, body = call target in
   Alcotest.(check int) ("status of " ^ target) 200 status;
   body
 
-let header response name = Dream.header response name
+let header response name = Demo_test_client.header response name
 
 let index () =
   let status, response, html = call "/" in
@@ -37,8 +42,8 @@ let index () =
   has html "My issues";
   has html "<a class=\"nav-link\" href=\"/\" aria-current=\"page\">Issues</a>";
   has html "<yuka-island data-name=\"Demo_shared.Issue_list\" data-id=\"i";
-  has html "<yuka-island data-name=\"Demo_shared.New_issue\" data-id=\"i3\" style=\"display:contents\" data-start=\"interaction\" data-ctx=\"yuka.route=route\">";
-  has html "<yuka-island data-name=\"Demo_shared.Nav_progress\" data-id=\"i2\" style=\"display:contents\" data-start=\"idle\" data-ctx=\"yuka.route=route\">";
+  has html "<yuka-island data-name=\"Demo_shared.New_issue\" data-id=\"i3\" style=\"display:contents\" data-start=\"interaction\">";
+  has html "<yuka-island data-name=\"Demo_shared.Nav_progress\" data-id=\"i2\" style=\"display:contents\" data-start=\"idle\">";
   has html "<script type=\"module\" async src=\"/_yuka/app/demo/client/main.js\"></script>";
   has html "data-start=\"idle\"";
   lacks html "Demo_shared.Issue_props";
@@ -161,7 +166,8 @@ let header_links () =
   has html {|<a class="workspace-link" href="/w/stress" aria-current="false">|};
   has html {|<a class="topbar-link" href="https://github.com/davesnx/yuka" target="_blank" rel="noopener"|};
   has html {|<a class="topbar-link" href="https://x.com/davesnx" target="_blank" rel="noopener">|};
-  has html {|src="/static/davesnx.jpg"|};
+  has html
+    {|<img src="/_yuka/img/davesnx-115637ff.jpg" alt="" width="96" height="96" srcset="/_yuka/img/davesnx-115637ff.jpg 96w" sizes="22px" loading="eager" decoding="async" class="profile-avatar">|};
   has html "@davesnx";
   let html = get "/w/stress/my" in
   has html {|<a class="workspace-link" href="/w/stress" aria-current="true">|};
@@ -313,14 +319,20 @@ let form_post () =
 
 let prerendered () =
   let out = Filename.temp_dir "yuka_demo" "" in
-  (match Lwt_main.run (Yuka_dream.prerender ~out (Yuka.Server.config ()) Yuka_routes.app) with
+  (match Lwt_main.run (Yuka_server.prerender ~site:"https://yuka.example" ~out (Yuka.Server.config ()) Yuka_routes.app) with
   | Ok () -> ()
   | Error m -> Alcotest.fail m);
-  let handler = Yuka_dream.handler (Yuka.Server.config ~prerendered:out ()) Yuka_routes.app
+  Alcotest.(check string) "sitemap.xml"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+     <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
+     <url><loc>https://yuka.example/about</loc></url>\n\
+     </urlset>\n"
+    (In_channel.with_open_bin (Filename.concat out "sitemap.xml") In_channel.input_all);
+  let handler = Yuka_server.handler (Yuka.Server.config ~prerendered:out ()) Yuka_routes.app
   in
   let call meth =
-    let response = Dream.test handler (Dream.request ~method_:meth ~target:"/about" "") in
-    (Dream.status_to_int (Dream.status response), Lwt_main.run (Dream.body response))
+    let response = fetch ~meth handler "/about" in
+    (response.status, response.body)
   in
   let status, body = call `GET in
   Alcotest.(check int) "GET" 200 status;
@@ -717,6 +729,14 @@ let markdown_safety () =
   unsafe_markdown html;
   Alcotest.(check int) "raw HTML shown as text in the description and the comment" 2 (count html {|&lt;img src="x" onerror="alert('inline')"&gt;|})
 
+let code_style_transpose () =
+  let check = Alcotest.(check (option (list (list int)))) in
+  check "rows of the same length" (Some [ [ 1; 3 ]; [ 2; 4 ] ]) (Code_style.transpose [ [ 1; 2 ]; [ 3; 4 ] ]);
+  check "a later row is shorter" None (Code_style.transpose [ [ 1; 2 ]; [ 3 ] ]);
+  check "a later row is longer" None (Code_style.transpose [ [ 1 ]; [ 3; 4 ] ]);
+  check "no rows" (Some []) (Code_style.transpose []);
+  check "empty rows" (Some []) (Code_style.transpose [ []; [] ])
+
 let region_of_host () =
   Alcotest.(check (option string)) "neon" (Some "eu-central-1, aws") (Store.region_of_host "ep-name-123456.eu-central-1.aws.neon.tech");
   Alcotest.(check (option string)) "neon with a cell" (Some "us-east-1, aws")
@@ -744,12 +764,13 @@ let () =
           Alcotest.test_case "canvas" `Quick canvas;
           Alcotest.test_case "about has no JavaScript" `Quick about;
           Alcotest.test_case "redirect, 405, HEAD, endpoint, assets" `Quick rules;
-          Alcotest.test_case "prerendered /about, GET and HEAD" `Quick prerendered;
+          Alcotest.test_case "prerendered /about, GET and HEAD, sitemap.xml" `Quick prerendered;
           Alcotest.test_case "the new issue form posts with no JavaScript" `Quick form_post;
           Alcotest.test_case "action route" `Quick action_route;
           Alcotest.test_case "markdown in the issue page" `Quick markdown_page;
           Alcotest.test_case "markdown keeps out HTML and unsafe links" `Quick markdown_safety;
           Alcotest.test_case "code in the seed data is highlighted" `Quick seed_code_is_highlighted;
+          Alcotest.test_case "code style transpose refuses rows of different lengths" `Quick code_style_transpose;
         ] );
       ( "actions",
         [

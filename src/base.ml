@@ -15,6 +15,7 @@ type owner = Scheduler.owner = {
 
 let current_owner : owner option ref = ref None
 let current_owner () = Scheduler.here current_owner (fun d -> d.owner)
+let () = if Dev.on then Dev.owners (fun [@u] () -> !(current_owner ()))
 
 let new_owner () =
   let current_owner = current_owner () in
@@ -107,7 +108,7 @@ let run_effect queue ?cleanup body =
         teardown ();
         let result = with_owner child body in
         (match cleanup with
-        | Some cleanup -> last := Some (fun () -> cleanup result)
+        | Some cleanup -> last := Some (fun () -> Scheduler.quiet (fun () -> cleanup result))
         | None -> ());
         false)
   in
@@ -116,6 +117,7 @@ let run_effect queue ?cleanup body =
     teardown ()
   in
   node.owner <- Some child;
+  if Dev.on then (match Dev.name_of body with Some s -> Dev.name node s | None -> ());
   if queue == Scheduler.late && !(Scheduler.depth ()) > 0 then begin
     node.state <- 2;
     let late = Scheduler.mine queue in
@@ -147,7 +149,26 @@ let run_effect queue ?cleanup body =
       else if child.last != None || !last != None then own teardown;
       match later with Some e -> raise e | None -> ())
 
+let warn_ownerless cleanup body =
+  if !(current_owner ()) != None || !(Scheduler.depth ()) = 0 then body
+  else
+    let created = ref (Some (Dev.ownerless_effect ())) in
+    let warned () =
+      let result = body () in
+      (match (!created, !(Scheduler.listener ())) with
+      | Some error, Some node when cleanup != None || node.head != None ->
+          created := None;
+          Dev.warn_ownerless error
+      | _ -> ());
+      result
+    in
+    (match Dev.name_of body with Some name -> Dev.name warned name | None -> ());
+    warned
+
 module Effect = struct
-  let before ?cleanup body = run_effect Scheduler.queue ?cleanup body
-  let after ?cleanup body = run_effect Scheduler.late ?cleanup body
+  let before ?cleanup body =
+    run_effect Scheduler.queue ?cleanup (if Dev.on then warn_ownerless cleanup body else body)
+
+  let after ?cleanup body =
+    run_effect Scheduler.late ?cleanup (if Dev.on then warn_ownerless cleanup body else body)
 end

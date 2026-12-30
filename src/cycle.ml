@@ -11,26 +11,38 @@ type stop =
   | Redirect_off_site of { location : string; kind : redirect }
   | Fail of string
 
-type page = { title : string; head : string; body : unit -> node }
+type page = { head : Head.t; html : string; body : unit -> node }
 
-let page ?(title = "") ?(head = "") body = { title; head; body }
+let page ?title ?lang ?(html_attributes = []) ?(head = Head.empty) body =
+  let b = Printer.Buffer.create 16 in
+  List.iter
+    (fun (name, value) -> Printer.add_attr b ~tag:"html" name value)
+    (match lang with Some l -> ("lang", l) :: html_attributes | None -> html_attributes);
+  { head = Head.merge head (Head.make ?title ()); html = Printer.Buffer.contents b; body }
+
+let with_heads heads (p : page) = { p with head = List.fold_right Head.merge heads p.head }
+let page_title (p : page) = Option.value p.head.title ~default:""
 
 type layer = { key : string; wrap : server Kind.element -> server Kind.element }
 
 let data_key key data = key ^ "#" ^ Option.value (Data_digest.of_value data) ~default:"-"
 type plan = { layers : layer list; page : page; overlay : page option }
 
-type cache = string
+type keep = { max_age : float option }
+type cache = { control : string; keep : keep option }
 
-let no_store = "no-store"
-let no_cache = "no-cache"
-let private_cache ~max_age = "private, max-age=" ^ string_of_int max_age
+let control control = { control; keep = None }
+let no_store = control "no-store"
+let no_cache = control "no-cache"
+let private_cache ~max_age = control ("private, max-age=" ^ string_of_int max_age)
 
 let public ?s_max_age ~max_age () =
-  "public, max-age=" ^ string_of_int max_age
-  ^ match s_max_age with Some s -> ", s-maxage=" ^ string_of_int s | None -> ""
+  control
+    ("public, max-age=" ^ string_of_int max_age
+    ^ match s_max_age with Some s -> ", s-maxage=" ^ string_of_int s | None -> "")
 
-let immutable = "public, max-age=31536000, immutable"
+let immutable = control "public, max-age=31536000, immutable"
+let keep ?max_age (c : cache) = { c with keep = Some { max_age = Option.map float_of_int max_age } }
 
 let same_name a b = String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)
 
@@ -44,9 +56,20 @@ let merge_headers lists =
     (fun acc l -> List.filter (fun (n, _) -> not (has_header n l)) acc @ l)
     [] lists
 
+let security_headers =
+  [
+    ("x-content-type-options", "nosniff");
+    ("referrer-policy", "strict-origin-when-cross-origin");
+    ("x-frame-options", "SAMEORIGIN");
+  ]
+
+let rule_headers lists =
+  List.filter (fun (_, v) -> not (String.equal v "")) (merge_headers (security_headers :: lists))
+
 type rules = {
   headers : (string * string) list;
-  cache : cache option;
+  cache : string option;
+  keep : keep option;
   prefetch : Prefetch.level;
   prerender : bool;
 }
@@ -56,14 +79,14 @@ let answer_cache headers cache =
   | Some (_, v) -> Some v
   | None -> cache
 
+let mentions text part =
+  let n = String.length part in
+  let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+  at 0
+
 let shared_cache value =
   let v = String.lowercase_ascii value in
-  let has part =
-    let n = String.length part in
-    let rec at i = i + n <= String.length v && (String.sub v i n = part || at (i + 1)) in
-    at 0
-  in
-  has "public" || has "s-maxage"
+  mentions v "public" || mentions v "s-maxage"
 
 let lasting cache =
   List.exists
@@ -74,13 +97,15 @@ let lasting cache =
     (String.split_on_char ',' cache)
 
 let rules ~headers ?cache ?(prefetch = Prefetch.default) ~prerender () =
-  let headers = merge_headers headers in
+  let headers = rule_headers headers in
+  let keep = Option.bind cache (fun (c : cache) -> c.keep) in
+  let cache = Option.map (fun (c : cache) -> c.control) cache in
   let prefetch =
     match prefetch with
     | `Idle when not (Option.fold ~none:false ~some:lasting (answer_cache headers cache)) -> `Visible
     | p -> p
   in
-  { headers; cache; prefetch; prerender }
+  { headers; cache; keep; prefetch; prerender }
 
 type body =
   | String of string
@@ -152,7 +177,7 @@ let app ~build ~headers ~prerender ~pages ~find ~resolve ~missing =
   App
     {
       build;
-      headers = merge_headers [ headers ];
+      headers = rule_headers [ headers ];
       prerender;
       prefetch = List.fold_left highest `Off pages;
       find;
@@ -191,6 +216,7 @@ type assets = {
   import_map : (string * string) list;
   preload : string -> string list;
   immutable : string -> bool;
+  islands : string list;
 }
 
 let fingerprint text =
@@ -215,6 +241,10 @@ let modules ~dir ~entry ~manifest ~packages ~digest =
         import_map = Server.import_map ~url:"/_yuka/app" packages;
         preload;
         immutable = (fun _ -> false);
+        islands =
+          (match Json.of_string manifest with
+          | Ok (`Assoc fields) -> List.concat_map (fun (name, _) -> preload name) fields
+          | _ -> []);
       })
     (Server.preload_urls ~manifest ~base ())
 
@@ -241,11 +271,12 @@ let bundle ~dir ~entry ~manifest ~metafile =
       import_map = [];
       preload;
       immutable = (fun path -> List.exists (String.equal path) hashed);
+      islands = [];
     }
 
 type dev = { state : unit -> string }
 
-let dev_default = {|{"session":"","build":0,"page":0,"error":null}|}
+let dev_default = {|{"session":"","build":0,"page":0,"server":0,"error":null}|}
 
 let dev_state () =
   let file = Sys.getenv_opt "YUKA_DEV_FILE" in
@@ -261,25 +292,55 @@ let dev_state () =
   in
   { state }
 
-let dev_script ~base state =
-  let json = String.concat "\\u003c" (String.split_on_char '<' state) in
-  "<script>(function(){var s=" ^ json
-  ^ {|,b=s.build,p=s.page,k="yuka-dev-scroll",o=null;try{var y=sessionStorage.getItem(k);if(y!==null){sessionStorage.removeItem(k);addEventListener("load",function(){scrollTo(0,+y)})}}catch(e){}function show(t){if(!t){if(o){o.remove();o=null}return}if(!o){o=document.createElement("pre");o.id="yuka-dev-error";o.style.cssText="position:fixed;inset:0;z-index:2147483647;margin:0;padding:16px;overflow:auto;background:rgba(30,0,0,.94);color:#fdd;font:13px/1.4 monospace;white-space:pre-wrap"}o.textContent=t;(document.body||document.documentElement).appendChild(o)}var e=new EventSource(|} ^ Json.to_string (`String (base ^ "/_yuka/dev")) ^ {|);e.onmessage=function(m){var d=JSON.parse(m.data);show(d.error);if(d.error)return;if(d.session!==s.session||d.page>p){try{sessionStorage.setItem(k,String(scrollY))}catch(x){}s.session=d.session;p=d.page;location.reload();return}if(d.build>b){b=d.build;document.querySelectorAll('link[rel="stylesheet"]').forEach(function(l){if(l.hasAttribute("data-yuka-css"))return;var u=new URL(l.getAttribute("href"),location.href);if(u.origin!==location.origin)return;u.searchParams.set("v",String(b));l.href=u.href})}}})()</script>|}
+let dev_script ?nonce ?(islands = []) ~base state =
+  let safe text = String.concat "\\u003c" (String.split_on_char '<' text) in
+  "<script" ^ Printer.nonce_attr nonce ^ ">(function(){var s=" ^ safe state ^ ",I="
+  ^ safe (Json.to_string (`List (List.map (fun u -> `String u) islands)))
+  ^ {|.map(function(u){return new URL(u,location.href).pathname}),b=s.build,p=s.page,v=s.server,k="yuka-dev-scroll",o=null,c=null,U=false;try{var y=sessionStorage.getItem(k);if(y!==null){sessionStorage.removeItem(k);addEventListener("load",function(){scrollTo(0,+y)})}}catch(e){}|}
+  ^ {|function show(t){if(!t){if(o){o.remove();o=null}return}if(!o){o=document.createElement("pre");o.id="yuka-dev-error";o.style.cssText="position:fixed;inset:0;z-index:2147483647;margin:0;padding:16px;overflow:auto;background:rgba(30,0,0,.94);color:#fdd;font:13px/1.4 monospace;white-space:pre-wrap"}o.textContent=t;(document.body||document.documentElement).appendChild(o)}|}
+  ^ {|function reload(){if(c){c.abort();c=null}try{sessionStorage.setItem(k,String(scrollY))}catch(x){}location.reload()}|}
+  ^ {|function skip(n){return n.nodeType===1&&(/^yuka-dev-/.test(n.id)||n.id==="yuka-announcer"||n.localName==="yuka-overlay"||n.localName==="link"&&n.hasAttribute("data-yuka-css"))}|}
+  ^ {|function kids(n){return Array.prototype.filter.call(n.childNodes,function(x){return!skip(x)})}|}
+  ^ {|function has(n){return n.nodeType===1&&(n.localName==="yuka-island"||!!n.querySelector("yuka-island"))}function held(n){return!!n.querySelector("yuka-island")||n.innerHTML.indexOf("<!--[$")>=0}|}
+  ^ {|function same(a,b){if(a.attributes.length!==b.attributes.length)return false;for(var i=0;i<b.attributes.length;i++)if(a.getAttribute(b.attributes[i].name)!==b.attributes[i].value)return false;return true}|}
+  ^ {|function props(d){var m={};d.querySelectorAll("script[data-yuka-props]").forEach(function(x){m[x.getAttribute("data-yuka-props")]=x.textContent});return m}|}
+  ^ {|function patch(a,b,go,P,Q){var i;if(a.nodeType===1&&a.localName==="yuka-island")return b.nodeType===1&&b.localName==="yuka-island"&&!held(a)&&!held(b)&&same(a,b)&&P[a.getAttribute("data-id")]===Q[b.getAttribute("data-id")];|}
+  ^ {|if(a.nodeType!==b.nodeType||a.nodeName!==b.nodeName){if(has(a)||has(b))return false;if(go)a.parentNode.replaceChild(document.importNode(b,true),a);return true}|}
+  ^ {|if(a.nodeType!==1){if(go&&a.nodeValue!==b.nodeValue)a.nodeValue=b.nodeValue;return true}|}
+  ^ {|if(go&&!same(a,b)){for(i=a.attributes.length-1;i>=0;i--)if(!b.hasAttribute(a.attributes[i].name))a.removeAttribute(a.attributes[i].name);for(i=0;i<b.attributes.length;i++)a.setAttribute(b.attributes[i].name,b.attributes[i].value)}|}
+  ^ {|var x=kids(a),z=kids(b),r=x.length?x[x.length-1].nextSibling:a.firstChild;for(i=0;i<x.length||i<z.length;i++){if(i>=z.length){if(has(x[i]))return false;if(go)a.removeChild(x[i])}else if(i>=x.length){if(has(z[i]))return false;if(go)a.insertBefore(document.importNode(z[i],true),r)}else if(!patch(x[i],z[i],go,P,Q))return false}return true}|}
+  ^ {|function swap(F){if(c)c.abort();var a=c=new AbortController(),L=location.href;fetch(L,{headers:{"Yuka-Navigate":"-"},credentials:"same-origin",cache:"no-store",signal:a.signal}).then(function(r){return r.text().then(function(t){if(a!==c)return;|}
+  ^ {|var m=document.querySelector('meta[name="yuka-build"]'),B=r.headers.get("yuka-build"),h=(r.headers.get("content-type")||"").toLowerCase();if(r.redirected||r.status<200||r.status>299||h.indexOf("text/html")!==0||!m||!B||!F&&m.getAttribute("content")!==B||document.querySelector("yuka-overlay"))return reload();|}
+  ^ {|if(location.href!==L)return swap(F);var n=new DOMParser().parseFromString(t,"text/html"),P=props(document),Q=props(n);if(!patch(document.body,n.body,false,P,Q))return reload();patch(document.body,n.body,true,P,Q);if(F)m.setAttribute("content",B);document.title=n.title;|}
+  ^ {|n.querySelectorAll("link[data-yuka-css]").forEach(function(l){var u=l.getAttribute("href");if(!Array.prototype.some.call(document.querySelectorAll("link[data-yuka-css]"),function(e){return e.getAttribute("href")===u}))document.head.appendChild(document.importNode(l,true))});c=null})}).catch(function(){if(a===c)reload()})}|}
+  ^ {|function update(d){var f=window.__yuka_dev&&window.__yuka_dev.hot,u=[],ok=typeof f==="function"&&Array.isArray(d.files);if(ok)d.files.forEach(function(x){if(/\.css$/.test(x))return;var a=new URL(|} ^ Json.to_string (`String (base ^ "/_yuka/app/")) ^ {|+x,location.href).pathname;if(I.indexOf(a)<0)ok=false;else u.push(a+"?v="+d.page)});|}
+  ^ {|if(!ok||!u.length)return reload();U=true;f(u).then(function(r){U=false;if(r)swap(true);else reload()},function(){U=false;reload()})}|}
+  ^ {|var e=new EventSource(|} ^ Json.to_string (`String (base ^ "/_yuka/dev")) ^ {|);e.onmessage=function(m){var d=JSON.parse(m.data);show(d.error);if(d.error)return;if(d.session!==s.session){s.session=d.session;p=d.page;reload();return}if(d.page>p){var w=d.from===p&&!U;p=d.page;if(w)update(d);else reload()}else if(d.server>v){v=d.server;swap()}|}
+  ^ {|if(d.build>b){b=d.build;document.querySelectorAll('link[rel="stylesheet"]').forEach(function(l){if(l.hasAttribute("data-yuka-css"))return;var u=new URL(l.getAttribute("href"),location.href);if(u.origin!==location.origin)return;u.searchParams.set("v",String(b));l.href=u.href})}}|}
+  ^ {|;var q=null,iv=0;function panel(){if(q){q.remove();q=null;clearInterval(iv);return}q=document.createElement("pre");q.id="yuka-dev-panel";q.style.cssText="position:fixed;right:8px;bottom:40px;z-index:2147483646;margin:0;padding:8px 12px;max-width:min(560px,90vw);max-height:60vh;overflow:auto;background:rgba(20,20,30,.94);color:#e8e8f0;font:12px/1.4 monospace;white-space:pre-wrap;border-radius:6px";document.documentElement.appendChild(q);var f=function(){if(!q.isConnected){clearInterval(iv);q=null;return}var d=window.__yuka_dev,r=[];(d?d.islands():[]).forEach(function(i){var g=Object.create(null),w=[];r.push(i.name+" #"+i.id);i.states.forEach(function(x){if(!(x.owner in g)){g[x.owner]=[];w.push(x.owner)}g[x.owner].push(x)});w.forEach(function(o){if(o)r.push("  "+o);g[o].forEach(function(x){r.push((o?"    ":"  ")+x.name+" = "+x.value)})});if(!w.length)r.push("  no State")});var t=r.length?r.join("\n"):"No island on this page";if(q.textContent!==t)q.textContent=t};f();iv=setInterval(f,500)}function toggle(){var b=document.createElement("button");b.id="yuka-dev-toggle";b.type="button";b.textContent="Yuka";b.style.cssText="position:fixed;right:8px;bottom:8px;z-index:2147483646;padding:2px 8px;font:12px monospace;background:#223;color:#e8e8f0;border:1px solid #556;border-radius:4px;cursor:pointer";b.onclick=panel;document.documentElement.appendChild(b)}if(document.body)toggle();else addEventListener("DOMContentLoaded",toggle)})()</script>|}
 
 type config = {
+  id : int;
   base : string;
   dev : dev option;
   assets : assets option;
   public : (string list * string) list;
   styles : string list;
   css : (string * string) list;
+  images : string option;
   head : string;
   timeout : float;
+  bots : string list;
+  keep_bytes : int;
   prerendered : string option;
   origins : string list option;
   log : (Types.log_level -> string -> unit) option;
+  on_event : (Types.cycle_event -> unit) option;
   prerendering : bool;
   warned : string list ref;
+  csp : [ `Nonce | `Hash ] option;
+  before : (Types.context -> response option Async.t) option;
+  sha256 : (string -> string) option;
 }
 
 let valid_file_segment s =
@@ -294,6 +355,8 @@ let public_prefix (prefix, dir) =
        ^ " has no segment; it would hide every route")
   | segments -> (segments, dir)
 
+let bots = [ "bot"; "crawl"; "spider"; "slurp"; "facebookexternalhit"; "whatsapp" ]
+
 let base_char = function
   | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '.' | '_' | '~' | '%' | '/' | '!' | '$' | '&' | '\'' | ',' | ';'
   | '=' | '@' ->
@@ -306,19 +369,61 @@ let valid_base base =
      && base.[0] = '/'
      && List.for_all (fun s -> valid_file_segment (Router.decode ~plus:false s)) (List.tl (String.split_on_char '/' base))
 
-let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?(head = "") ?(timeout = 10.)
-    ?(dev = false) ?origins ?log () =
+type font = { family : string; weight : string; style : string; display : string; preload : bool; src : string }
+
+let font ?(weight = "400") ?(style = `Normal) ?(display = `Optional) ?(preload = true) ~family src =
+  let check name ok value =
+    if value = "" || not (String.for_all ok value) then
+      invalid_arg (Printf.sprintf "Yuka.Server.font: %s %S is not valid" name value)
+  in
+  let word = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | ' ' | '-' | '_' -> true | _ -> false in
+  check "family" word family;
+  check "weight" word weight;
+  check "URL" (function '/' | '.' | ':' | '%' -> true | c -> word c && c <> ' ') src;
+  {
+    family;
+    weight;
+    style = (match style with `Normal -> "normal" | `Italic -> "italic");
+    display = (match display with `Optional -> "optional" | `Swap -> "swap");
+    preload;
+    src;
+  }
+
+let fonts_html ~base fonts =
+  let url f = Site.join base f.src in
+  let link f =
+    if f.preload then
+      Printf.sprintf {|<link rel="preload" as="font" type="font/woff2" href="%s" crossorigin>|} (url f)
+    else ""
+  in
+  let face f =
+    Printf.sprintf {|@font-face{font-family:"%s";font-weight:%s;font-style:%s;font-display:%s;src:url("%s") format("woff2")}|}
+      f.family f.weight f.style f.display (url f)
+  in
+  if fonts = [] then ""
+  else String.concat "" (List.map link fonts) ^ "<style>" ^ String.concat "" (List.map face fonts) ^ "</style>"
+
+let configs = ref 0
+
+let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css = []) ?images ?(fonts = []) ?(head = "") ?(timeout = 10.)
+    ?(bots = bots) ?(dev = false) ?origins ?log ?csp ?before ?on_event ?(keep_bytes = 67_108_864) () =
   if not (valid_base base) then
     invalid_arg
       (Printf.sprintf
          "Yuka.Server.config: base %S is not a path prefix: it must start with /, have no trailing /, no empty, . or .. segment, and only the characters A-Z a-z 0-9 - . _ ~ %% ! $ & ' , ; = @"
          base);
   Types.config_base := base;
+  incr configs;
   {
+    id = !configs;
     base;
+    csp;
+    before;
+    sha256 = None;
     dev = (if dev then Some (dev_state ()) else None);
     origins;
     log;
+    on_event;
     prerendering = false;
     warned = ref [];
     assets;
@@ -330,8 +435,11 @@ let config ?(base = "") ?assets ?(public = []) ?prerendered ?(styles = []) ?(css
           if valid_file_segment name then (name, text)
           else invalid_arg (Printf.sprintf "Yuka.Server.config: css file name %S is not one path segment" name))
         css;
-    head;
+    images;
+    head = fonts_html ~base fonts ^ head;
     timeout;
+    keep_bytes;
+    bots = List.filter (fun b -> b <> "") (List.map String.lowercase_ascii bots);
     prerendered;
   }
 
@@ -344,12 +452,16 @@ let log config = match config.log with Some f -> f | None -> fun level m -> !Typ
 let log_quietly config level m = try log config level m with _ -> ()
 let default_log sink config = match config.log with Some _ -> config | None -> { config with log = Some sink }
 
-let prerender_config config = { config with dev = None; prerendering = true }
+let prerendering config = { config with dev = None; prerendering = true; csp = None; before = None }
+
+let prerender_config ~sha256 config =
+  { (prerendering config) with sha256 = (match config.csp with Some `Hash -> Some sha256 | _ -> config.sha256) }
 
 let css_files config = List.map (fun (file, text) -> ("_yuka/css/" ^ file, text)) config.css
 
 let served_dirs config =
   (match config.assets with Some (a : assets) -> [ ("/_yuka/app", a.dir) ] | None -> [])
+  @ (match config.images with Some dir -> [ ("/_yuka/img", dir) ] | None -> [])
   @ List.map (fun (prefix, dir) -> ("/" ^ String.concat "/" prefix, dir)) config.public
 
 type request = {
@@ -388,7 +500,7 @@ let allow ms =
   in
   String.concat ", " unique
 
-let no_store_header = ("cache-control", no_store)
+let no_store_header = ("cache-control", no_store.control)
 
 let plain status message headers =
   {
@@ -401,10 +513,13 @@ let method_not_allowed allowed = plain 405 "Method Not Allowed" [ ("allow", allo
 let reply r = Async.return (Respond r)
 let empty status headers = { status; headers; body = String "" }
 
+type watch = { mutable on : bool; mutable read : bool; mutable failed : bool }
+
 type env = {
   config : config;
   sleep : float -> unit Async.t;
   head_only : bool;
+  bot : bool;
   navigate : string list option;
   overlay : bool;
   build : string;
@@ -418,7 +533,22 @@ type env = {
   context : Types.context;
   node : Live_server.node;
   live_used : bool ref;
+  emit : (Types.cycle_event -> unit) option;
+  watch : watch;
+  keeping : bool;
+  nonce : string option;
 }
+
+let timed env f x event =
+  match env.emit with
+  | None -> f x
+  | Some emit ->
+      let start = Host.clock () in
+      let a = f x in
+      Async.on_settled a (function
+        | Async.Pending -> ()
+        | st -> emit (event env.context (Host.clock () -. start) st));
+      a
 
 let outlet key inner =
   Element
@@ -458,12 +588,150 @@ let rec shared sent (layers : layer list) =
   | s :: sent, l :: layers when String.equal s l.key && not (String.ends_with ~suffix:"#-" s) -> 1 + shared sent layers
   | _ -> 0
 
-let speculation_rules base =
-  {|<script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":|}
+let speculation_rules ?nonce base =
+  {|<script type="speculationrules"|} ^ Printer.nonce_attr nonce ^ {|>{"prefetch":[{"where":{"and":[{"href_matches":|}
   ^ Json.to_string (`String (if base = "" then "/*" else base ^ "{/*}?"))
   ^ {|},{"not":{"selector_matches":"[data-yuka-prefetch=off],[download],[target]"}}]},"eagerness":"conservative"}]}</script>|}
 
-let render ?(overlay = false) env ~status ~headers layers (page : page) =
+let csp_policy sources =
+  "script-src "
+  ^ (match sources with [] -> "'none'" | sources -> String.concat " " sources ^ " 'strict-dynamic'")
+  ^ "; object-src 'none'; base-uri 'none'"
+
+let base64 raw =
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+  let n = String.length raw in
+  String.init
+    ((n + 2) / 3 * 4)
+    (fun i ->
+      let group = i / 4 * 3 in
+      let byte k = if group + k < n then Char.code raw.[group + k] else 0 in
+      let bits = (byte 0 lsl 16) lor (byte 1 lsl 8) lor byte 2 in
+      if group + (i mod 4) - 1 >= n then '=' else alphabet.[(bits lsr (18 - (6 * (i mod 4)))) land 63])
+
+let at_ci html i part =
+  let n = String.length part in
+  i + n <= String.length html && String.lowercase_ascii (String.sub html i n) = part
+
+let script_end html i =
+  i + 7 > String.length html
+  || match html.[i + 7] with ' ' | '\t' | '\n' | '\r' | '\012' | '>' | '/' -> true | _ -> false
+
+let start_tag_attributes html from =
+  let n = String.length html in
+  let rec skip i = if i < n && String.contains " \t\n\r\012/" html.[i] then skip (i + 1) else i in
+  let rec ws i = if i < n && String.contains " \t\n\r\012" html.[i] then ws (i + 1) else i in
+  let rec name_end i = if i < n && not (String.contains " \t\n\r\012/>=" html.[i]) then name_end (i + 1) else i in
+  let rec value_end i = if i < n && not (String.contains " \t\n\r\012>" html.[i]) then value_end (i + 1) else i in
+  let rec attrs i acc =
+    let i = skip i in
+    if i >= n then (List.rev acc, n)
+    else if html.[i] = '>' then (List.rev acc, i + 1)
+    else
+      let j = name_end i in
+      let name = String.lowercase_ascii (String.sub html i (j - i)) in
+      let k = ws j in
+      if k < n && html.[k] = '=' then
+        let v = ws (k + 1) in
+        let value, after =
+          if v < n && (html.[v] = '"' || html.[v] = '\'') then
+            match String.index_from_opt html (v + 1) html.[v] with
+            | Some e -> (String.sub html (v + 1) (e - v - 1), e + 1)
+            | None -> (String.sub html (v + 1) (n - v - 1), n)
+          else
+            let e = value_end v in
+            (String.sub html v (e - v), e)
+        in
+        attrs after ((name, value) :: acc)
+      else attrs (max j (i + 1)) ((name, "") :: acc)
+  in
+  attrs from []
+
+let newlines text =
+  let b = Buffer.create (String.length text) in
+  String.iteri
+    (fun i c ->
+      if c <> '\r' then Buffer.add_char b c
+      else if not (i + 1 < String.length text && text.[i + 1] = '\n') then Buffer.add_char b '\n')
+    text;
+  Buffer.contents b
+
+let scripts html =
+  let n = String.length html in
+  let rec closing i =
+    if i >= n then n else if at_ci html i "</script" && script_end html (i + 1) then i else closing (i + 1)
+  in
+  let rec go i acc =
+    if i >= n then List.rev acc
+    else if at_ci html i "<!--" then
+      go (match Server.find_from html "-->" (i + 2) with Some e -> e + 3 | None -> n) acc
+    else if at_ci html i "<script" && script_end html i then
+      let attrs, start = start_tag_attributes html (i + 7) in
+      let stop = closing start in
+      go stop ((i + 7, attrs, start, stop) :: acc)
+    else go (i + 1) acc
+  in
+  go 0 []
+
+let inline_scripts html =
+  List.filter_map
+    (fun (_, attrs, start, stop) ->
+      if List.mem_assoc "src" attrs || not (Printer.executable (List.assoc_opt "type" attrs)) then None
+      else Some (newlines (String.sub html start (stop - start))))
+    (scripts html)
+
+let add_nonce nonce html =
+  match nonce with
+  | None -> html
+  | Some _ ->
+      let b = Buffer.create (String.length html + 64) in
+      let from =
+        List.fold_left
+          (fun from (name_end, _, _, _) ->
+            Buffer.add_substring b html from (name_end - from);
+            Buffer.add_string b (Printer.nonce_attr nonce);
+            name_end)
+          0 (scripts html)
+      in
+      Buffer.add_substring b html from (String.length html - from);
+      Buffer.contents b
+
+let hash_policy sha256 html =
+  let sources =
+    List.fold_left
+      (fun acc text ->
+        let source = "'sha256-" ^ base64 (sha256 text) ^ "'" in
+        if List.exists (String.equal source) acc then acc else acc @ [ source ])
+      [] (inline_scripts html)
+  in
+  let meta =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\""
+    ^ Printer.escape ~quote:true (csp_policy sources)
+    ^ "\">"
+  in
+  match Server.find_from html Server.viewport_meta 0 with
+  | Some i ->
+      let at = i + String.length Server.viewport_meta in
+      String.sub html 0 at ^ meta ^ String.sub html at (String.length html - at)
+  | None -> html
+
+let module_loader url =
+  let literal = String.concat "\\u003c" (String.split_on_char '<' (Json.to_string (`String url))) in
+  Printer.inline_script
+    ("document.head.appendChild(Object.assign(document.createElement(\"script\"),{type:\"module\",src:" ^ literal ^ "}))")
+
+let render_now ?(overlay = false) env ~stream_end ~status ~headers layers (page : page) =
+  match
+    match (env.config.csp, env.navigate) with
+    | Some (`Nonce | `Hash), None when Option.is_some env.nonce -> Some env.nonce
+    | Some (`Nonce | `Hash), None -> Option.map Option.some (Host.random_hex 16)
+    | _ -> Some None
+  with
+  | None -> Async.failed "Content-Security-Policy nonce: cannot read random bytes from /dev/urandom"
+  | Some nonce ->
+  let headers =
+    match nonce with Some n -> headers @ [ ("content-security-policy", csp_policy [ "'nonce-" ^ n ^ "'" ]) ] | None -> headers
+  in
   let assets = env.config.assets and base = env.config.base in
   let preload =
     match assets with
@@ -474,35 +742,37 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
   let entry =
     match assets with
     | Some (a : assets) ->
+        let url = base ^ "/_yuka/app/" ^ a.entry in
         Some
-          ("<script type=\"module\" async src=\""
-          ^ Printer.escape ~quote:true (base ^ "/_yuka/app/" ^ a.entry)
-          ^ "\"></script>")
+          (if Option.is_some env.config.sha256 then module_loader url
+           else "<script type=\"module\" async src=\"" ^ Printer.escape ~quote:true url ^ "\"" ^ Printer.nonce_attr nonce ^ "></script>")
     | None -> None
   in
   let import_map =
     match assets with Some a -> List.map (fun (k, v) -> (k, Site.join base v)) a.import_map | None -> []
   in
   let head extra =
-    Server.head
+    Server.head ?nonce
       ~extra:
         ("<meta name=\"yuka-build\" content=\"" ^ Printer.escape ~quote:true env.build ^ "\">"
         ^ (if env.prefetch = Prefetch.default then ""
            else "<meta name=\"yuka-prefetch\" content=\"" ^ Prefetch.name env.prefetch ^ "\">")
         ^ (if base = "" then "" else "<meta name=\"yuka-base\" content=\"" ^ Printer.escape ~quote:true base ^ "\">")
         ^ (match (env.config.dev, env.navigate) with
-          | Some dev, None -> dev_script ~base (dev.state ())
+          | Some dev, None ->
+              dev_script ?nonce
+                ?islands:(Option.map (fun (a : assets) -> List.map (Site.join base) a.islands) assets)
+                ~base (dev.state ())
           | _ -> "")
         ^ extra)
-      ~head:(env.config.head ^ page.head) ~import_map ~title:page.title ~styles:env.config.styles ()
+      ~head:(add_nonce nonce env.config.head ^ Head.to_html page.head) ~html:page.html ~import_map ~title:(page_title page) ~styles:env.config.styles ()
   in
-  let route = State.read_only (State.make env.route) in
-  let routed body () = Kind.to_node (Element.Context.provide (Route.get ()) route (fun () -> Kind.of_node (body ()))) in
+  let routed body () = Kind.to_node (Route.provide env.route (fun () -> Kind.of_node (body ()))) in
   let build = routed (nest layers page.body) in
   let timeout = env.config.timeout and current = env.current in
   let shared_rule = List.exists (fun (n, v) -> same_name n "cache-control" && shared_cache v) headers in
-  let respond ?id_prefix ?route_printed ?entry ?frame ?keep build =
-    Server.page ~stream:(not shared_rule) ?preload ?entry ?id_prefix ?route_printed ?form:env.form ?csrf:env.csrf
+  let respond ?id_prefix ?entry ?frame ?keep build =
+    Server.page ?nonce ~stream:(not (env.bot || env.keeping || shared_rule || Option.is_some env.config.sha256)) ?preload ?entry ?id_prefix ?form:env.form ?csrf:env.csrf
       ~context:env.context ~current ?frame ?keep ~timeout ~sleep:env.sleep build
   in
   let streamed first piece last rest write =
@@ -513,15 +783,19 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
       (function
         | Async.Failed m ->
             log_quietly env.config `Error m;
+            Option.iter (fun f -> f false) stream_end;
             resolve ()
-        | _ -> resolve ());
+        | Async.Done () ->
+            Option.iter (fun f -> f true) stream_end;
+            resolve ()
+        | Async.Pending -> ());
     result
   in
   match env.navigate with
   | Some sent -> (
       let headers = set_header ("yuka-build", env.build) headers in
       let keys = List.map (fun (l : layer) -> l.key) layers in
-      let answer headers wrap ?id_prefix ?route_printed ?entry build =
+      let answer headers wrap ?id_prefix ?entry build =
         Async.map
           (function
             | Server.Settled { body; _ } -> { status; headers; body = String (wrap body) }
@@ -531,7 +805,7 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
                   merge_headers [ headers; [ ("yuka-stream", "1"); ("content-type", "application/x-ndjson; charset=utf-8") ] ]
                 in
                 { status; headers; body = Stream (streamed (Server.line (`String (wrap shell))) piece (fun _ -> Server.line (`List [])) rest) })
-          (respond ?id_prefix ?route_printed ?entry build)
+          (respond ?id_prefix ?entry build)
       in
       match shared sent layers with
       | 0 -> answer headers (fun body -> String.concat "" [ head ""; body; "</body></html>" ]) ?entry build
@@ -542,7 +816,9 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
             merge_headers
               [
                 headers;
-                [ (if overlay then ("yuka-layer", "overlay") else ("yuka-outlet", outlet)); ("yuka-title", Router.encode page.title) ];
+                (if overlay then ("yuka-layer", "overlay") else ("yuka-outlet", outlet))
+                :: ("yuka-title", Router.encode (page_title page))
+                :: (if overlay || page.html = "" then [] else [ ("yuka-html", Router.encode page.html) ]);
               ]
           in
           let below () =
@@ -555,15 +831,12 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
                    ^ "\"> is inside an island or a list: this page renders without the values that its layouts provide");
                 routed (nest (List.filteri (fun i _ -> i >= n) layers) page.body) ()
           in
-          let script = Printer.context_script "route" Types.route_name (`String env.route) in
-          answer headers
-            (fun body -> script ^ body)
-            ~id_prefix:(if overlay then "overlay-" else outlet ^ "-")
-            ~route_printed:true
-            below)
+          let tags = if overlay then "" else Head.to_html page.head in
+          let wrap body = if tags = "" then body else String.concat "" [ "<template data-yuka-head>"; tags; "</template>"; body ] in
+          answer headers wrap ~id_prefix:(if overlay then "overlay-" else outlet ^ "-") below)
   | None ->
       let close islands =
-        (if islands || env.prefetch = `Off then "" else speculation_rules base) ^ "</body></html>"
+        (if islands || env.prefetch = `Off then "" else speculation_rules ?nonce base) ^ "</body></html>"
       in
       let framed = ref false and kept = ref None in
       let frame ~islands =
@@ -585,12 +858,35 @@ let render ?(overlay = false) env ~status ~headers layers (page : page) =
               kept := None;
               { status; headers; body = Fixed { length; write } }
           | Server.Settled { body; _ } when !framed -> { status; headers; body = String (taken () ^ body) }
-          | Server.Settled { body; islands } -> { status; headers; body = String (String.concat "" [ head ""; body; close islands ]) }
+          | Server.Settled { body; islands } ->
+              let page = String.concat "" [ head ""; body; close islands ] in
+              { status; headers; body = String (match env.config.sha256 with Some sha256 -> hash_policy sha256 page | None -> page) }
           | Server.Streamed { shell; fills; rest } ->
               let shell = taken () ^ shell in
-              let piece = function Server.Fill (id, html) -> Server.fill_chunk id html | Server.Value html -> html in
-              { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script else "") ^ shell) piece close rest) })
-        (respond ?entry ~frame ~keep build)
+              let piece = function Server.Fill (id, html) -> Server.fill_chunk ?nonce id html | Server.Value html -> html in
+              { status; headers; body = Stream (streamed (head (if fills then Printer.fill_script_with nonce else "") ^ shell) piece close rest) })
+        (if Option.is_some env.config.sha256 then respond ?entry build else respond ?entry ~frame ~keep build)
+
+let render ?overlay env ~status ~headers layers page =
+  match env.emit with
+  | None -> render_now ?overlay env ~stream_end:None ~status ~headers layers page
+  | Some emit -> (
+      let request = env.context in
+      emit (Types.Render_start { request });
+      let start = Host.clock () in
+      let seconds () = Host.clock () -. start in
+      let stream_end = Some (fun ok -> emit (Types.Stream_end { request; seconds = seconds (); ok })) in
+      let ended status ok = emit (Types.Render_end { request; status; seconds = seconds (); ok }) in
+      match render_now ?overlay env ~stream_end ~status ~headers layers page with
+      | a ->
+          Async.on_settled a (function
+            | Async.Done (r : response) -> ended r.status true
+            | Async.Failed _ -> ended status false
+            | Async.Pending -> ());
+          a
+      | exception e ->
+          ended status false;
+          raise e)
 
 let internal_error () = plain 500 "Internal Server Error" []
 
@@ -625,9 +921,13 @@ let error_page env (fallback : fallback) =
     | a -> recover env a give_up
     | exception e -> give_up (Host.exn_to_string e)
 
+let dev_error message () =
+  let element tag text = Element { tag; attrs = []; children = [ Text text ] } in
+  page ~title:"Error" (fun () -> Fragment [ element "h1" "Internal Server Error"; element "pre" message ])
+
 let fail_page env fallback message =
   log env.config `Error message;
-  error_page env fallback
+  error_page env (match env.config.dev with Some _ -> { fallback with layers = []; error = dev_error message } | None -> fallback)
 
 let show ?overlay env ~status ~headers ~fallback layers (page : unit -> page) =
     match render ?overlay env ~status ~headers layers (page ()) with
@@ -664,12 +964,26 @@ let stopped env fallback target = function
              (merge_headers [ env.root_headers; [ ("location", location); no_store_header ] ]))
   | Fail m -> fail_page env fallback m
 
-let rec run_guards = function
+let rec guard_chain = function
   | [] -> Async.return (Ok ())
   | g :: rest ->
       Async.bind (protect g) (function
-        | Ok () -> run_guards rest
+        | Ok () -> guard_chain rest
         | Error _ as e -> Async.return e)
+
+let run_guards env = function
+  | [] -> guard_chain []
+  | guards ->
+      timed env guard_chain guards (fun request seconds st ->
+          Types.Guards { request; seconds; passed = (match st with Async.Done (Ok ()) -> true | _ -> false) })
+
+let run_load env load =
+  timed env protect load (fun request seconds st ->
+      Types.Loaders { request; seconds; ok = (match st with Async.Done (Ok _) -> true | _ -> false) })
+
+let timed_action env name f =
+  timed env f () (fun request seconds st ->
+      Types.Action { request; name; seconds; status = (match st with Async.Done (status, _) -> status | _ -> 500) })
 
 let rule_cache (rules : rules) headers =
   match answer_cache headers rules.cache with
@@ -735,10 +1049,28 @@ let action env (r : request) raw =
   | [ name ], `POST -> (
       let context = env.context in
       let json (status, body) =
-        Respond { status; headers = [ ("content-type", "application/json"); no_store_header ]; body = String body }
+        Respond
+          {
+            status;
+            headers = merge_headers [ env.root_headers; [ ("content-type", "application/json"); no_store_header ] ];
+            body = String body;
+          }
       in
       let name = Router.decode ~plus:false name in
       let origins = env.config.origins in
+      let live = Live_server.mark_json env.node in
+      match (Option.bind (r.header "content-type") Multipart.boundary, Server.find_form name) with
+      | Some boundary, Some form when Server.trusted_origin ?origins r.header ->
+          Async.bind (r.body ~limit:(Server.upload_limit ())) (function
+            | Error `Too_large -> Async.return (json (Server.action_error 413 "request too large"))
+            | Ok body -> (
+                match Multipart.parse ~boundary body with
+                | Error m -> Async.return (json (Server.action_error 400 ("invalid multipart body: " ^ m)))
+                | Ok values ->
+                    Async.map json
+                      (timed_action env name (fun () ->
+                           Server.answer_with ?origins ~context ~live ~name (Server.call form.Server.answer context values)))))
+      | _ -> (
       match Server.accept_action ?origins ~name r.header with
       | Error e -> Async.return (json e)
       | Ok handler ->
@@ -746,7 +1078,7 @@ let action env (r : request) raw =
             | Error `Too_large -> Async.return (json (Server.action_error 413 "request too large"))
             | Ok body ->
                 Async.map json
-                  (Server.answer_action ?origins ~context ~live:(Live_server.mark_json env.node) ~name handler body)))
+                  (timed_action env name (fun () -> Server.answer_action ?origins ~context ~live ~name handler body)))))
   | [ _ ], _ -> reply (plain 405 "Method Not Allowed" [ ("allow", "POST") ])
   | _ -> reply (asset_miss ())
 
@@ -775,32 +1107,124 @@ let live_checked env fallback ~path (resp : response) =
         Async.return { resp with headers = set_header ("cache-control", "private, no-store") resp.headers }
     | _ -> Async.return resp
 
+let keeps env (rules : rules) (r : request) ~status =
+  Option.is_some rules.keep && status = 200
+  && (match r.meth with `GET | `HEAD -> true | _ -> false)
+  && Option.is_none env.form && Option.is_none env.config.dev && not env.config.prerendering
+
+let kept_key env (r : request) =
+  String.concat "\n"
+    [
+      string_of_int env.config.id;
+      env.build;
+      r.target;
+      (match env.navigate with None -> "" | Some keys -> "navigate " ^ String.concat " " keys);
+      (if env.overlay then "overlay" else "");
+    ]
+
+let with_nonce (page : Kept.page) =
+  match page.nonce with
+  | None -> Some page
+  | Some old ->
+      Option.map
+        (fun nonce ->
+          let swap text =
+            let b = Bytes.of_string text and n = String.length old in
+            let rec go from =
+              match Multipart.find text old from with
+              | Some i ->
+                  Bytes.blit_string nonce 0 b i n;
+                  go (i + n)
+              | None -> Bytes.unsafe_to_string b
+            in
+            go 0
+          in
+          { page with headers = List.map (fun (k, v) -> (k, swap v)) page.headers; body = swap page.body })
+        (Host.random_hex 16)
+
+let kept_render env ~path ~key ~max_age fresh =
+  let since = Kept.generation () and watch = env.watch in
+  let needs_nonce = Option.is_some env.config.csp && env.navigate = None in
+  let nonce = if needs_nonce then Host.random_hex 16 else None in
+  if needs_nonce && Option.is_none nonce then watch.failed <- true;
+  watch.on <- true;
+  let sleep seconds =
+    Async.map (fun () -> if watch.on then watch.failed <- true) (env.sleep seconds)
+  in
+  Async.map
+    (fun (resp : response) ->
+      watch.on <- false;
+      let keep body =
+        if watch.read || !(env.live_used) then begin
+          if not (List.mem ("keep " ^ path) !(env.config.warned)) then begin
+            env.config.warned := ("keep " ^ path) :: !(env.config.warned);
+            log_quietly env.config `Warn
+              ("page " ^ path
+             ^ " reads the request (a header, a cookie, the session or live data) under a keep rule; it is not kept")
+          end;
+          Kept.remove key
+        end
+        else if not watch.failed then
+          if
+            not
+              (Kept.add ~limit:env.config.keep_bytes ~since ?max_age key ~path
+                 ~queries:(List.map (fun (name, input) -> (name, Json.to_key input)) !(env.context.queries))
+                 { headers = resp.headers; body; nonce })
+          then Kept.remove key
+      in
+      match resp with
+      | { status = 200; body = String body; _ } ->
+          keep body;
+          resp
+      | { status = 200; body = Fixed { length; write }; _ } ->
+          let body = fixed_to_string ~length write in
+          keep body;
+          { resp with body = String body }
+      | _ -> resp)
+    (fresh { env with keeping = true; sleep; nonce })
+
 let serve_page env (r : request) ~path ~query ~status ~(rules : rules) ~guards
     ~(load : unit -> (plan, stop) result Async.t) ~(fallback : fallback) =
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
-  Async.bind (run_guards guards) (function
+  Async.bind (run_guards env guards) (function
     | Error stop -> page_or_error (stopped env fallback path stop)
     | Ok () -> (
         let headers = rule_cache rules (html_headers rules.headers []) in
         let headers = if status = 200 then headers else set_header no_store_header headers in
+        let fresh env =
+          Async.bind (run_load env load) (function
+            | Error stop -> stopped env fallback path stop
+            | Ok plan ->
+                let overlay =
+                  match (plan.overlay, env.navigate) with
+                  | Some page, Some sent when env.overlay && shared sent plan.layers > 0 -> Some page
+                  | _ -> None
+                in
+                Async.bind
+                  (show ~overlay:(Option.is_some overlay) env ~status ~headers ~fallback plan.layers (fun () ->
+                       Option.value overlay ~default:plan.page))
+                  (live_checked env fallback ~path))
+        in
         match prerendered_file env rules r ~path ~query with
         | Some (root, file) -> Async.return (File { root; path = file; headers })
-        | None ->
-            page_or_error
-              (Async.bind (protect load) (function
-                | Error stop -> stopped env fallback path stop
-                | Ok plan ->
-                    let overlay =
-                      match (plan.overlay, env.navigate) with
-                      | Some page, Some sent when env.overlay && shared sent plan.layers > 0 -> Some page
-                      | _ -> None
-                    in
-                    Async.bind
-                      (show ~overlay:(Option.is_some overlay) env ~status ~headers ~fallback plan.layers (fun () ->
-                           Option.value overlay ~default:plan.page))
-                      (live_checked env fallback ~path)))))
+        | None when not (keeps env rules r ~status) -> page_or_error (fresh env)
+        | None -> (
+            let key = kept_key env r in
+            let max_age = Option.bind rules.keep (fun keep -> keep.max_age) in
+            let render () = kept_render env ~path ~key ~max_age fresh in
+            match Option.bind (Kept.find key) (fun (page, stale) -> Option.map (fun page -> (page, stale)) (with_nonce page)) with
+            | Some ({ headers; body; _ }, stale) ->
+                if stale then
+                  Async.on_settled (env.sleep 0.) (fun _ ->
+                      Async.on_result (Async.guard render ()) (function
+                        | Ok { body = Fixed { write; _ }; _ } -> discard write
+                        | Ok _ -> ()
+                        | Error message -> log_quietly env.config `Error message));
+                reply { status; headers; body = String body }
+            | None -> page_or_error (render ()))))
 
-let is_form ct = Server.media_type ct = Some "application/x-www-form-urlencoded"
+let is_form ct =
+  Server.media_type ct = Some "application/x-www-form-urlencoded" || Option.is_some (Option.bind ct Multipart.boundary)
 
 let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
@@ -813,32 +1237,56 @@ let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
           let plain status message = plain status message rules.headers in
           if not (Server.trusted_origin ?origins:env.config.origins r.header) then reply (plain 403 "Forbidden")
           else
-            Async.bind (run_guards guards) (function
+            Async.bind (run_guards env guards) (function
               | Error stop -> page_or_error (stopped env fallback path stop)
               | Ok () ->
-                  Async.bind (r.body ~limit:Server.max_body) (function
+                  let multipart = Option.bind (r.header "content-type") Multipart.boundary in
+                  let limit = match multipart with Some _ -> Server.upload_limit () | None -> Server.max_body in
+                  Async.bind (r.body ~limit) (function
                     | Error `Too_large -> reply (plain 413 "Request Too Large")
                     | Ok body -> (
-                        let fields = Router.query ("?" ^ body) in
-                        match List.assoc_opt "_yuka_action" fields with
+                        let fields =
+                          match multipart with
+                          | Some boundary -> Multipart.parse ~boundary body
+                          | None -> Ok (List.map (fun (k, v) -> (k, Form_core.Text v)) (Router.query ("?" ^ body)))
+                        in
+                        let text fields name =
+                          List.find_map (function k, Form_core.Text v when String.equal k name -> Some v | _ -> None) fields
+                        in
+                        match fields with
+                        | Error _ -> reply (plain 400 "Bad Request")
+                        | Ok fields -> (
+                        match text fields "_yuka_action" with
                         | None -> reply (method_not_allowed allowed)
                         | Some name -> (
                             match Server.find_form name with
                             | None -> reply (plain 404 "Not Found")
-                            | Some run ->
-                                let key = Option.value (List.assoc_opt "_yuka_key" fields) ~default:"" in
+                            | Some { Server.run; _ } ->
+                                let key = Option.value (text fields "_yuka_key") ~default:"" in
                                 let values =
                                   List.filter (fun (k, _) -> k <> "_yuka_action" && k <> "_yuka_key") fields
                                 in
                                 let unprocessable errors =
-                                  serve_page { env with form = Some (name, key, values, errors) } r ~path ~query
+                                  serve_page { env with form = Some (name, key, Form_core.texts values, errors) } r ~path ~query
                                     ~status:422 ~rules ~guards:[] ~load ~fallback
                                 in
                                 let context = env.context in
                                 let answer =
-                                  match run context values with
-                                  | a -> a
-                                  | exception e -> Async.failed (Host.exn_to_string e)
+                                  timed env
+                                    (fun () ->
+                                      match run context values with
+                                      | a -> a
+                                      | exception e -> Async.failed (Host.exn_to_string e))
+                                    ()
+                                    (fun request seconds st ->
+                                      let status =
+                                        match st with
+                                        | Async.Done (Server.Saved _) -> 303
+                                        | Async.Done (Server.Unprocessable _) -> 422
+                                        | Async.Failed m when Option.is_some (Server.rejection m) -> 422
+                                        | _ -> 500
+                                      in
+                                      Types.Action { request; name; seconds; status })
                                 in
                                 recover_with env.config ~last:(fun () -> Respond (internal_error ()))
                                   (Async.bind answer (function
@@ -856,7 +1304,7 @@ let form_post env (App a) (r : request) ~path ~segments ~query ~allowed =
                                   (fun m ->
                                     match Server.rejection m with
                                     | Some shown -> unprocessable [ (None, shown) ]
-                                    | None -> page_or_error (fail_page env a.missing m)))))))
+                                    | None -> page_or_error (fail_page env a.missing m))))))))
   | _ -> reply (method_not_allowed allowed)
 
 let refusal headers level =
@@ -893,7 +1341,16 @@ let route env (App a) (r : request) ~path ~raw ~query =
   let suffix = query_suffix query in
   let page_or_error a = Async.map (fun resp -> Respond resp) a in
   let refuse (rules : rules) level = refusal rules.headers level in
-  match a.find r.meth segments (Router.query r.target) with
+  let found =
+    match env.emit with
+    | None -> a.find r.meth segments (Router.query r.target)
+    | Some emit ->
+        let start = Host.clock () in
+        let found = a.find r.meth segments (Router.query r.target) in
+        emit (Types.Route { request = env.context; seconds = Host.clock () -. start });
+        found
+  in
+  match found with
   | Router.Redirect { location; kind } ->
       reply
         (empty
@@ -926,7 +1383,7 @@ let route env (App a) (r : request) ~path ~raw ~query =
           then reply (plain 403 "Forbidden" [])
           else
           page_or_error
-            (Async.bind (run_guards guards) (function
+            (Async.bind (run_guards env guards) (function
               | Error stop -> stopped env a.missing path stop
               | Ok () ->
                     let ran =
@@ -987,6 +1444,54 @@ let checked_headers config outcome =
       log_quietly config `Error ("response header " ^ String.escaped name ^ " holds CR, LF or NUL; answered 500");
       Respond (internal_error ())
 
+let server_timing timing outcome =
+  let entry = function
+    | Types.Route { seconds; _ } -> Some ("route", seconds)
+    | Guards { seconds; _ } -> Some ("guard", seconds)
+    | Loaders { seconds; _ } -> Some ("loader", seconds)
+    | Action { seconds; _ } -> Some ("action", seconds)
+    | Render_end { seconds; _ } -> Some ("render", seconds)
+    | Render_start _ | Stream_end _ | Live_connect _ | Publish _ -> None
+  in
+  match timing with
+  | None -> outcome
+  | Some events -> (
+      match List.filter_map entry (List.rev !events) with
+      | [] -> outcome
+      | entries -> (
+          let header =
+            ( "server-timing",
+              String.concat ", " (List.map (fun (n, s) -> Printf.sprintf "%s;dur=%.3f" n (s *. 1000.)) entries) )
+          in
+          match outcome with
+          | Respond r -> Respond { r with headers = r.headers @ [ header ] }
+          | File f -> File { f with headers = f.headers @ [ header ] }
+          | Upgrade _ -> outcome))
+
+let with_added ~live added outcome =
+  let cookies, others = List.partition (fun (n, _) -> same_name n "set-cookie") added in
+  let vary, others = List.partition (fun (n, _) -> same_name n "vary") others in
+  let controls headers = List.filter_map (fun (n, v) -> if same_name n "cache-control" then Some v else None) headers in
+  let restricted v =
+    let v = String.lowercase_ascii v in
+    mentions v "no-store" || mentions v "private"
+  in
+  let join headers =
+    let strict = List.exists restricted (controls headers) in
+    let others = if strict then List.filter (fun (n, _) -> not (same_name n "cache-control")) others else others in
+    let headers = merge_headers [ headers; others ] @ cookies in
+    let headers = List.fold_left (fun headers (_, value) -> add_vary value headers) headers vary in
+    let controls = controls headers in
+    if (cookies <> [] && not (List.exists restricted controls)) || (live && List.exists shared_cache controls) then
+      set_header ("cache-control", "private, no-store") headers
+    else headers
+  in
+  match outcome with
+  | _ when added = [] -> outcome
+  | Respond r -> Respond { r with headers = join r.headers }
+  | File f -> File { f with headers = join f.headers }
+  | Upgrade _ -> outcome
+
 let live_answer env (r : request) =
   match r.meth with
   | `GET ->
@@ -1003,8 +1508,16 @@ let live_answer env (r : request) =
             let context = { env.context with session = (fun () -> Some session) } in
             Async.return
               (Upgrade
-                 (Live_server.run ~node:env.node ~sleep:env.sleep context ~verify_csrf:r.verify_csrf
-                    ~token:r.csrf_token)))
+                 (fun c ->
+                   let finished =
+                     Live_server.run ~node:env.node ~sleep:env.sleep context ~verify_csrf:r.verify_csrf
+                       ~token:r.csrf_token c
+                   in
+                   (match env.emit with
+                   | Some emit when List.exists (fun (x : Live_server.conn) -> x.c == c) env.node.conns ->
+                       emit (Types.Live_connect { request = context; sockets = List.length env.node.conns })
+                   | _ -> ());
+                   finished)))
   | _ -> reply (method_not_allowed "GET")
 
 let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (sent : request) =
@@ -1013,22 +1526,56 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
   let r = match inside with Some target -> { sent with target } | None -> sent in
   let path, query = Router.split_target r.target in
   Live_server.use_log node (log config);
+  Live_server.use_events node config.on_event;
+  let watch = { on = false; read = false; failed = false } in
+  let watched f x =
+    if watch.on then watch.read <- true;
+    f x
+  in
+  let timing = match config.dev with Some _ -> Some (ref []) | None -> None in
+  let emit =
+    match (config.on_event, timing) with
+    | None, None -> None
+    | handler, timing ->
+        Some
+          (fun event ->
+            Option.iter (fun t -> t := event :: !t) timing;
+            match handler with
+            | Some f ->
+                let on = watch.on in
+                watch.on <- false;
+                (try f event with e -> log_quietly config `Error ("on_event raised: " ^ Host.exn_to_string e));
+                watch.on <- on
+            | None -> ())
+  in
   let live_used = ref false in
+  let added = ref [] and answered = ref false in
   let rec context : Types.context =
     {
       meth = r.meth;
       path;
       target = r.target;
-      header = r.header;
+      header = watched r.header;
       body = r.body;
-      session = r.session;
-      log = log config;
+      session = watched r.session;
+      log =
+        (fun level message ->
+          (match level with `Error when watch.on -> watch.failed <- true | _ -> ());
+          log_quietly config level message);
       live =
         (fun name key ->
           live_used := true;
           Live_server.ssr_state ~sleep node context name key);
       backend = Some r.backend;
+      invalidated = ref [];
+      queries = ref [];
       base = config.base;
+      add_header =
+        watched (fun (name, value) ->
+            if !answered then
+              log_quietly config `Warn
+                ("Request.add_header " ^ String.escaped name ^ " on " ^ path ^ " after the head of the answer; not sent")
+            else added := (name, value) :: !added);
     }
   in
   let env =
@@ -1036,6 +1583,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       config;
       sleep;
       head_only = (match r.meth with `HEAD -> true | _ -> false);
+      bot =
+        (match r.header "user-agent" with
+        | Some agent ->
+            let agent = String.lowercase_ascii agent in
+            List.exists (mentions agent) config.bots
+        | None -> false);
       navigate =
         (match r.header "yuka-navigate" with
         | Some v -> Some (List.filter (fun k -> k <> "") (String.split_on_char ' ' v))
@@ -1059,6 +1612,10 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       context;
       node;
       live_used;
+      emit;
+      watch;
+      keeping = false;
+      nonce = None;
     }
   in
   let parts = String.split_on_char '/' path in
@@ -1072,7 +1629,7 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
       config.public
   in
   let static serve = if Option.is_some (r.header "yuka-prefetch") then refusal [] `Off else serve () in
-  let run () =
+  let routed () =
     match (inside, parts, public) with
     | None, _, _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
     | Some _, _, _ when config.base <> "" && String.equal (fst (Router.split_target sent.target)) (config.base ^ "/") ->
@@ -1106,11 +1663,15 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
                           {
                             status = 200;
                             headers =
-                              [ ("content-type", "text/css; charset=utf-8"); ("cache-control", immutable) ];
+                              [ ("content-type", "text/css; charset=utf-8"); ("cache-control", immutable.control) ];
                             body = String text;
                           }
                     | None -> reply (asset_miss ()))
                 | _ -> reply (method_not_allowed "GET, HEAD"))
+        | "img" :: rest -> (
+            match config.images with
+            | None -> reply (asset_miss ())
+            | Some dir -> static (fun () -> serve_file r.meth ~root:dir ~headers:[ ("cache-control", immutable.control) ] rest))
         | "app" :: rest -> (
             match config.assets with
             | None -> reply (asset_miss ())
@@ -1118,8 +1679,8 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
                 static (fun () ->
                     let headers =
                       match file_path rest with
-                      | Some p when assets.immutable p -> [ ("cache-control", immutable) ]
-                      | _ -> [ ("cache-control", no_cache) ]
+                      | Some p when assets.immutable p -> [ ("cache-control", immutable.control) ]
+                      | _ -> [ ("cache-control", no_cache.control) ]
                     in
                     serve_file r.meth ~root:assets.dir ~headers rest))
         | _ -> reply (asset_miss ()))
@@ -1134,6 +1695,12 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
           reply (empty 308 [ ("location", canonical ^ suffix) ])
         else route env app r ~path ~raw ~query
     | Some _, _, _ -> Async.map (fun x -> Respond x) (not_found_page env a.missing path)
+  in
+  let run () =
+    match (inside, config.before) with
+    | Some _, Some before ->
+        Async.bind (before context) (function Some response -> reply response | None -> routed ())
+    | _ -> routed ()
   in
   let bodyless = function
     | Respond ({ body = String text; _ } as r) when env.head_only ->
@@ -1167,7 +1734,15 @@ let handle ?(node = Live_server.main ()) config (App a as app) ~sleep ~exists (s
         log_quietly config `Error (Host.exn_to_string e);
         Async.return (last ())
   in
-  Async.map (fun o -> checked_headers config (bodyless o)) answer
+  Async.map
+    (fun o ->
+      answered := true;
+      (match o with
+      | Upgrade _ when !added <> [] ->
+          log_quietly config `Warn "headers added to the request are not sent with the live socket upgrade"
+      | _ -> ());
+      checked_headers config (server_timing timing (with_added ~live:!(env.live_used) (List.rev !added) (bodyless o))))
+    answer
 
 module type ADAPTER = sig
   type request
@@ -1293,13 +1868,64 @@ let links html =
   in
   scan 0 []
 
+let sitemap_text site paths =
+  let b = Buffer.create 256 in
+  Buffer.add_string b
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+  List.iter
+    (fun path ->
+      Buffer.add_string b "<url><loc>";
+      String.iter
+        (function
+          | '&' -> Buffer.add_string b "&amp;"
+          | '<' -> Buffer.add_string b "&lt;"
+          | '>' -> Buffer.add_string b "&gt;"
+          | '"' -> Buffer.add_string b "&quot;"
+          | '\'' -> Buffer.add_string b "&apos;"
+          | c when c <= ' ' || c >= '\127' -> Buffer.add_string b (Printf.sprintf "%%%02X" (Char.code c))
+          | c -> Buffer.add_char b c)
+        (site ^ path);
+      Buffer.add_string b "</loc></url>\n")
+    paths;
+  Buffer.add_string b "</urlset>\n";
+  Buffer.contents b
+
+let sitemap ~site =
+  let site = if String.ends_with ~suffix:"/" site then String.sub site 0 (String.length site - 1) else site in
+  let after n s = String.sub s n (String.length s - n) in
+  let port = function
+    | "" -> true
+    | rest ->
+        let digits = after 1 rest in
+        rest.[0] = ':'
+        && String.for_all (function '0' .. '9' -> true | _ -> false) digits
+        && (match int_of_string_opt digits with Some n -> n > 0 && n < 65536 | None -> false)
+  in
+  let authority text =
+    let name, rest, allowed =
+      match String.index_opt text ']' with
+      | Some i when text.[0] = '[' ->
+          (String.sub text 1 (i - 1), after (i + 1) text, function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' | ':' | '.' -> true | _ -> false)
+      | _ ->
+          let i = Option.value (String.index_opt text ':') ~default:(String.length text) in
+          ( String.sub text 0 i,
+            after i text,
+            function '?' | '#' | '/' | '\\' | '@' | '[' | ']' -> false | c -> c > ' ' && c < '\127' )
+    in
+    name <> "" && String.for_all allowed name && port rest
+  in
+  let origin prefix = String.starts_with ~prefix site && authority (after (String.length prefix) site) in
+  if origin "https://" || origin "http://" then Ok (sitemap_text site)
+  else Error (Printf.sprintf "Yuka.Server.Prerender.sitemap: site %S is not an http or https origin" site)
+
 let missing_page config (App a) ~sleep =
-  let config = prerender_config config in
+  let config = prerendering config in
   let env =
     {
       config;
       sleep;
       head_only = false;
+      bot = false;
       navigate = None;
       overlay = false;
       build = build_id config (App a);
@@ -1313,6 +1939,10 @@ let missing_page config (App a) ~sleep =
       context = { (Server.empty_context ()) with base = config.base };
       node = Live_server.main ();
       live_used = ref false;
+      emit = None;
+      watch = { on = false; read = false; failed = false };
+      keeping = false;
+      nonce = None;
     }
   in
   not_found_page env a.missing "/404.html"

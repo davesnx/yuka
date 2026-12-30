@@ -8,11 +8,16 @@ let config =
          (Yuka.Server.modules ~dir:"js" ~entry:"demo/async-feed/client/main.js" ~manifest:"{}" ~packages:[] ~digest:""))
     ()
 
-let handler = Dream.set_secret "test" @@ Dream.cookie_sessions @@ Yuka_dream.handler config Yuka_routes.app
+let handler = Yuka_server.handler ~sessions:(Yuka_server.sessions ~secret:"a test secret of at least 32 bytes" ()) config Yuka_routes.app
 
-let call ?(meth = `GET) ?(headers = []) ?(body = "") target =
-  let response = Dream.test handler (Dream.request ~method_:meth ~headers ~target body) in
-  (Dream.status_to_int (Dream.status response), response, Lwt_main.run (Dream.body response))
+let fetch ?meth ?headers ?body target =
+  match Demo_test_client.request ?meth ?headers ?body handler target with
+  | Ok response -> response
+  | Error message -> Alcotest.fail message
+
+let call ?meth ?headers ?body target =
+  let response = fetch ?meth ?headers ?body target in
+  (response.status, response, response.body)
 
 let get target =
   let status, _, body = call target in
@@ -64,18 +69,16 @@ let theme () =
   check_has (with_cookie "async-feed-theme=blue" "/") "an unknown value follows the system" (toggle "system" "false")
 
 let zone () =
-  let script zone = Printf.sprintf {|data-name="zone">%s</script>|} zone in
-  check_has (snd (get "/")) "no zone cookie" (script "null");
-  check_has (with_cookie "async-feed-zone=America%2FNew_York" "/") "the zone cookie, decoded" (script {|"America/New_York"|});
-  check_has (with_cookie "async-feed-zone=%3Cscript%3E" "/") "a zone with other characters is dropped" (script "null")
+  Alcotest.(check bool) "the page has no zone value" false
+    (contains (with_cookie "async-feed-zone=America%2FNew_York" "/") {|data-name="zone"|})
 
 let kept_layout () =
   let key = outlet_key (snd (get "/")) in
   let _, response, html = call ~headers:[ ("Yuka-Navigate", key) ] "/?project=Billing" in
-  Alcotest.(check (option string)) "a filter navigation keeps the layout" (Some key) (Dream.header response "yuka-outlet");
+  Alcotest.(check (option string)) "a filter navigation keeps the layout" (Some key) (Demo_test_client.header response "yuka-outlet");
   Alcotest.(check bool) "no sidebar" false (contains html {|class="sidebar"|});
   let _, response, _ = call ~headers:[ ("Yuka-Navigate", key); ("Cookie", "async-feed-theme=dark") ] "/?project=Billing" in
-  Alcotest.(check (option string)) "another theme renders the layout again" None (Dream.header response "yuka-outlet")
+  Alcotest.(check (option string)) "another theme renders the layout again" None (Demo_test_client.header response "yuka-outlet")
 
 let local_time () =
   let _, html = get "/" in
@@ -205,7 +208,7 @@ let item_page () =
 let item_overlay () =
   let key = outlet_key (snd (get "/")) in
   let _, response, html = call ~headers:[ ("Yuka-Navigate", key); ("Yuka-Overlay", "1") ] "/item/4999" in
-  Alcotest.(check (option string)) "an overlay answer" (Some "overlay") (Dream.header response "yuka-layer");
+  Alcotest.(check (option string)) "an overlay answer" (Some "overlay") (Demo_test_client.header response "yuka-layer");
   check_has html "the panel" {|class="sheet-panel"|};
   Alcotest.(check bool) "no feed under it" false (contains html {|<li class="card"|});
   Alcotest.(check bool) "no header" false (contains html {|class="header"|})

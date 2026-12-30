@@ -94,5 +94,5 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(view : Queries.view) () =
     </div>
   in
   <div class_="list">
-    (Yuka.each ~key:(fun (issue : Issue.t) -> issue.id) (Array.of_list (Yuka.State.get issues)) row)
+    (Yuka.each_array ~key:(fun (issue : Issue.t) -> issue.id) (fun () -> Array.of_list (Yuka.State.get issues)) row)
   </div>

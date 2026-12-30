@@ -314,7 +314,7 @@ let each_item_reads_untracked () =
             incr hole_runs;
             element "ul" []
               [
-                each ~key:Fun.id
+                each_array ~key:Fun.id
                   (fun () -> State.get items)
                   (fun id -> li id [ text (id ^ ints (State.get other)) ]);
               ]))
@@ -327,6 +327,43 @@ let each_item_reads_untracked () =
   check "still not after an update" "1" (ints !hole_runs);
   check "items render" "a0,b1" (texts c "li");
   dispose ()
+
+let cleanup_reads_untracked () =
+  let shown = State.make true and other = State.make 0 in
+  let runs = ref 0 in
+  let row () =
+    Effect.after ~cleanup:(fun () -> ignore (State.get other)) ignore;
+    span [ text "row" ]
+  in
+  let removed name view =
+    State.set shown true;
+    let c = container "" in
+    let dispose = Yuka.Private.render (as_element c) (fun () -> div [] [ view () ]) in
+    State.set shown false;
+    check (name ^ ": removed") "" (texts c "span");
+    runs := 0;
+    State.update other (fun v -> v + 1);
+    check (name ^ ": no run for a State that only the cleanup read") "0" (ints !runs);
+    dispose ()
+  in
+  removed "hole" (fun () ->
+      hole (fun () ->
+          incr runs;
+          if State.get shown then row () else text "gone"));
+  removed "each" (fun () ->
+      each_array ~key:Fun.id
+        (fun () ->
+          incr runs;
+          if State.get shown then [| "a" |] else [||])
+        (fun _ -> row ()));
+  removed "catch" (fun () ->
+      Catch.make
+        ~fallback:(fun ~error:_ ~reset:_ -> text "failed")
+        ~children:(fun () ->
+          hole (fun () ->
+              incr runs;
+              if State.get shown then row () else failwith "gone"))
+        ())
 
 let text_hole_in_place () =
   let n = State.make "a" in
@@ -423,6 +460,48 @@ let item_view log (id, label) =
 
 let order c = texts c "li"
 
+let keyed_state () =
+  let module K = State.List in
+  let items = K.make ~key:fst [ ("a", "A"); ("b", "B") ] in
+  let mounts = ref 0 and lists = ref 0 and holes = ref 0 and disposed = ref [] in
+  let tree () =
+    Effect.before (fun () -> ignore (State.get (K.items items)); incr lists);
+    let row item =
+      incr mounts;
+      let key = fst (State.peek item) in
+      Effect.after ~cleanup:(fun () -> disposed := key :: !disposed) (fun () -> ());
+      li key [ hole (fun () -> incr holes; text (snd (State.get item))) ]
+    in
+    element "ul" [] [ each items row ]
+  in
+  let c = container (server (tree ())) in
+  let node k = query c ("[data-key=" ^ k ^ "]") in
+  let a = node "a" and b = node "b" in
+  let dispose = Private.hydrate (as_element c) tree in
+  same "adopt a" a (node "a");
+  lists := 0;
+  mounts := 0;
+  holes := 0;
+  let first = Option.get (K.find items "a") in
+  State.update first (fun (k, v) -> (k, v ^ "1"));
+  check "edit" "A1,B" (order c);
+  check "no list pass" "0" (ints !lists);
+  check "only one hole" "1" (ints !holes);
+  K.move_before items "b" ~before:"a";
+  check "move" "B,A1" (order c);
+  check "no remount" "0" (ints !mounts);
+  same "edited row" a (node "a");
+  same "moved neighbour" b (node "b");
+  K.reset items [ ("a", "A2"); ("c", "C") ];
+  check "snapshot" "A2,C" (order c);
+  same "retained after reset" a (node "a");
+  State.set first ("a", "A3");
+  check "original State still writes the moved row" "A3,C" (order c);
+  check "one new row" "1" (ints !mounts);
+  check "only removed row disposed" "b" (String.concat "," !disposed);
+  dispose ();
+  check "each row disposed once" "a,b,c" (String.concat "," (List.sort String.compare !disposed))
+
 let each_identity_default () =
   let a = ("a", "A") and b = ("b", "B") in
   let items = State.make [| a; b |] in
@@ -432,7 +511,7 @@ let each_identity_default () =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
           [
-            each ~key:fst
+            each_array ~key:fst
               (fun () -> State.get items)
               (fun (k, v) ->
                 renders := k :: !renders;
@@ -457,7 +536,7 @@ let keyed_list () =
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
-          [ each ~equal:( = ) ~key:fst (fun () -> State.get items) (item_view log) ])
+          [ each_array ~equal:( = ) ~key:fst (fun () -> State.get items) (item_view log) ])
   in
   let node k = query c ("[data-key=" ^ k ^ "]") in
   let a, b, cc, d = (node "a", node "b", node "c", node "d") in
@@ -495,7 +574,7 @@ let keyed_list_shuffle () =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
           [
-            each ~key:Fun.id
+            each_array ~key:Fun.id
               (fun () -> Array.of_list (State.get items))
               (fun id -> li id [ text id ]);
           ])
@@ -521,7 +600,7 @@ let each_source_mutated_in_place () =
   let c = container "" in
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
-        element "ul" [] [ each ~key:Fun.id (fun () -> State.get items) (fun id -> li id [ text id ]) ])
+        element "ul" [] [ each_array ~key:Fun.id (fun () -> State.get items) (fun id -> li id [ text id ]) ])
   in
   let node k = query c ("[data-key=" ^ k ^ "]") in
   let a, b, cc = (node "a", node "b", node "c") in
@@ -578,7 +657,7 @@ let hydrate_server_output () =
         text "y";
         hole (fun () -> text (ints (State.get n)));
         element "ul" []
-          [ each ~equal:( = ) ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ];
+          [ each_array ~equal:( = ) ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ];
         element "button" [ on "click" (fun _ -> State.update n succ) ] [ text "go" ];
       ]
   in
@@ -772,6 +851,25 @@ let modifiers () =
   check "shift, alt and position" "truefalse 12,34" !seen;
   click (query c "button");
   check "plain click" "falsefalse 0,0" !seen;
+  dispose ()
+
+let custom_event : string -> string -> node =
+  [%mel.raw
+    "function (name, detail) { return new window.CustomEvent(name, { bubbles: true, detail: JSON.parse(detail) }) }"]
+
+let custom_event_detail () =
+  let seen = ref "" in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        div [ Cases.on_pick seen ] [ element "button" [] [] ])
+  in
+  dispatch (query c "button") (custom_event "pick" {|{"id":7,"label":"seven"}|});
+  check "detail read with a codec" "7 seven" !seen;
+  dispatch (query c "button") (custom_event "pick" {|{"id":"7"}|});
+  check "bad detail" "error: pick: expected id and label" !seen;
+  dispatch (query c "button") (event "pick");
+  check "no detail" "error: Event.detail: the detail is not a JSON value" !seen;
   dispose ()
 
 let browser_functions () =
@@ -1111,7 +1209,7 @@ let template_cached () =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
           [
-            each ~key:ints
+            each_array ~key:ints
               (fun () -> State.get items)
               (fun i -> row ~template (State.make i) (State.make "t"));
           ])
@@ -1146,7 +1244,7 @@ let template_timing () =
       Yuka.Private.render (as_element c) (fun () ->
           element "ul" []
             [
-              each ~key:ints
+              each_array ~key:ints
                 (fun () -> Array.init rows Fun.id)
                 (fun i -> row ~wrap (State.make i) (State.make "t"));
             ])
@@ -1285,7 +1383,7 @@ let list_clear_disposes () =
     let dispose =
       Yuka.Private.render (as_element c) (fun () ->
           element "ul" []
-            ([ each ~key:ints
+            ([ each_array ~key:ints
                  (fun () -> State.get items)
                  (fun i ->
                    Effect.after ~cleanup:(fun () -> incr gone) (fun () -> ());
@@ -1314,7 +1412,7 @@ let row_root_removed_in_one_call () =
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
-          [ each ~key:Fun.id
+          [ each_array ~key:Fun.id
               (fun () -> State.get items)
               (fun k ->
                 if k = "f" then fragment [ text "f1"; li k [] ] else li k [ text k ]) ])
@@ -1342,7 +1440,7 @@ let template_select_value () =
   let c = container "" in
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
-        runtime_instance t [| runtime_child (each ~key:Fun.id (fun () -> [| "a"; "b"; "c" |]) opt) |])
+        runtime_instance t [| runtime_child (each_array ~key:Fun.id (fun () -> [| "a"; "b"; "c" |]) opt) |])
   in
   check "value set after options mount" "b" (select_value (query c "select"));
   dispose ()
@@ -1439,7 +1537,7 @@ let console_methods () =
 
 let each_duplicate_key () =
   let items = State.make [| ("a", "1"); ("b", "2"); ("a", "3") |] in
-  let tree () = element "ul" [] [ each ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ] in
+  let tree () = element "ul" [] [ each_array ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ] in
   let markup = server (tree ()) in
   check "server keeps the first" {|<ul><li data-key="a">1</li><li data-key="b">2</li></ul>|} markup;
   capture_console ();
@@ -1447,7 +1545,7 @@ let each_duplicate_key () =
   let dispose = Yuka.Private.render (as_element c) tree in
   check "first render as the server" markup (html c);
   dispose ();
-  check "first render logs the key" "error yuka: each: duplicate key a, the later item is left out" (console_calls ());
+  check "first render logs the key" "error yuka: each_array: duplicate key a, the later item is left out" (console_calls ());
   let c = container markup in
   let a = query c "[data-key=a]" in
   capture_console ();
@@ -1457,8 +1555,34 @@ let each_duplicate_key () =
   State.set items [| ("b", "2"); ("c", "3"); ("b", "4"); ("c", "5") |];
   check "update keeps the first" {|<ul><li data-key="b">2</li><li data-key="c">3</li></ul>|} (html c);
   check "an error for each duplicate key of each render"
-    "error yuka: each: duplicate key a, the later item is left out|error yuka: each: duplicate key b, the later item is left out|error yuka: each: duplicate key c, the later item is left out"
+    "error yuka: each_array: duplicate key a, the later item is left out|error yuka: each_array: duplicate key b, the later item is left out|error yuka: each_array: duplicate key c, the later item is left out"
     (console_calls ());
+  dispose ()
+
+let each_write_during_mount () =
+  let items = State.make [| "a"; "b" |] in
+  let calls = ref 0 in
+  let key k = incr calls; k in
+  let mount ~write =
+    let c = container "" in
+    let dispose =
+      Yuka.Private.render (as_element c) (fun () ->
+          element "ul" []
+            [
+              each_array ~key
+                (fun () -> State.get items)
+                (fun k ->
+                  if write && k = "b" then State.update items (fun l -> if Array.mem "c" l then l else Array.append l [| "c" |]);
+                  li k [ text k ]);
+            ])
+    in
+    (c, dispose)
+  in
+  let _, dispose = mount ~write:false in
+  check "a mount asks the key of each item one time" "2" (ints !calls);
+  dispose ();
+  let c, dispose = mount ~write:true in
+  check "an item that a row adds is shown" "a,b,c" (order c);
   dispose ()
 
 let each_key_untracked () =
@@ -1468,7 +1592,7 @@ let each_key_untracked () =
   let c = container "" in
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
-        element "ul" [] [ each ~key (fun () -> [| "a"; "b" |]) (fun k -> li k [ text k ]) ])
+        element "ul" [] [ each_array ~key (fun () -> [| "a"; "b" |]) (fun k -> li k [ text k ]) ])
   in
   let before = !calls in
   State.set salt "x";
@@ -1637,7 +1761,7 @@ let css_hydrate_rows () =
   clear_sheets ();
   let x = runtime_stylesheet "/_yuka/css/x.css" in
   let tree () =
-    element "ul" [] [ each ~key:Fun.id (fun () -> [| "a"; "b" |]) (fun k -> use_css x (li k [ text k ])) ]
+    element "ul" [] [ each_array ~key:Fun.id (fun () -> [| "a"; "b" |]) (fun k -> use_css x (li k [ text k ])) ]
   in
   let c = container (Private.render_html (fun () -> Private.node (tree ()))) in
   let server_html = html c in
@@ -1799,6 +1923,86 @@ let client_hand_written_template () =
   check "srcdoc" {|<iframe srcdoc=""></iframe>|} (render_html (fun () -> runtime_instance t [||]));
   refused "a bad name" (fun () -> Private.template Private.Template.(element "a" [ fixed "x onclick=alert(1)" "" ] []))
 
+let define_user_card : unit -> unit =
+  [%mel.raw
+    {|function () {
+  if (window.customElements.get("user-card")) return;
+  window.customElements.define("user-card", class extends window.HTMLElement {
+    set user(v) { this._user = v; this.setAttribute("data-user", v.name); }
+    get user() { return this._user; }
+    pick(bubbles) {
+      this.dispatchEvent(new window.CustomEvent("card-select", { bubbles: bubbles, detail: { id: 7 } }));
+    }
+  });
+}|}]
+
+external get_by_id : node -> string -> node = "getElementById" [@@mel.send]
+external set_user : node -> < name : string > Js.t -> unit = "user" [@@mel.set]
+external pick : node -> bool -> unit = "pick" [@@mel.send]
+external detail : Event.t -> < id : int > Js.t = "detail" [@@mel.get]
+
+let custom_element () =
+  define_user_card ();
+  let label = State.make "Ada" and picked = State.make 0 in
+  let tree () =
+    Effect.after (fun () ->
+        set_user (get_by_id (document ()) "card") [%mel.obj { name = State.get label }]);
+    element "user-card"
+      [ attr "id" "card";
+        hole_attr "label" (fun () -> Some (State.get label));
+        on "card-select" (fun e -> State.set picked (detail e)##id) ]
+      [ hole (fun () -> text (ints (State.get picked))) ]
+  in
+  let c = container (Private.render_html (fun () -> Private.node (tree ()))) in
+  let card = query c "user-card" in
+  check "server attribute" "Ada" (Option.value ~default:"" (get_attribute card "label"));
+  check "no property before hydration" "" (Option.value ~default:"" (get_attribute card "data-user"));
+  let dispose = Yuka.Private.hydrate (as_element c) tree in
+  same "element kept" card (query c "user-card");
+  check "property set" "Ada" (Option.value ~default:"" (get_attribute card "data-user"));
+  pick card true;
+  check "custom event detail" "7" (ints (State.peek picked));
+  check "text after the event" "7" (text_content card);
+  State.set label "Grace";
+  check "attribute follows the state" "Grace" (Option.value ~default:"" (get_attribute card "label"));
+  check "property follows the state" "Grace" (Option.value ~default:"" (get_attribute card "data-user"));
+  State.set picked 0;
+  pick card false;
+  check "a custom event that does not bubble does not reach the handler" "0" (ints (State.peek picked));
+  dispose ()
+
+let custom_element_on_element () =
+  define_user_card ();
+  let log = ref [] in
+  let add s = log := s :: !log in
+  let logged () = String.concat "," (List.rev !log) in
+  let stop = ref false in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        div
+          [ on "card-select" (fun _ -> add "outer") ]
+          [ element "user-card"
+              [ on_element "card-select" (fun e ->
+                    add (ints (detail e)##id);
+                    if !stop then Event.stop_propagation e) ]
+              [] ])
+  in
+  let card = query c "user-card" in
+  pick card false;
+  check "a custom event that does not bubble reaches on_element" "7" (logged ());
+  log := [];
+  pick card true;
+  check "a bubbling event runs the element handler, then the outer one" "7,outer" (logged ());
+  log := [];
+  stop := true;
+  pick card true;
+  check "stop_propagation in the element handler stops the outer one" "7" (logged ());
+  log := [];
+  dispose ();
+  pick card false;
+  check "no handler after dispose" "" (logged ())
+
 let client_tag_names () =
   List.iter
     (fun tag ->
@@ -1907,7 +2111,7 @@ let after_finds_own_element () =
                 end
                 else empty);
             element "ul" []
-              [ each ~key:Fun.id (fun () -> State.get items) (fun id ->
+              [ each_array ~key:Fun.id (fun () -> State.get items) (fun id ->
                     probe id;
                     element "li" [ attr "id" id ] []) ] ])
   in
@@ -2000,6 +2204,30 @@ let now_and_count_elements () =
   check "count_elements counts the matches in the document" "2" (ints (Browser.count_elements ".yuka-count span"));
   set_html c ""
 
+let document_title : unit -> string = [%mel.raw "function () { return document.title }"]
+let set_document_title : string -> unit = [%mel.raw "function (t) { document.title = t }"]
+
+let title_until_dispose () =
+  set_document_title "page";
+  let unread = State.make 0 in
+  let (), stop = with_owner (fun () -> Browser.title (fun () -> ints (State.get unread) ^ " unread")) in
+  check "the first run sets the title" "0 unread" (document_title ());
+  State.set unread 3;
+  check "a State change sets the title" "3 unread" (document_title ());
+  stop ();
+  check "dispose gives back the title before the first set" "page" (document_title ());
+  State.set unread 4;
+  check "no set after dispose" "page" (document_title ());
+  let (), stop = with_owner (fun () -> Browser.title (fun () -> ints (State.get unread) ^ " unread")) in
+  check "a second island sets the title" "4 unread" (document_title ());
+  set_document_title "next page";
+  stop ();
+  check "dispose keeps a title that another writer set" "next page" (document_title ());
+  let (), stop = with_owner (fun () -> Browser.title (fun () -> "  In   box ")) in
+  check "the browser collapses spaces" "In box" (document_title ());
+  stop ();
+  check "dispose gives back the title after one with spaces" "next page" (document_title ())
+
 let cookies () : string = [%mel.raw "document.cookie"]
 
 let set_cookie () =
@@ -2023,9 +2251,189 @@ let set_cookie () =
   check "nothing was written for the lone surrogate" "false" (string_of_bool (Cases.contains (cookies ()) "lone="));
   check "nothing was written by a refused call" "false" (string_of_bool (Cases.contains (cookies ()) "n=x"))
 
+let property_json : node -> string -> string =
+  [%mel.raw {|function (el, name) { const v = el[name]; return v === undefined ? "undefined" : (typeof v) + " " + JSON.stringify(v) }|}]
+
+let user_codec =
+  Codec.make
+    ~encode:(fun (name, id) -> `Assoc [ ("name", `String name); ("id", `Int id) ])
+    ~decode:(fun _ -> Error "unused")
+
+let user_card user =
+  element "user-card" [ attr "label" "card"; prop "user" user_codec (fun () -> State.get user) ] []
+
+let property_render () =
+  let user = State.make ("Ada", 1) in
+  let c = container "" in
+  let dispose = Yuka.Private.render (as_element c) (fun () -> div [] [ user_card user ]) in
+  let card = query c "user-card" in
+  check "set on mount" {|object {"name":"Ada","id":1}|} (property_json card "user");
+  check "no attribute" "none" (Option.value (get_attribute card "user") ~default:"none");
+  check "html" {|<div><user-card label="card"></user-card></div>|} (html c);
+  State.set user ("Grace", 2);
+  check "follows the State" {|object {"name":"Grace","id":2}|} (property_json card "user");
+  dispose ();
+  State.set user ("Linus", 3);
+  check "stops after dispose" {|object {"name":"Grace","id":2}|} (property_json card "user")
+
+let property_hydrate () =
+  let user = State.make ("Ada", 1) in
+  let count = State.make 1 in
+  let tree () =
+    div []
+      [
+        user_card user;
+        element "x-count" [ prop "count" Codec.int (fun () -> State.get count) ] [];
+      ]
+  in
+  let server_html = {|<div><user-card label="card"></user-card><x-count></x-count></div>|} in
+  let c = container server_html in
+  let card = query c "user-card" in
+  check "no property before hydrate" "undefined" (property_json card "user");
+  let dispose = Yuka.Private.hydrate (as_element c) tree in
+  same "card adopted" card (query c "user-card");
+  check "set on hydrate" {|object {"name":"Ada","id":1}|} (property_json card "user");
+  check "a number" "number 1" (property_json (query c "x-count") "count");
+  check "html unchanged" server_html (html c);
+  State.set user ("Grace", 2);
+  State.set count 5;
+  check "follows the State" {|object {"name":"Grace","id":2}|} (property_json card "user");
+  check "number follows" "number 5" (property_json (query c "x-count") "count");
+  dispose ()
+
+let property_after_other_hydrate () =
+  let shown = State.make false in
+  let a = container "" in
+  let dispose_a =
+    Yuka.Private.hydrate (as_element a) (fun () ->
+        div []
+          [ hole (fun () -> if State.get shown then element "x-late" [ prop "n" Codec.int (fun () -> 7) ] [] else empty) ])
+  in
+  let b = container (server (div [] [ text "b" ])) in
+  let dispose_b = Yuka.Private.hydrate (as_element b) (fun () -> div [] [ text "b" ]) in
+  State.set shown true;
+  check "set in a hole after another hydrate" "number 7" (property_json (query a "x-late") "n");
+  dispose_a ();
+  dispose_b ()
+
+let property_before_hydrate () =
+  let c = container "<div><x-early></x-early></div>" in
+  let count = State.make 1 in
+  let node = div [] [ element "x-early" [ prop "n" Codec.int (fun () -> State.get count) ] [] ] in
+  let dispose = Yuka.Private.hydrate (as_element c) (fun () -> node) in
+  let early = query c "x-early" in
+  check "set on hydrate" "number 1" (property_json early "n");
+  State.set count 2;
+  check "follows the State" "number 2" (property_json early "n");
+  dispose ()
+
+let property_names () =
+  let invalid f = match f () with _ -> "ran" | exception Invalid_argument _ -> "invalid" in
+  check "innerHTML" "invalid" (invalid (fun () -> prop "innerHTML" Codec.string (fun () -> "")));
+  check "outerhtml" "invalid" (invalid (fun () -> prop "outerhtml" Codec.string (fun () -> "")));
+  check "on name" "invalid" (invalid (fun () -> prop "onclick" Codec.string (fun () -> "")));
+  check "empty" "invalid" (invalid (fun () -> prop "" Codec.string (fun () -> "")));
+  let mount tag name =
+    let c = container "" in
+    invalid (fun () ->
+        let dispose =
+          Yuka.Private.render (as_element c) (fun () -> element tag [ prop name Codec.string (fun () -> "javascript:x") ] [])
+        in
+        dispose ())
+  in
+  check "href of a" "invalid" (mount "a" "href");
+  check "src of img" "invalid" (mount "img" "src");
+  check "srcdoc of iframe" "invalid" (mount "iframe" "srcdoc");
+  check "data of a custom element" "ran" (mount "x-chart" "data");
+  check "title of a" "ran" (mount "a" "title")
+
+let stub_view_transition : unit -> unit =
+  [%mel.raw
+    {|function () {
+  const t = globalThis.__viewTransitions = [];
+  document.startViewTransition = function (cb) {
+    t.push(cb);
+    return { ready: Promise.reject(new Error("skipped")), finished: Promise.resolve() };
+  };
+}|}]
+
+let remove_view_transition : unit -> unit =
+  [%mel.raw "function () { delete document.startViewTransition; delete globalThis.__viewTransitions }"]
+
+let view_transitions : unit -> int = [%mel.raw "function () { return globalThis.__viewTransitions.length }"]
+let run_view_transition : int -> unit = [%mel.raw "function (i) { globalThis.__viewTransitions[i]() }"]
+
+let sortable () =
+  let items = State.make [ "c"; "a"; "b" ] in
+  let c = container "" in
+  let dispose =
+    Yuka.Private.render (as_element c) (fun () ->
+        element "ul" []
+          [
+            each_array ~key:Fun.id
+              (fun () -> Array.of_list (State.get items))
+              (fun id -> element "li" [ attr "style" (view_transition_name ("row-" ^ id)) ] [ text id ]);
+          ])
+  in
+  (items, c, dispose)
+
+let view_transition_sort () =
+  stub_view_transition ();
+  let items, c, dispose = sortable () in
+  let a = query c "li:nth-child(2)" in
+  view_transition (fun () -> State.update items (List.sort String.compare));
+  check "one transition starts" "1" (ints (view_transitions ()));
+  check "the page waits for the transition" "c,a,b" (order c);
+  run_view_transition 0;
+  check "the transition sorts the list" "a,b,c" (order c);
+  check "row a keeps its name" "view-transition-name:row-a"
+    (Option.value ~default:"" (get_attribute (query c "li") "style"));
+  same "row a keeps its node" a (query c "li");
+  remove_view_transition ();
+  dispose ()
+
+let view_transition_fallback () =
+  let items, c, dispose = sortable () in
+  let runs = ref 0 in
+  let _, stop =
+    Yuka.with_owner (fun () ->
+        Effect.after (fun () ->
+            ignore (State.get items);
+            incr runs))
+  in
+  view_transition (fun () ->
+      State.set items [ "b"; "a"; "c" ];
+      State.update items (List.sort String.compare));
+  check "the update applies at once" "a,b,c" (order c);
+  check "the writes run the effect one time" "2" (ints !runs);
+  stop ();
+  dispose ()
+
+let read_cookie () =
+  let fake : string -> unit = [%mel.raw {|function (text) { Object.defineProperty(document, "cookie", { configurable: true, get: function () { return text } }) }|}] in
+  let restore : unit -> unit = [%mel.raw {|function () { delete document.cookie }|}] in
+  let read text =
+    fake text;
+    let value = Browser.cookie "k" in
+    restore ();
+    Option.value value ~default:"none"
+  in
+  check "decoded" "a b" (read "j=1; k=a%20b");
+  check "the first cookie of the name" "1" (read "k=1; k=2");
+  check "a first cookie that does not decode" "none" (read "k=%; k=valid");
+  check "no cookie" "none" (read "j=1")
+
 let all =
   [
+    ("property: set on render, follows the State", property_render);
+    ("property: set on hydrate", property_hydrate);
+    ("property: set in a hole after another island hydrates", property_after_other_hydrate);
+    ("property: a node built before hydrate", property_before_hydrate);
+    ("property: refused names", property_names);
     ("Browser.set_cookie", set_cookie);
+    ("view_transition: a sort runs in the transition", view_transition_sort);
+    ("view_transition: without the API, a batch at once", view_transition_fallback);
+    ("Browser.cookie", read_cookie);
     ("handlers run in a batch", handler_batched);
     ("after: reads the DOM of the same change", after_sees_dom);
     ("after: the first run finds the element", after_finds_own_element);
@@ -2036,6 +2444,7 @@ let all =
     ("window handlers run in a batch", on_window_batched);
     ("frame handlers run in a batch until dispose", frames_batched_until_dispose);
     ("now and count_elements", now_and_count_elements);
+    ("Browser.title sets the title until dispose", title_until_dispose);
     ("client: attribute names are refused", client_attribute_names);
     ("client: srcdoc is empty", client_srcdoc);
     ("client: script src and href", client_script_src);
@@ -2043,6 +2452,8 @@ let all =
     ("client: hand-written templates are checked", client_hand_written_template);
     ("client: script and style take one text in every namespace", client_raw_text_namespaces);
     ("client: tag names are refused", client_tag_names);
+    ("custom element: attribute, property and custom event", custom_element);
+    ("custom element: on_element receives an event that does not bubble", custom_element_on_element);
     ("client: event handler names are refused", client_event_names);
     ("client: base href is empty", client_base_href);
     ("client: URL checks with the element known at the sink", client_sink_urls);
@@ -2054,6 +2465,7 @@ let all =
     ("dom hydration mismatch log", mismatch_log);
     ("Console calls the console method of its name", console_methods);
     ("each keeps the first item of a duplicate key", each_duplicate_key);
+    ("each shows an item that a row adds in its mount", each_write_during_mount);
     ("each does not track a State read in the key", each_key_untracked);
     ("dom template select value", template_select_value);
     ("dom template parser changes", parser_changes);
@@ -2068,10 +2480,12 @@ let all =
     ("dom handler in a hole that reads nothing is dead after dispose", handler_in_static_hole_dead_after_dispose);
     ("dom direct handler", direct_handler);
     ("dom each item reads are untracked", each_item_reads_untracked);
+    ("dom a hole does not track the reads of a cleanup", cleanup_reads_untracked);
     ("dom text hole in place", text_hole_in_place);
     ("dom hole swaps element", hole_swaps_element);
     ("dom nested hole disposed", nested_hole_disposed);
     ("dom dynamic attributes", dynamic_attributes);
+    ("dom State.List keeps hydrated rows on edits and moves", keyed_state);
     ("dom keyed list", keyed_list);
     ("dom each compares items by identity", each_identity_default);
     ("dom keyed list shuffle", keyed_list_shuffle);
@@ -2089,6 +2503,7 @@ let all =
     ("dom await hydrates pending", await_hydrates_pending_then_settles);
     ("dom stop propagation and target tag", stop_propagation_and_tag);
     ("dom modifier keys", modifiers);
+    ("dom CustomEvent detail through a codec", custom_event_detail);
     ("dom browser functions", browser_functions);
     ("dom textarea hydrate", textarea_hydrate);
     ("hydrate keeps what the user changed and the State learns it", hydrate_keeps_user_input);

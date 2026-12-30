@@ -33,18 +33,32 @@ type backend = ..
         key : 'a -> string;
         equal : 'a -> 'a -> bool;
         render : 'a -> node;
+        exit : (Host.node -> unit Async.t) option;
       }
         -> node
     | Catch of {
         children : unit -> node;
         fallback : error:string -> reset:(unit -> unit) -> node;
-        client : Obj.t option -> node;
+        client : Obj.t -> node;
       }
     | Provide of {
         add : Scheduler.env -> Scheduler.env;
         children : unit -> node;
-        client : Obj.t option -> node;
+        client : Obj.t -> node;
+        pending : pending_region option;
       }
+
+  and pending_region = { fallback : node; build : Scheduler.env -> boundary * Scheduler.env * node }
+
+  and boundary = {
+    bind : Scheduler.env -> Scheduler.env;
+    built : unit -> unit;
+    idle : unit -> bool;
+    on_idle : (unit -> unit) -> unit;
+    on_switch : (unit -> unit) -> unit;
+    reveal : unit -> unit;
+    mark : unit -> unit -> bool;
+  }
 
   and slot = { content : node option; dom : Obj.t list ref }
 
@@ -87,6 +101,7 @@ type backend = ..
     | Static of string * string
     | Dynamic of string * (unit -> string option)
     | Handler of string * (event -> unit)
+    | Element_handler of string * (event -> unit)
 
 
   type platform = {
@@ -143,7 +158,21 @@ type backend = ..
     live : string -> Json.t -> (Json.t * (string * int) option, Status_error.t) result Async.t;
     backend : backend option;
     base : string;
+    invalidated : (string * Json.t option) list ref;
+    queries : (string * Json.t) list ref;
+    add_header : string * string -> unit;
   }
+
+  type cycle_event =
+    | Route of { request : context; seconds : float }
+    | Guards of { request : context; seconds : float; passed : bool }
+    | Loaders of { request : context; seconds : float; ok : bool }
+    | Action of { request : context; name : string; seconds : float; status : int }
+    | Render_start of { request : context }
+    | Render_end of { request : context; status : int; seconds : float; ok : bool }
+    | Stream_end of { request : context; seconds : float; ok : bool }
+    | Live_connect of { request : context; sockets : int }
+    | Publish of { topic : string }
 
   type session = {
     streaming : bool;
@@ -169,7 +198,6 @@ type backend = ..
     mutable held : string list;
     mutable context : context option;
     mutable shared : (Scheduler.binding * string) list;
-    mutable route_printed : bool;
     mutable contexts : int;
     mutable id_scope : string;
     mutable id_count : int;
@@ -177,6 +205,7 @@ type backend = ..
     mutable page_count : int;
     mutable invalid : (string * string) list;
     mutable invalid_focused : bool;
+    mutable nonce : string option;
   }
 
   let snapshot s = { s with streaming = s.streaming }
@@ -184,7 +213,7 @@ type backend = ..
   let restore s
       { streaming = _; islands_only = _; islands; asyncs; awaits; pending; preload;
         preloaded; depth; queued; id_prefix; entry; current; in_fill; select_value; answers; answered; form;
-        csrf; sheets; held; context; shared; route_printed = _; contexts; id_scope; id_count; page_scope; page_count; invalid; invalid_focused } =
+        csrf; sheets; held; context; shared; contexts; id_scope; id_count; page_scope; page_count; invalid; invalid_focused; nonce = _ } =
     s.islands <- islands;
     s.asyncs <- asyncs;
     s.awaits <- awaits;
@@ -213,6 +242,8 @@ type backend = ..
     s.page_count <- page_count;
     s.invalid <- invalid;
     s.invalid_focused <- invalid_focused
+
+let is_property name = String.length name > 1 && String.unsafe_get name 0 = '/'
 
 let warned = ref false
 
@@ -305,7 +336,6 @@ let async_error ?session id message = shown ?session ("async value " ^ id) messa
 
 type Scheduler.binding += Coded of { name : string; json : unit -> Json.t; inner : Scheduler.binding }
 
-let route_name = "yuka.route"
 let config_base = ref ""
 let state_target : ((Json.t -> unit) -> unit) ref = ref ignore
 

@@ -188,12 +188,13 @@ let before pos =
 
 let lis a =
   let n = Array.length a in
-  let tails = fill (alloc n) 0 in
+  let tails = alloc n in
   let prev = fill (alloc n) (-1) in
   let len = ref 0 in
   for i = 0 to n - 1 do
     if get a i >= 0 then begin
-      let lo = ref 0 and hi = ref !len in
+      let ordered = !len > 0 && get a (get tails (!len - 1)) < get a i in
+      let lo = ref (if ordered then !len else 0) and hi = ref !len in
       while !lo < !hi do
         let mid = (!lo + !hi) / 2 in
         if get a (get tails mid) < get a i then lo := mid + 1 else hi := mid
@@ -295,9 +296,9 @@ let delegate doc event =
     Web.DOM.EventTarget.addEventListener event (dispatch event) doc
   end
 
-let add_handler doc el event handler =
+let add_handler doc el here event handler =
   let owner = match !(Base.current_owner ()) with Some o -> o | None -> Base.new_owner () in
-  if non_bubbling event then begin
+  if here || non_bubbling event then begin
     let handler = acting_as !(Base.current_owner ()) handler in
     let handler ev = ignore (handle owner handler ev) in
     Web.DOM.EventTarget.addEventListener event handler el;
@@ -378,7 +379,7 @@ let element_hook : (pos -> string -> attr list -> node list -> unit [@u]) ref =
 let await_hook = ref { run = (fun [@u] _ _ _ _ _ -> unset "Yuka.Await.make") }
 let slot_hook : (pos -> slot -> unit [@u]) ref = ref (fun [@u] _ _ -> unset "Yuka.runtime_slot")
 
-let catch_hook : (pos -> bool ref -> (Obj.t option -> node) -> unit [@u]) ref =
+let catch_hook : (pos -> bool ref -> (Obj.t -> node) -> unit [@u]) ref =
   ref (fun [@u] _ _ _ -> unset "Yuka.Catch.make")
 
 let rec mount_node pos last n =
@@ -412,9 +413,9 @@ let rec mount_node pos last n =
       | None -> mount_node pos last ((uncurry2 !Template.expander) template parts [@u]))
   | Island _ -> failwith "Yuka.Client: islands are not supported yet"
   | Catch { client; _ } | Provide { client; _ } -> (!catch_hook) pos last client [@u]
-  | Each { items; key; equal; render } ->
+  | Each { items; key; equal; render; exit } ->
       last := false;
-      mount_each pos false items key equal render
+      mount_each pos false items key equal render exit
 
 and mount_list pos last = function
   | [] -> ()
@@ -430,7 +431,7 @@ and mount_attrs doc svg el adopted = function
 
 and mount_children pos = function
   | [ Hole f ] -> mount_hole pos true f
-  | [ Each { items; key; equal; render } ] -> mount_each pos true items key equal render
+  | [ Each { items; key; equal; render; exit } ] -> mount_each pos true items key equal render exit
   | children -> mount_list pos (ref false) children
 
 and instantiate pos (template : template) c parts =
@@ -482,7 +483,8 @@ and instantiate pos (template : template) c parts =
 and mount_attr doc svg el adopted = function
   | Static (name, value) -> if not adopted then set_attr svg el name (Some value)
   | Dynamic (name, f) -> Base.run_effect Scheduler.queue (fun () -> set_attr svg el name (f ()))
-  | Handler (event, handler) -> add_handler doc el event handler
+  | Handler (event, handler) -> add_handler doc el false event handler
+  | Element_handler (event, handler) -> add_handler doc el true event handler
 
 and mount_hole pos owned f =
   let start = if owned then Js.null else some (hole_start pos) in
@@ -533,32 +535,34 @@ and mount_each :
     (a -> string) ->
     (a -> a -> bool) ->
     (a -> node) ->
+    (Host.node -> unit Async.t) option ->
     unit =
- fun pos owned items key equal render ->
+ fun pos owned items key equal render exit ->
   let start = if owned then Js.null else some (comment pos "[") in
   let source = State.memo ~equal:(fun _ _ -> false) items in
-  let mount_row pos v =
-    let first = ref pos.parent and last = ref pos.parent in
+  let mount_row pos e v =
     let (), dispose =
       Base.mount (fun () ->
           Scheduler.untrack (fun () ->
               let n = render v in
               if Template.single_element n then begin
                 mount_node pos (ref false) n;
-                first := before pos;
-                last := !first
+                e.first <- before pos;
+                e.last <- e.first
               end
               else begin
-                first := comment pos "[";
+                e.first <- comment pos "[";
                 mount_node pos (ref false) n;
-                last := comment pos "]"
+                e.last <- comment pos "]"
               end))
     in
-    (!first, !last, dispose)
+    e.dispose <- dispose;
+    e.value <- v
   in
   let make_entry pos k v =
-    let first, last, dispose = mount_row pos v in
-    { key = k; value = v; first; last; dispose }
+    let e = { key = k; value = v; first = pos.parent; last = pos.parent; dispose = ignore } in
+    mount_row pos e v;
+    e
   in
   let entries = ref [||] in
   let dispose_all es =
@@ -567,12 +571,39 @@ and mount_each :
     done
   in
   on_dispose (fun () -> dispose_all !entries);
+  let owner = !(Base.current_owner ()) in
+  let drop e =
+    e.dispose ();
+    remove_range e.first e.last
+  in
+  let leave e =
+    match (exit, owner) with
+    | Some exit, Some owner when e.first == e.last -> (
+        match Base.with_owner owner (fun () -> exit e.first) with
+        | async ->
+            let cell = Base.add_disposer owner (fun () -> drop e) in
+            Async.on_settled async (fun _ ->
+                if cell.live then begin
+                  Base.remove_disposer owner cell;
+                  drop e
+                end)
+        | exception error ->
+            if Dev.on then Host.console_error ("yuka: exit raised an exception: " ^ Host.exn_to_string error);
+            drop e)
+    | _ -> drop e
+  in
   let first = State.peek source in
+  let node = (State.signal source).Signal.node in
+  let mounted = node.runs in
+  let duplicate k =
+    Host.console_error ("yuka: each_array: duplicate key " ^ k ^ ", the later item is left out")
+  in
   let seen = Host.table () in
   for i = 0 to Array.length first - 1 do
     let v = get first i in
     let k = key v in
-    if not (Host.table_has seen k) then begin
+    if Host.table_has seen k then (if Dev.on then duplicate k)
+    else begin
       Host.table_set seen k true;
       push !entries (make_entry pos k v)
     end
@@ -580,64 +611,52 @@ and mount_each :
   let stop = if owned then (drop_to_end pos; Js.null) else some (comment pos "]") in
   let clear_all () =
     if start == Js.null then Web.DOM.Node.setTextContent pos.parent ""
-    else Host.delete_between pos.parent (node_of start) (node_of stop)
+    else Host.delete_between (node_of start) (node_of stop)
   in
   let reconcile source =
     let items = [||] and keys = [||] and wanted = Host.table () in
     for j = 0 to Array.length source - 1 do
       let v = get source j in
       let k = key v in
-      if Host.table_has wanted k then begin
-        if Dev.on then
-          Host.console_error ("yuka: each: duplicate key " ^ k ^ ", the later item is left out")
-      end
+      if Host.table_has wanted k then (if Dev.on then duplicate k)
       else begin
-        Host.table_set wanted k true;
+        Host.table_set wanted k (Array.length items);
         push items v;
         push keys k
       end
     done;
     let n = Array.length items in
     let es = !entries in
-    let old = Host.table () in
+    let order = fill (alloc n) (-1) in
     let removed = [||] in
     for i = 0 to Array.length es - 1 do
       let e = get es i in
-      if Host.table_has wanted e.key then Host.table_set old e.key (i, e) else push removed e
+      let j = find wanted e.key in
+      if j == Js.undefined then push removed e else set order (defined j) i
     done;
-    if Host.table_size old = 0 && Array.length es > 0 then begin
+    if Array.length removed = Array.length es && Array.length es > 0 && Option.is_none exit then begin
       dispose_all es;
       clear_all ()
     end
     else
       for i = 0 to Array.length removed - 1 do
-        let e = get removed i in
-        e.dispose ();
-        remove_range e.first e.last
+        leave (get removed i)
       done;
-    let order = alloc n in
-    for j = 0 to n - 1 do
-      let o = find old (get keys j) in
-      set order j (if o == Js.undefined then -1 else fst (defined o))
-    done;
     let keep = lis order in
     let fresh anchor = { pos with cur = anchor; adopt = false } in
     let anchor = ref stop in
     let next = alloc n in
     for j = n - 1 downto 0 do
       let item = get items j in
-      let o = find old (get keys j) in
+      let i = get order j in
       let e =
-        if o != Js.undefined then begin
-          let e = snd (defined o) in
+        if i >= 0 then begin
+          let e = get es i in
             if not (equal e.value item) then begin
+              let first = e.first and last = e.last in
               e.dispose ();
-              let first, last, dispose = mount_row (fresh (some e.first)) item in
-              remove_range e.first e.last;
-              e.first <- first;
-              e.last <- last;
-              e.dispose <- dispose;
-              e.value <- item
+              mount_row (fresh (some first)) e item;
+              remove_range first last
             end;
             if not (get keep j) then move_range pos.parent e.first e.last !anchor;
             e
@@ -657,7 +676,7 @@ and mount_each :
       let next = State.get source in
       Scheduler.untrack (fun () ->
           if Dev.on then Scheduler.body := false;
-          reconcile next))
+          if node.runs <> mounted then reconcile next))
 
 let keep_hook : (Host.node -> string -> attr list -> attr list [@u]) ref = ref (fun [@u] _ _ a -> a)
 
@@ -677,7 +696,7 @@ let mount_element pos tag attrs children =
     else if svg then Web.DOM.Document.createElementNS ~namespace:svg_ns ~name:tag pos.doc
     else Web.DOM.Document.createElement tag pos.doc
   in
-  let attrs = if is_adopted then (!keep_hook) el tag attrs [@u] else attrs in
+  let attrs = (!keep_hook) el tag attrs [@u] in
   let inner_svg = svg && tag <> "foreignObject" in
   let inner =
     if is_adopted then { pos with parent = el; cur = first_child el; svg = inner_svg }
@@ -699,13 +718,47 @@ let mount_await pos async loading failed render =
           | Async.Failed m -> failed m))
 
 let mount_catch pos last client =
-  mount_node pos last (client (if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None))
+  last := false;
+  mount_node pos last (client (Obj.repr pos))
+
+let at pos =
+  let pos : pos = Obj.obj pos in
+  if pos.adopt && pos.cur != Js.null then present (node_of pos.cur) else None
+
+let mount_at pos last n = mount_node (Obj.obj pos : pos) last n
+let hole_start_at pos = hole_start (Obj.obj pos)
+let comment_at pos data = comment (Obj.obj pos) data
+let drop_rest_at pos = drop_to_end (Obj.obj pos)
+let skip_region pos = walk_region (Obj.obj pos) (fun [@u] _ -> ())
+let off_page_at pos parent stop = Obj.repr { (Obj.obj pos : pos) with parent; cur = some stop; adopt = false }
 
 let use_url_check () = url_hook := fun [@u] tag name v -> Url.check ~tag ~log:Types.log name v
 
 let use_element () =
   use_url_check ();
   element_hook := fun [@u] pos tag attrs children -> mount_element pos tag attrs children
+
+let bind_property el tag = function
+  | Dynamic (name, f) when Types.is_property name ->
+      let name = String.sub name 1 (String.length name - 1) and tag = Host.lowercase tag in
+      if (not (String.contains tag '-')) && Url.checked ~tag (Host.lowercase name) then
+        invalid_arg ("Yuka: refused property " ^ name ^ " of " ^ tag);
+      Base.run_effect Scheduler.queue (fun () -> Option.iter (fun v -> Host.set_prop el name (Js.Json.parseExn v)) (f ()));
+      false
+  | _ -> true
+
+let props_hook = ref None
+let restore_props : (unit -> unit [@u]) ref = ref (fun [@u] () -> ())
+
+let rec use_props () =
+  let next = !keep_hook in
+  match !props_hook with
+  | Some hook when hook == next -> ()
+  | _ ->
+      let hook = fun [@u] el tag attrs -> next el tag (List.filter (bind_property el tag) attrs) [@u] in
+      props_hook := Some hook;
+      keep_hook := hook;
+      restore_props := fun [@u] () -> use_props ()
 
 let use_await () =
   await_hook := { run = (fun [@u] pos async loading failed render -> mount_await pos async loading failed render) }
@@ -750,6 +803,7 @@ let hydrate container f =
       | k ->
           if k = 2 then changed := el :: !changed;
           keep el attrs);
+  !restore_props () [@u];
   drop_rest := (fun [@u] pos -> walk_region pos (fun [@u] n -> Web.DOM.Element.remove n));
   adopt_slot := (fun [@u] pos slot -> adopt_slot_now pos slot);
   Template.expander := (fun t p -> Template.expand t p);
@@ -789,12 +843,17 @@ let abort_calls () =
   Host.table_clear calls;
   Array.iter (fun f -> f ()) pending
 
-let transport name input k =
+let in_flight send =
   incr next_call;
   let id = string_of_int !next_call in
-  let finish () = Host.table_delete calls id in
-  Host.table_set calls id ignore;
-  let abort =
+  let stopped = ref false in
+  Host.table_set calls id (fun () -> stopped := true);
+  let abort = send (fun () -> Host.table_delete calls id) in
+  if !stopped then abort () else if Host.table_has calls id then Host.table_set calls id abort;
+  abort
+
+let transport name input k =
+  in_flight @@ fun finish ->
     Host.fetch_post
     (Host.base () ^ "/_yuka/action/" ^ Host.encode_uri name)
     (Json.to_string input)
@@ -802,18 +861,12 @@ let transport name input k =
       finish ();
       let fields = Bridge.fields body in
       let answer = Bridge.of_response status fields in
-      (match (answer, fields) with
-      | Ok _, Some fields ->
-          !Platform.acted ();
-          !Platform.live_mark fields
-      | _ -> ());
-      k answer)
+      match (answer, fields) with
+      | Ok _, Some fields -> Platform.succeeded fields (fun () -> k answer)
+      | _ -> k answer)
     (fun cancelled message ->
       finish ();
       k (Error (Status.Network (if cancelled then "cancelled" else message))))
-  in
-  if Host.table_has calls id then Host.table_set calls id abort;
-  abort
 
 let own_call result abort =
   let tie (owner : Base.owner) =
@@ -877,6 +930,8 @@ let boot entries props island =
               let o = Base.new_owner () in
               o.catch <- Some catch;
               o.env <- Scheduler.Root (Option.value (Web.DOM.Element.getAttribute "data-ctx" island) ~default:"");
+              if Dev.on then Dev.island name id o;
+              if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " starts");
               match Base.with_owner o (fun () -> Types.with_browser_ids (id ^ "-") (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build)))) with
               | d when !failed ->
                   stop d;
@@ -884,6 +939,7 @@ let boot entries props island =
                   None
               | d ->
                   let d () =
+                    if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " stops");
                     d ();
                     Base.dispose_owner o
                   in
@@ -1022,7 +1078,33 @@ let script_props script =
   | Some id -> Some (id, Web.DOM.Node.textContent script)
   | None -> None
 
+let swap lazies (entry : entry) loaded =
+  List.iter (fun l -> if l.lazy_name = entry.name then l.loading <- Some loaded) lazies;
+  let props = Host.table () in
+  Array.iter
+    (fun script -> match script_props script with Some (id, text) -> Host.table_set props id text | None -> ())
+    (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll "script[data-yuka-props]" Web.DOM.document));
+  let ok = ref true in
+  List.iter
+    (fun island ->
+      if Web.DOM.Element.getAttribute "data-name" island = Some entry.name then begin
+        stop_within island;
+        Web.DOM.Node.setTextContent island "";
+        Host.set_bool island started_key true;
+        live_islands := island :: !live_islands;
+        let id = register ignore in
+        Host.set_prop island cleanup_key id;
+        match boot [ entry ] props island with
+        | Some dispose -> set_cleanup id dispose
+        | None ->
+            ok := false;
+            drop_cleanup id
+      end)
+    !live_islands;
+  !ok
+
 let start ?(lazy_entries = []) entries =
+  if Dev.on then Dev.on_swap (fun [@u] entry loaded -> swap lazy_entries entry loaded);
   Bridge.send := (fun name input k -> !transport_hook name input k);
   Types.async_source := (fun id -> !async_hook id);
   let props = Host.table () in

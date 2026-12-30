@@ -6,8 +6,6 @@ val set_title : string -> unit
 val title : unit -> string
 val active : unit -> node
 val refocus : node -> unit
-val route_script : unit -> (node * node) option
-val put_back : node * node -> unit
 val layer : unit -> node
 val scroll_to : float -> unit
 val scroll_to_hash : string -> unit
@@ -32,6 +30,8 @@ val keys : unit -> string
 val is_html : string -> bool
 val event_type : event -> string
 val swap_page : string -> unit
+val set_html : string -> unit
+val set_head : node -> unit
 val absolute : string -> string
 val max_age : string -> int
 val key_before : string -> string -> bool

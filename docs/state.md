@@ -119,7 +119,7 @@ A constant is an expression that the ppx can prove reads no State:
   constant, such as `let badge ~count = <b>(Yuka.int count)</b>`, applied
   to constants and to no more arguments than it has parameters that are
   not optional;
-- `Yuka.text`, `Yuka.int`, `Yuka.float`, `Yuka.fragment`, `Yuka.each`,
+- `Yuka.text`, `Yuka.int`, `Yuka.float`, `Yuka.fragment`, `Yuka.each`, `Yuka.each_array`,
   `Yuka.hole`, `Yuka.with_unique_id`, `Yuka.Form.value`,
   `Yuka.Form.field_error`, `Yuka.Form.form_errors`,
   `Yuka.Form.field_error_view`, `Yuka.Form.form_errors_view` and
@@ -197,8 +197,8 @@ The ppx checks two places:
   mark for a component. A `make` whose result has no tag, such as
   `let make s = State.get s * 2`, is not checked, and in
   `let rec make () = ... and view () = ...` only `make` is checked.
-- The row function of `Yuka.each`, `(fun item -> ...)`, in any place: a
-  row renders untracked, also inside a hole.
+- The row function of `Yuka.each` or `Yuka.each_array`: a row renders
+  untracked, also inside a hole.
 
 In these two places, a `State.get` is correct only inside:
 
@@ -213,7 +213,7 @@ In these two places, a `State.get` is correct only inside:
 | `let n = State.get count in <p>(Yuka.int n)</p>` | `<p>(Yuka.int (State.get count))</p>`, or a memo |
 | `if State.get open_ then <A /> else <B />` as the body result | `(Yuka.hole (fun () -> if State.get open_ then <A /> else <B />))`, or make the `if` a child of an HTML tag |
 | `<Label text=(State.get name) />` | `<Label text=name />`, and read `name` in `Label` |
-| `(fun item -> let on = State.get sel = item.id in <li class_=(if on then "on" else "")> ... </li>)` in `Yuka.each` | `(fun item -> <li class_=(if State.get sel = item.id then "on" else "")> ... </li>)` |
+| `(fun item -> let on = State.get sel = item.id in <li class_=(if on then "on" else "")> ... </li>)` in `Yuka.each_array` | `(fun item -> <li class_=(if State.get sel = item.id then "on" else "")> ... </li>)` |
 
 A prop of a component tag is not a hole. A `State.get` in a prop is an
 error, also in `value` of `Yuka.Context.Provide`, `async` of
@@ -259,12 +259,52 @@ The check does not see:
 
 ## Keyed lists
 
-`Yuka.each` shows a list whose rows keep their DOM nodes. Give it a key
-for each item, a function that reads the items (a hole), and the view of
-one item:
+Use `State.List.make` for a list you edit one item at a time. Give it a
+function that returns a unique, stable string for each item. `Yuka.each`
+passes the row function an ordinary writable State:
 
 ```ocaml
-(Yuka.each ~key:(fun (issue : Issue.t) -> issue.id)
+let[@client] make () =
+  let counts = Yuka.State.List.make ~key:fst [ ("apples", 2); ("pears", 3) ] in
+  let increment (name, n) = (name, n + 1) in
+  <ul>
+    (Yuka.each counts (fun count ->
+       let name, _ = Yuka.State.peek count in
+       <li>
+         (Yuka.text name)
+         <button on_click=(fun _ -> Yuka.State.update count increment)>
+           (Yuka.int (snd (Yuka.State.get count)))
+         </button>
+       </li>))
+  </ul>
+```
+
+Clicking the apples button updates its text without walking the list or
+recreating either button. The name is the key, so it is safe to read it
+once with `peek`. `State.set` and `State.update` reject a change of key.
+
+- `State.List.insert counts ("plums", 1)` appends. Give `~before:"pears"`
+  to insert before pears. `State.List.move_before counts "pears" ~before:"apples"`
+  moves a row and keeps its State and DOM nodes.
+- `State.List.remove counts "pears"` detaches the State. Inserting that
+  key again creates a new State.
+- `State.List.reset counts values` takes a whole list in one batch and
+  keeps the States for keys still present. Pass `~equal:( = )` to
+  `State.List.make` to skip writes for rebuilt values with equal contents.
+- `State.List.find counts "apples"` returns `Some count` or `None`.
+  `State.get (State.List.items counts)` gives the ordered list of States.
+  Both track membership and order. Read `State.get count` to track its value.
+
+Structural edits can scan the list. A duplicate key or missing target
+raises `Invalid_argument` before the edit takes effect.
+
+### Rendering array snapshots
+
+Use `Yuka.each_array` when you already have a function returning an array,
+for example the result of a filter. It passes the value to the row function:
+
+```ocaml
+(Yuka.each_array ~key:(fun (issue : Issue.t) -> issue.id)
    (fun () -> Array.of_list (Yuka.State.get issues))
    (fun (issue : Issue.t) -> <li>(Yuka.text issue.title)</li>))
 ```
@@ -272,7 +312,7 @@ one item:
 A row whose key stays keeps its nodes, and renders again only when
 `equal` says its item changed (default: identity, `==`). Give
 `~equal:( = )` for items that are rebuilt with the same content. Of two
-items with the same key, only the first shows. `each` keeps the items,
+items with the same key, only the first shows. `each_array` keeps the items,
 not the array: to show a change, give a new array.
 
 The view of one item runs one time for each row. Read a State in its
@@ -298,6 +338,50 @@ let visible =
 - A reader never sees a memo that is out of date. In the example at the
   top, no code can observe the new `count` together with the old `double`.
 
+## Async memos
+
+`Yuka.Async.memo compute` is a memo of a value that loads. `compute` gives
+a `('a, Yuka.Status.error) result Yuka.Async.t`, which is the result type of
+`Yuka.Action.call`. The memo gives a read-only State of a `Yuka.Status.t`:
+
+```ocaml
+let results =
+  Yuka.Async.memo (fun () -> Yuka.Action.call search (Yuka.State.get filter))
+```
+
+For a local computation, use `Yuka.Async.map Result.ok`.
+
+- `compute` runs one time when you create the memo, and again when a State
+  that it reads changes.
+- Only the latest run writes the status. When the filter changes two
+  times, the answer of the older run does not show, also when it comes
+  last.
+- The next run, or the disposal of the owner of the memo, aborts a query
+  `Action.call` of an older run.
+- The status starts as `Loading None`. While a new run loads, it is
+  `Loading (Some last)`, so the old data stays on the page. `Error error`
+  gives `Failed`; a failed `Async` or an exception in `compute` gives
+  `Failed` with `Server`, and the message goes to the log.
+- `?equal` compares the data of two `Ready` values: equal data is not a
+  change.
+- In a server render, `compute` runs one time. Inside an island, the
+  answer of a query `Action.call` is written in the page, and the first
+  run in the browser reads it with no request. When the server still
+  streams that answer, the first run
+  waits for it. It sends the request only if the page ends with no
+  answer.
+- The abort and the answer in the page are for an `Action.call` that
+  `compute` starts before it returns. A call that starts later, in the
+  callback of `Async.bind`, runs in the browser again and is not aborted;
+  an old result still does not show.
+
+`Yuka.Remote.invalidate` and `Yuka.Server.Action.invalidate` do not run the
+memo again. For a query that they name, use `Yuka.Remote.make`.
+
+Read the status with `<Yuka.Show>` (see `data.md`, "Show a status").
+To change the page one time when many memos load, put them under a
+`<Yuka.Pending>` (see `data.md`, "Wait for many values: Pending").
+
 ## Selectors
 
 `State.select source` gives a function `is_selected` such that
@@ -309,7 +393,7 @@ selected one?".
 let selected = Yuka.State.make "" in
 let is_selected = Yuka.State.select selected in
 ...
-(Yuka.each ~key:(fun (issue : Issue.t) -> issue.id)
+(Yuka.each_array ~key:(fun (issue : Issue.t) -> issue.id)
    (fun () -> Array.of_list (Yuka.State.get issues))
    (fun (issue : Issue.t) ->
      <li>
@@ -414,6 +498,72 @@ level of `Yuka.with_owner`, it runs at once.
 A `State.deferred` changes later than the rest: after the next paint, in
 its own batch. See [Deferred State](#deferred-state).
 
+`Yuka.view_transition body` runs `body` in a batch inside
+`document.startViewTransition`, so the browser animates from the old page
+to the new page. Give each element that must move on its own a name with
+`Yuka.view_transition_name`, a declaration for its `style`. This list
+animates its rows to their new places when it is sorted:
+
+```ocaml
+<button
+  on_click=(fun _ ->
+    Yuka.view_transition (fun () ->
+        Yuka.State.update items (List.sort compare)))>
+  "Sort"
+</button>
+<ul>
+  (Yuka.each_array ~key:Fun.id
+     (fun () -> Array.of_list (Yuka.State.get items))
+     (fun id -> <li style=(Yuka.view_transition_name ("row-" ^ id))>(Yuka.text id)</li>))
+</ul>
+```
+
+`body` runs later, when the browser calls it, and an exception in it is an
+uncaught error. Where the browser has no view transitions, and on the
+server, `Yuka.view_transition body` is `Yuka.batch body`. The name must
+start with a letter or `_`, and contain only letters, digits, `_` and
+`-`. Two elements with the same name make the browser skip the
+animation; the update still applies.
+
+`~exit` of `Yuka.each`, `Yuka.each_array` and `<Yuka.Show>` keeps content
+on the page while it animates out. When a row goes away, or the content
+of `Show` changes, the browser calls `exit` with the element and removes
+it when the `Async` that `exit` gives settles. This list fades out a
+removed row with the Web Animations API, in a Melange module:
+
+```ocaml
+type animation
+
+external animate : Web.DOM.element -> < opacity : float array > Js.t -> float -> animation
+  = "animate" [@@mel.send]
+
+external on_finish : animation -> (Yuka.Event.t -> unit) -> unit = "onfinish" [@@mel.set]
+
+let fade_out el =
+  let async, resolve, _ = Yuka.Async.make () in
+  on_finish (animate el [%mel.obj { opacity = [| 1.; 0. |] }] 200.) (fun _ -> resolve ());
+  async
+
+let make ~items () =
+  <ul>
+    (Yuka.each ~exit:fade_out items (fun item -> <li>(Yuka.text (Yuka.State.get item))</li>))
+  </ul>
+```
+
+With CSS, add a class in `exit` and settle the `Async` on `animationend`.
+
+- Until the `Async` settles, the row is live: its holes update and its
+  handlers run. Then Yuka removes it and stops its effects.
+- `Done` and `Failed` both remove the row. An exception in `exit` removes
+  it at once, and a dev build writes the exception to the console.
+- Only a row of one element waits. A row of more than one node goes at
+  once, and `exit` does not run.
+- An item that comes back with the same key during its exit gets a new
+  row. The old row goes when its `Async` settles.
+- When the list itself goes away, its exiting rows go at once.
+- In `Show`, the new content shows at once, next to the old content.
+- The server does not call `exit`.
+
 ## Lifetime
 
 Effects and memos belong to the component, hole or list row that created
@@ -423,6 +573,102 @@ effect is stopped before the outer effect runs again.
 
 `Yuka.with_owner body` runs `body` and returns a function that stops everything `body`
 created. Use it for effects that must live outside a component.
+
+## Debug names
+
+Give a name to a State, an effect or an owner to find it in dev messages:
+
+```ocaml
+let room = Yuka.State.make "lobby" |> Yuka.State.debug_name "room"
+
+let (), stop =
+  Yuka.with_owner (fun () ->
+      Yuka.owner_debug_name "Chat";
+      Yuka.Effect.after
+        (Yuka.Effect.debug_name "sync_room" (fun () -> connect (Yuka.State.get room))))
+```
+
+In a dev build, the console shows these messages for a named State or
+effect:
+
+- ``[yuka] effect `sync_room` in `Chat` raised an exception``, with the
+  exception, when the body raises. A named memo gives the same message
+  with `State` in place of `effect`, one time for each compute that raises.
+- ``[yuka] effect `sync_room` keeps changing a State it reads``, when Yuka
+  stops after 100 rounds.
+- ``[yuka] State `room`: State.get with nothing tracking it, ...``, for a
+  read in a component body that runs one time.
+
+The owners are the named owners around the effect, from the outside in,
+as ``in `Page` > `Chat` ``. `Yuka.owner_debug_name` names the current
+owner: that of a `with_owner` body, an effect, a hole, a list row, an
+island or a `render` tree. A component has no owner of its own, so a call
+in a component body names the owner around the component. A State
+or effect with no name gives the messages it gave before. The exception
+goes on as before.
+
+A production bundle (`__YUKA_DEV__` defined as `false`) keeps no name.
+The names cost no bytes there when you do not call these functions.
+
+## Trace
+
+To see why an effect runs, start the trace:
+
+```ocaml
+let () = Yuka.Dev.trace true
+```
+
+In a dev build, while the trace is on, `console.log` gets a line before
+each run of an effect, and a line when an island starts and stops:
+
+```
+[yuka] island Chat #i1 starts
+[yuka] effect `sync_room` in `Chat` runs for the first time
+[yuka] effect `sync_room` in `Chat` runs: State `room` changed
+[yuka] effect #42 runs: State #7 changed
+[yuka] island Chat #i1 stops
+```
+
+The line gives the State whose write made the effect run. When an effect
+reads a memo, it gives the State that made the memo change. When one
+batch writes more than one State that the effect reads, it gives the
+first write. The names come from [Debug names](#debug-names). A State or
+effect with no name shows as `State #n` or `effect #n`, where `n` is a
+number that Yuka gives each one. The holes, attributes and lists of the
+markup also update in effects, so they also show as `effect #n`.
+
+`Yuka.Dev.trace false` stops the trace. Call `Yuka.Dev.trace true`
+before `Yuka.render` to see the islands start. In a production bundle,
+`Yuka.Dev.trace` does nothing.
+
+## Dev panel
+
+In dev mode (`~dev:true` in the server config, as `yuka dev` sets it),
+each page has a **Yuka** button at the bottom right. Click it to open
+the panel. The panel shows each island that runs on the page, with its
+States and their current values, under the named owners that hold them:
+
+```
+Chat #i1
+  `Chat`
+    State `room` = "lobby"
+    State #12 = {name: "ada", tags: ["a", "b"]}
+  `Chat` > `Composer`
+    State `draft` = ""
+```
+
+The values update while the page runs. The panel shows a memo with its
+current value, and drops a State when its owner is disposed. The names
+come from [Debug names](#debug-names). A State with no name shows as
+`State #n`. Yuka also makes States for its own use, for example for the
+status of an `Async` or a form, so some `State #n` lines can come from
+Yuka. The panel shows the value as the browser keeps it: a record as
+`{field: value}`, a list or an array as `[a, b]`, `None` as `None`, and
+`Some x` as `x`. A constructor shows as a number, or as an object with
+`TAG`.
+
+A production bundle (`__YUKA_DEV__` defined as `false`) keeps no list
+of islands or States, and the server does not add the button.
 
 ## Context
 

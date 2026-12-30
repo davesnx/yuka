@@ -109,6 +109,7 @@ let module_count =
 
 let module_selected = Yuka.State.make 3
 let module_is_selected, module_select_size = Yuka.State.select_with_size module_selected
+let module_items = Yuka.State.List.make ~key:fst [ ("a", 1); ("b", 2) ]
 
 let module_state_cases =
   let open Alcotest in
@@ -139,6 +140,25 @@ let module_state_cases =
            Yuka.State.set s 2;
            Yuka.int (Yuka.State.get s)))
   in
+  let keyed () =
+    let module K = Yuka.State.List in
+    let render () =
+      Server.to_string (fun () ->
+          let item = List.hd (Yuka.State.get (K.items module_items)) in
+          Yuka.int (snd (Yuka.State.get item)))
+    in
+    check string "first render" "1" (render ());
+    refused "insert" (fun () -> K.insert module_items ("c", 3));
+    refused "remove" (fun () -> K.remove module_items "a");
+    let a = Option.get (K.find module_items "a") in
+    refused "update" (fun () -> Yuka.State.update a (fun _ -> ("a", 4)));
+    refused "set" (fun () -> Yuka.State.set a ("a", 4));
+    refused "move" (fun () -> K.move_before module_items "b" ~before:"a");
+    refused "reset" (fun () -> K.reset module_items []);
+    check string "next render" "1" (render ());
+    check bool "index unchanged" true (Option.get (K.find module_items "a") == a);
+    check bool "no extra key" true (Option.is_none (K.find module_items "c"))
+  in
   let select () =
     let render is_selected =
       Server.to_string (fun () ->
@@ -166,6 +186,7 @@ let module_state_cases =
     test_case "a render reads a module-level State" `Quick read;
     test_case "a write after the first render raises" `Quick write;
     test_case "a State made in a component" `Quick local;
+    test_case "a keyed store is read-only after the first render" `Quick keyed;
     test_case "a selector on the server" `Quick select ]
 
 let deferred_cases =
@@ -227,7 +248,7 @@ let page_cases =
         (fun () -> Yuka.element "p" [] [ Yuka.text "hi" ])
     in
     check string "document"
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>A &amp; B</title><link rel=\"stylesheet\" href=\"/a.css\"><script type=\"module\" src=\"/m.js\"></script></head><body><p>hi</p></body></html>"
+      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>A &amp; B</title><link rel=\"stylesheet\" href=\"/a.css\"><script type=\"module\" src=\"/m.js\"></script></head><body><p>hi</p></body></html>"
       html
   in
   let to_string () =
@@ -242,7 +263,7 @@ let page_cases =
         [ Yuka.text "a";
           Yuka.text "b";
           Yuka.hole (fun () -> Yuka.text "h");
-          Yuka.each ~key:Fun.id (fun () -> [| "x"; "y" |]) Yuka.text;
+          Yuka.each_array ~key:Fun.id (fun () -> [| "x"; "y" |]) Yuka.text;
           text_await (Async.return 1) "s";
           text_await pending "l" ]
     in
@@ -267,7 +288,7 @@ let page_cases =
     get
       (Yuka.Private.stream ~sleep:never_sleep ~write (fun () -> Yuka.text "x"));
     check string "body"
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title></title></head><body>x</body></html>"
+      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title></title></head><body>x</body></html>"
       (String.concat "" (chunks ()))
   in
   let component_effect () =
@@ -305,6 +326,9 @@ let rejecting_late = declare "rejecting_late"
 let rejecting_chain = declare "rejecting_chain"
 let forging = declare "forging"
 let late = declare "late"
+let invalidating = declare "invalidating"
+let item = Yuka.Action.query ~name:"item" ~input:Yuka.Codec.int ~output:Yuka.Codec.int
+let items = Yuka.Action.query ~name:"items" ~input:Yuka.Codec.unit ~output:Yuka.Codec.int
 let late_gate, late_open, _ = Async.make ()
 let call_gate, call_open, _ = Async.make ()
 
@@ -319,6 +343,11 @@ let () =
   Server.Action.implement rejecting_chain (fun _ _ ->
       Async.bind (Async.return ()) (fun () -> Server.Action.reject "from a chain"));
   Server.Action.implement late (fun _ n -> Async.map (fun () -> n) call_gate);
+  Server.Action.implement invalidating (fun request n ->
+      Server.Action.invalidate request ~input:n item;
+      Server.Action.invalidate request items;
+      Server.Action.invalidate request ~input:() items;
+      Async.return n);
   Server.Action.implement forging (fun _ _ -> Async.failed "yuka.reject:forged")
 
 let json_type = Some "application/json"
@@ -348,6 +377,10 @@ let action_cases =
   let happy () =
     check reply "ok" (200, "{\"ok\":{\"title\":\"a\",\"n\":2}}")
       (post "create" "{\"title\":\"a\",\"n\":1}")
+  in
+  let invalidates () =
+    check reply "the queries in the answer" (200, {|{"ok":3,"invalidate":[["item",3],["items"]]}|}) (post "invalidating" "3");
+    check reply "not in the next answer" (200, "{\"ok\":{\"title\":\"a\",\"n\":2}}") (post "create" "{\"title\":\"a\",\"n\":1}")
   in
   let bad_json () =
     let status, body = post "create" "{oops" in
@@ -432,6 +465,7 @@ let action_cases =
     check bool "settles" true (get call = Ok 3)
   in
   [ test_case "happy path" `Quick happy;
+    test_case "an action that invalidates queries" `Quick invalidates;
     test_case "bad JSON" `Quick bad_json;
     test_case "bad input" `Quick bad_input;
     test_case "unknown action" `Quick unknown;
@@ -770,6 +804,143 @@ let stream_cases =
     test_case "writes are sequenced" `Quick write_order;
     test_case "a failed write fails the stream" `Quick write_failure ]
 
+let pending_cases =
+  let open Alcotest in
+  let list_of = list string in
+  let calls = Hashtbl.create 8 in
+  let call label =
+    let a, resolve, _ = Async.make () in
+    Hashtbl.replace calls label resolve;
+    a
+  in
+  let resolve label v = (Hashtbl.find calls label) v in
+  let named name a = Yuka.Await.make ~async:a ~children:(fun n -> Yuka.text (name ^ "=" ^ string_of_int n)) () in
+  let source name = named name (call name) in
+  let pending ?(fallback = "F") children = Yuka.Pending.make ~fallback:(Yuka.text fallback) ~children () in
+  let run build =
+    Hashtbl.reset calls;
+    let write, chunks = recorder () in
+    let p = stream build write in
+    (p, fun () -> List.tl (chunks ()))
+  in
+  let all_settled () =
+    let p, chunks =
+      run (fun () -> pending (fun () -> Yuka.fragment [ named "a" (Async.return 1); named "b" (Async.return 2) ]))
+    in
+    get p;
+    check list_of "S1: settled during the render, the children print inline" [ "a=1b=2"; "</body></html>" ]
+      (chunks ())
+  in
+  let one_fill () =
+    let p, chunks = run (fun () -> pending (fun () -> Yuka.fragment [ source "a"; source "b"; source "c" ])) in
+    resolve "b" 2;
+    resolve "a" 1;
+    let before = chunks () in
+    resolve "c" 3;
+    get p;
+    check list_of "S2: no fill before the last source" [ "<!--[s1-->F<!--]-->" ^ failed_template "s1" "F" ] before;
+    check list_of "S2: one fill after the last source"
+      [ "<!--[s1-->F<!--]-->" ^ failed_template "s1" "F"; fill "s1" "a=1b=2c=3"; "</body></html>" ]
+      (chunks ())
+  in
+  let inner_await_first () =
+    let w, set_w, _ = Async.make () in
+    let p, chunks = run (fun () -> pending (fun () -> Yuka.fragment [ source "a"; text_await w "w" ])) in
+    set_w 9;
+    resolve "a" 1;
+    get p;
+    check list_of "S3a: an inner Await that settled first prints inline in the fill"
+      [ "<!--[s1-->F<!--]-->" ^ failed_template "s1" "F"; fill "s1" "a=1w9"; "</body></html>" ]
+      (chunks ())
+  in
+  let inner_await_later () =
+    let w, set_w, _ = Async.make () in
+    let p, chunks = run (fun () -> pending (fun () -> Yuka.fragment [ source "a"; text_await w "w" ])) in
+    resolve "a" 1;
+    set_w 9;
+    get p;
+    check list_of "S3b: an inner Await that settles later gets its own later chunk"
+      [ "<!--[s1-->F<!--]-->" ^ failed_template "s1" "F"; failed_template "s2" "" ^ fill "s1" "a=1<!--[s2-->Lw<!--]-->"; fill "s2" "w9"; "</body></html>" ]
+      (chunks ())
+  in
+  let nested first =
+    let p, chunks =
+      run (fun () ->
+          pending ~fallback:"FO" (fun () -> Yuka.fragment [ source "a"; pending ~fallback:"FI" (fun () -> source "b") ]))
+    in
+    List.iter (fun (l, v) -> resolve l v) first;
+    get p;
+    chunks ()
+  in
+  let nested_inner_first () =
+    check list_of "S4a: an inner boundary that settled first prints inline in the outer fill"
+      [ "<!--[s1-->FO<!--]-->" ^ failed_template "s1" "FO"; fill "s1" "a=1b=2"; "</body></html>" ]
+      (nested [ ("b", 2); ("a", 1) ])
+  in
+  let nested_outer_first () =
+    check list_of "S4b: the outer fill prints the inner fallback, then the inner fill"
+      [ "<!--[s1-->FO<!--]-->" ^ failed_template "s1" "FO"; failed_template "s2" "FI" ^ fill "s1" "a=1<!--[s2-->FI<!--]-->"; fill "s2" "b=2"; "</body></html>" ]
+      (nested [ ("a", 1); ("b", 2) ])
+  in
+  let not_streamed () =
+    Hashtbl.reset calls;
+    check string "S6: a render that does not stream prints the fallback" "F"
+      (Server.to_string (fun () -> pending (fun () -> source "a")))
+  in
+  let timeout () =
+    Hashtbl.reset calls;
+    let sleep, fire, _ = manual_sleep () in
+    let write, chunks = recorder () in
+    let p = stream ~sleep (fun () -> pending (fun () -> source "a")) write in
+    fire ();
+    get p;
+    check list_of "a timeout fills the fallback; outside an island it has no markers"
+      [ "<!--[s1-->F<!--]-->" ^ failed_template "s1" "F"; fill "s1" "F"; "</body></html>" ]
+      (List.tl (chunks ()))
+  in
+  let island_view () =
+    let shown r =
+      Yuka.hole (fun () ->
+          Yuka.text
+            (match Yuka.State.get r with
+            | Yuka.Status.Ready { data; _ } -> string_of_int data
+            | Yuka.Status.Loading _ -> "loading"
+            | Yuka.Status.Failed _ -> "failed"
+            | Yuka.Status.Idle -> "idle"))
+    in
+    Yuka.runtime_island ~name:"Widget" ~props:`Null (fun () ->
+        Yuka.Pending.make ~fallback:(Yuka.text "F")
+          ~children:(fun () ->
+            let a = Yuka.Async.memo (fun () -> Async.map Result.ok (call "a")) in
+            Yuka.fragment
+              [ shown a;
+                Yuka.hole (fun () ->
+                    let late = Yuka.Async.memo (fun () -> Async.map Result.ok (call "late")) in
+                    shown late) ])
+          ())
+  in
+  let island_memos () =
+    let p, chunks = run island_view in
+    resolve "a" 1;
+    resolve "late" 5;
+    get p;
+    check list_of
+      "memos in an island hold the fill; a memo made when the fill prints shows its own state (S5)"
+      [ island_wrap "i1" "<!--[s1-->F<!--]-->" ^ failed_template "s1" "<!--[?-->F<!--]-->";
+        fill "s1" "<!--[-->1<!--]--><!--[--><!--[-->loading<!--]--><!--]-->";
+        "</body></html>" ]
+      (chunks ())
+  in
+  [ test_case "S1 settled inline" `Quick all_settled;
+    test_case "S2 one fill" `Quick one_fill;
+    test_case "S3a inner Await settles first" `Quick inner_await_first;
+    test_case "S3b inner Await settles later" `Quick inner_await_later;
+    test_case "S4a nested, inner first" `Quick nested_inner_first;
+    test_case "S4b nested, outer first" `Quick nested_outer_first;
+    test_case "S6 not streamed" `Quick not_streamed;
+    test_case "timeout" `Quick timeout;
+    test_case "Async.memo in an island" `Quick island_memos ]
+
 let page_extra_cases =
   let open Alcotest in
   let page_head () =
@@ -780,7 +951,7 @@ let page_extra_cases =
         (fun () -> Yuka.text "x")
     in
     check string "head content"
-      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>T</title><script type=\"importmap\">{\"imports\":{\"yuka/\":\"/js/node_modules/yuka/\",\"m\\u003c\":\"/m\"}}</script><meta name=\"x\" content=\"y\"><link rel=\"stylesheet\" href=\"/a.css\"><script type=\"module\" src=\"/m.js\"></script></head><body>x</body></html>"
+      "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>T</title><script type=\"importmap\">{\"imports\":{\"yuka/\":\"/js/node_modules/yuka/\",\"m\\u003c\":\"/m\"}}</script><meta name=\"x\" content=\"y\"><link rel=\"stylesheet\" href=\"/a.css\"><script type=\"module\" src=\"/m.js\"></script></head><body>x</body></html>"
       html
   in
   let no_import_map () =
@@ -1631,6 +1802,25 @@ let loading_cases =
     test_case "preload_urls follows static imports" `Quick urls_static_imports;
     test_case "preload the static imports of the islands and the entry" `Quick static_imports_on_page ]
 
+let img_cases =
+  let open Alcotest in
+  let image srcset = { Yuka.Image.src = "/_yuka/img/hero-1.jpg"; width = 1600; height = 900; srcset } in
+  let html f = Server.to_string (fun () -> f ()) in
+  let attributes () =
+    check string "all attributes"
+      {|<img src="/_yuka/img/hero-1.jpg" alt="A hill" width="1600" height="900" srcset="/_yuka/img/hero-640w-2.jpg 640w, /_yuka/img/hero-1.jpg 1600w" sizes="100vw" loading="lazy" decoding="async" class="hero">|}
+      (html (fun () ->
+           Yuka.Img.make
+             ~src:(image [ ("/_yuka/img/hero-640w-2.jpg", 640); ("/_yuka/img/hero-1.jpg", 1600) ])
+             ~alt:"A hill" ~sizes:"100vw" ~class_:"hero" ()))
+  in
+  let minimal () =
+    check string "no srcset, eager"
+      {|<img src="/_yuka/img/hero-1.jpg" alt="" width="1600" height="900" loading="eager" decoding="async">|}
+      (html (fun () -> Yuka.Img.make ~src:(image []) ~alt:"" ~loading:`Eager ()))
+  in
+  [ test_case "width, height, srcset, loading, decoding" `Quick attributes; test_case "no srcset" `Quick minimal ]
+
 let css_cases =
   let open Alcotest in
   let sheet name = Yuka.runtime_stylesheet ("/_yuka/css/" ^ name ^ ".css") in
@@ -1705,7 +1895,7 @@ let css_cases =
       shell (fun () ->
           Yuka.runtime_island ~name:"Counter" ~props:`Null (fun () ->
               Yuka.element "ul" []
-                [ Yuka.each ~key:Fun.id (fun () -> [| "1"; "2" |])
+                [ Yuka.each_array ~key:Fun.id (fun () -> [| "1"; "2" |])
                     (fun k -> Yuka.use_css x (Yuka.element "li" [] [ Yuka.text k ])) ]))
     in
     get p;
@@ -1780,6 +1970,23 @@ let css_cases =
     test_case "each rows with a sheet" `Quick rows;
     test_case "streamed chunks get their links" `Quick streamed ]
 
+let server_event_detail () =
+  (* Safe: the server build of Event.detail returns before it reads the event. *)
+  let event : Yuka.Event.t = Obj.magic () in
+  match Yuka.Event.detail Yuka.Codec.int event with
+  | Ok _ -> Alcotest.fail "expected an Error on the server"
+  | Error message ->
+      Alcotest.(check string) "message" "Event.detail: there is no event on the server" message
+
+let server_prop () =
+  let card =
+    Yuka.element "user-card"
+      [ Yuka.attr "label" "card"; Yuka.prop "user" Yuka.Codec.int (fun () -> Alcotest.fail "read on the server") ]
+      []
+  in
+  Alcotest.(check string) "html" {|<user-card label="card"></user-card>|}
+    (Yuka.Private.render_html (fun () -> Yuka.Private.node card))
+
 let () =
   Alcotest.run "yuka"
     [
@@ -1793,6 +2000,7 @@ let () =
       ("reducer", reducer_cases);
       ("actions", action_cases);
       ("streaming", stream_cases);
+      ("pending", pending_cases);
       ("page extras", page_extra_cases);
       ("reject", reject_cases);
       ("timeout", timeout_cases);
@@ -1801,5 +2009,8 @@ let () =
       ("review fixes", review_cases);
       ("island loading", loading_cases);
       ("css", css_cases);
+      ("event", [ Alcotest.test_case "Event.detail on the server is an Error" `Quick server_event_detail ]);
+      ("prop", [ Alcotest.test_case "the server prints nothing and does not read the value" `Quick server_prop ]);
+      ("img", img_cases);
       ("scheduler", List.map (fun (name, case) -> Alcotest.test_case name `Quick case) Scheduler_cases.all);
     ]

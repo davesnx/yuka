@@ -69,6 +69,11 @@
       | (Mutation | Form _) when Host.in_browser -> track a i
       | Query | Mutation | Form _ -> fun _ callbacks -> callbacks ()
     in
+    let send =
+      match (a.form, !(Bridge.reading ())) with
+      | Query, Some read -> read send
+      | _ -> send
+    in
     let stop =
       send a.name json (fun answer ->
           if !live then begin

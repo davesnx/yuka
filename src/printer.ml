@@ -113,16 +113,29 @@ open Base
     | [ Hole f ] -> ( match f () with Text t -> t | Fragment [] -> "" | _ -> refuse ())
     | _ -> refuse ()
 
-  let fill_script =
-    {|<script>(function(d){var g=function(id){var w=d.createTreeWalker(d,128),c;while(c=w.nextNode())if(c.data==='['+id)return c},p=function(c,f){var k=1,n=c.nextSibling,x;while(n){if(n.nodeType===8){if(n.data.charAt(0)==='[')k++;else if(n.data===']'&&--k===0)break}x=n.nextSibling;n.parentNode.removeChild(n);n=x}c.parentNode.insertBefore(f,n)};window.__yukaFill=function(id){var t=d.querySelector('template[data-yuka-fill="'+id+'"]'),c=g(id),b=d.querySelector('template[data-yuka-failed="'+id+'"]');if(b)b.remove();if(!t||!c)return;p(c,t.content);t.remove();if(d.currentScript)d.currentScript.remove()};d.addEventListener('DOMContentLoaded',function(){var f=d.querySelectorAll('template[data-yuka-failed]'),i,c,s,m,e,r=/"\$async":"([^"\\]*)"\}/g;if(!f.length)return;for(i=0;i<f.length;i++){c=g(f[i].getAttribute('data-yuka-failed'));if(c){p(c,f[i].content);c.data='['}f[i].remove()}s=d.querySelectorAll('script[type="application/json"]');for(i=0;i<s.length;i++)while(m=r.exec(s[i].textContent))if(!d.querySelector('script[data-yuka-async="'+m[1]+'"]')){e=d.createElement('script');e.type='application/json';e.setAttribute('data-yuka-async',m[1]);e.textContent='{"error":"broken"}';d.body.appendChild(e)}})})(document)</script>|}
+  let nonce_attr = function None -> "" | Some n -> " nonce=\"" ^ n ^ "\""
+
+  let executable type_ =
+    javascript_type type_
+    || match Option.map (fun t -> String.lowercase_ascii (String.trim t)) type_ with
+       | Some ("importmap" | "speculationrules") -> true
+       | _ -> false
+
+  let inline_script ?nonce code = "<script" ^ nonce_attr nonce ^ ">" ^ code ^ "</script>"
+
+  let fill_script_with nonce =
+    inline_script ?nonce
+      {|(function(d){var g=function(id){var w=d.createTreeWalker(d,128),c;while(c=w.nextNode())if(c.data==='['+id)return c},p=function(c,f){var k=1,n=c.nextSibling,x;while(n){if(n.nodeType===8){if(n.data.charAt(0)==='[')k++;else if(n.data===']'&&--k===0)break}x=n.nextSibling;n.parentNode.removeChild(n);n=x}c.parentNode.insertBefore(f,n)};window.__yukaFill=function(id){var t=d.querySelector('template[data-yuka-fill="'+id+'"]'),c=g(id),b=d.querySelector('template[data-yuka-failed="'+id+'"]');if(b)b.remove();if(!t||!c)return;p(c,t.content);c.data='[';t.remove();if(d.currentScript)d.currentScript.remove()};d.addEventListener('DOMContentLoaded',function(){var f=d.querySelectorAll('template[data-yuka-failed]'),i,c,s,m,e,r=/"\$async":"([^"\\]*)"\}/g;if(!f.length)return;for(i=0;i<f.length;i++){c=g(f[i].getAttribute('data-yuka-failed'));if(c){p(c,f[i].content);c.data='['}f[i].remove()}s=d.querySelectorAll('script[type="application/json"]');for(i=0;i<s.length;i++)while(m=r.exec(s[i].textContent))if(!d.querySelector('script[data-yuka-async="'+m[1]+'"]')){e=d.createElement('script');e.type='application/json';e.setAttribute('data-yuka-async',m[1]);e.textContent='{"error":"broken"}';d.body.appendChild(e)}})})(document)|}
+
+  let fill_script = fill_script_with None
 
   let session ~streaming ~islands_only =
     { streaming; islands_only; islands = 0; asyncs = 0; awaits = 0; pending = []; preload = None;
       preloaded = []; depth = 0; queued = []; id_prefix = ""; entry = None;
       current = None; in_fill = false; answers = []; answered = []; select_value = None; form = None;
-      csrf = None; sheets = []; held = []; context = None; shared = []; route_printed = false; contexts = 0;
+      csrf = None; sheets = []; held = []; context = None; shared = []; contexts = 0;
       id_scope = "p-"; id_count = 0; page_scope = "p-"; page_count = 0;
-      invalid = []; invalid_focused = false }
+      invalid = []; invalid_focused = false; nonce = None }
 
   let answer_script key json =
     "<script type=\"application/json\" data-yuka-answer=\"" ^ escape ~quote:true key ^ "\">"
@@ -156,17 +169,9 @@ open Base
       (fun (name, b) ->
         match List.assq_opt b s.shared with
         | Some id -> (name, id, "")
-        | None when s.route_printed && String.equal name route_name ->
-            s.shared <- (b, "route") :: s.shared;
-            (name, "route", "")
         | None ->
-            let id =
-              if String.equal name route_name then "route"
-              else begin
-                s.contexts <- s.contexts + 1;
-                s.id_prefix ^ "c" ^ string_of_int s.contexts
-              end
-            in
+            s.contexts <- s.contexts + 1;
+            let id = s.id_prefix ^ "c" ^ string_of_int s.contexts in
             s.shared <- (b, id) :: s.shared;
             let json = match b with Coded { json; _ } -> json () | _ -> `Null in
             (name, id, context_script id name json))
@@ -265,7 +270,7 @@ open Base
   let kept_buffer = 1_048_576
   let rendering = Host.local (fun () -> Atomic.make 0)
 
-  let rec print ?env ?frame ?keep s build =
+  let rec print ?env ?frame ?keep ?(marked = false) s build =
     let owner = new_owner () in
     Option.iter (fun e -> owner.env <- e) env;
     let scoped e f =
@@ -354,6 +359,27 @@ open Base
           | None -> n)
       | _ -> n
     in
+    let in_ids ids f =
+      let scope = s.id_scope and count = s.id_count in
+      let restore () =
+        s.id_scope <- scope;
+        s.id_count <- count
+      in
+      s.id_scope <- ids;
+      s.id_count <- 0;
+      match f () with
+      | r ->
+          restore ();
+          r
+      | exception e ->
+          restore ();
+          raise e
+    in
+    let shown_fallback f =
+      marker "<!--[?-->";
+      f ();
+      marker "<!--]-->"
+    in
     let rec go n =
       match unwrap n with
       | Text "" -> ()
@@ -368,22 +394,6 @@ open Base
           marker "<!--]-->"
       | Await { async; loading; failed; render; blocking } -> (
           let ids = next_id () ^ "-" in
-          let in_ids f =
-            let scope = s.id_scope and count = s.id_count in
-            let restore () =
-              s.id_scope <- scope;
-              s.id_count <- count
-            in
-            s.id_scope <- ids;
-            s.id_count <- 0;
-            match f () with
-            | r ->
-                restore ();
-                r
-            | exception e ->
-                restore ();
-                raise e
-          in
           let body () =
             match Async.status async with
             | Async.Done v -> render v
@@ -392,83 +402,34 @@ open Base
           in
           match Async.status async with
           | Async.Pending when s.streaming ->
-              let inside = s.depth > 0 in
-              let held f =
-                let outer = s.depth and outer_fill = s.in_fill in
-                s.depth <- (if inside then max outer 1 else outer);
-                s.in_fill <- true;
-                let restore () =
-                  s.depth <- outer;
-                  s.in_fill <- outer_fill
-                in
-                match f () with
-                | r ->
-                    restore ();
-                    r
-                | exception e ->
-                    restore ();
-                    raise e
-              in
-              s.awaits <- s.awaits + 1;
-              let id = s.id_prefix ^ "s" ^ string_of_int s.awaits and env = owner.env in
-              s.pending <-
-                Pending_await
-                  {
-                    id;
-                    subscribe =
-                      (fun cb -> Async.on_settled async (fun _ -> cb ()));
-                    fill = (fun () -> held (fun () -> in_ids (fun () -> print ~env s body)));
-                    fill_failed =
-                      (fun m -> held (fun () -> in_ids (fun () -> print ~env s (fun () -> failed m))));
-                    fill_broken =
-                      (fun () ->
-                        let saved = snapshot s in
-                        let keep () =
-                          let islands = s.islands and asyncs = s.asyncs and awaits = s.awaits in
-                          restore s saved;
-                          s.islands <- islands;
-                          s.asyncs <- asyncs;
-                          s.awaits <- awaits
-                        in
-                        match held (fun () -> in_ids (fun () -> print ~env s (fun () -> failed "broken"))) with
-                        | html ->
-                            let links = take_answers s ^ take_links s in
-                            keep ();
-                            links ^ html
-                        | exception e ->
-                            keep ();
-                            raise e);
-                    inside_island = inside;
-                    blocking;
-                  }
-                :: s.pending;
-              let start = Buffer.length b and outer_held = s.held in
-              s.held <- [];
-              incr holding;
-              Buffer.add_string b ("<!--[" ^ id ^ "-->");
-              after_text := false;
-              (match in_ids (fun () -> go loading) with
-              | () -> decr holding
-              | exception e ->
-                  decr holding;
-                  s.held <- outer_held;
-                  raise e);
-              Buffer.add_string b "<!--]-->";
-              after_text := false;
-              let mine = s.held in
-              s.held <- outer_held;
-              if mine <> [] then
-                if hydrating () || !holding > 0 then s.held <- mine @ outer_held
-                else begin
-                  let region = Buffer.sub b start (Buffer.length b - start) in
-                  cut start;
-                  Buffer.add_string b (String.concat "" (List.rev mine));
-                  Buffer.add_string b region
-                end
+              let env = owner.env in
+              streamed ids ~blocking
+                ~subscribe:(fun cb -> Async.on_settled async (fun _ -> cb ()))
+                ~fill:(fun () -> print ~env s body)
+                ~failed:(fun m -> print ~env s (fun () -> failed m))
+                loading
           | _ ->
               marker "<!--[-->";
-              in_ids (fun () -> go (body ()));
+              in_ids ids (fun () -> go (body ()));
               marker "<!--]-->")
+      | Provide { pending = Some { fallback; build }; _ } ->
+          let ids = next_id () ^ "-" and outer = owner.env in
+          let p, env, tree = build outer in
+          if p.idle () then begin
+            marker "<!--[-->";
+            scoped env (fun () -> in_ids ids (fun () -> go tree));
+            marker "<!--]-->"
+          end
+          else if s.streaming then
+            streamed ids ~blocking:(`Timeout 0.1) ~subscribe:p.on_idle
+              ~fill:(fun () -> print ~env s (fun () -> tree))
+              ~failed:(fun _ -> print ~env:outer ~marked:true s (fun () -> fallback))
+              fallback
+          else begin
+            marker "<!--[-->";
+            shown_fallback (fun () -> in_ids ids (fun () -> go fallback));
+            marker "<!--]-->"
+          end
       | Template { template; parts } -> run (ops template) parts 0
       | Catch { children; fallback; _ } -> (
           let length = Buffer.length b and text = !after_text and saved = snapshot s and context = !foreign in
@@ -520,7 +481,7 @@ open Base
                 (fun url ->
                   if not (List.mem url s.preloaded) then begin
                     s.preloaded <- url :: s.preloaded;
-                    let link = "<link rel=\"modulepreload\" href=\"" ^ escape ~quote:true url ^ "\">" in
+                    let link = "<link rel=\"modulepreload\" href=\"" ^ escape ~quote:true url ^ "\"" ^ nonce_attr s.nonce ^ ">" in
                     if direct then Buffer.add_string b link else s.queued <- link :: s.queued
                   end)
                 (f name));
@@ -579,7 +540,7 @@ open Base
             s.queued <- []
           end;
           after_text := false
-      | Each { items; key; equal = _; render } ->
+      | Each { items; key; render; _ } ->
           marker "<!--[-->";
           rows items key render;
           marker "<!--]-->"
@@ -600,8 +561,9 @@ open Base
             (function
               | Static (name, v) -> add_attr b ~tag name v
               | Dynamic (name, f) -> Option.iter (add_attr b ~tag name) (f ())
-              | Handler _ -> ())
+              | Handler _ | Element_handler _ -> ())
             attrs;
+          if lt = "script" && executable (Option.join type_) then Buffer.add_string b (nonce_attr s.nonce);
           Buffer.add_char b '>';
           if namespace () = Html then add_raw b ~tag:lt ~type_:(Option.join type_) text
           else add_escaped b ~quote:false text;
@@ -620,7 +582,7 @@ open Base
                       (function
                         | Static (name, v) -> add false name v
                         | Dynamic (name, f) -> Option.iter (add false name) (f ())
-                        | Handler _ -> ())
+                        | Handler _ | Element_handler _ -> ())
                       attrs)
                   (fun _ name v -> add_attr b ~tag name v);
                 None
@@ -670,6 +632,78 @@ open Base
             after_text := false
           end;
           s.invalid <- outer
+    and streamed ids ~blocking ~subscribe ~fill ~failed loading =
+      let inside = s.depth > 0 in
+      let held f =
+        let outer = s.depth and outer_fill = s.in_fill in
+        s.depth <- (if inside then max outer 1 else outer);
+        s.in_fill <- true;
+        let restore () =
+          s.depth <- outer;
+          s.in_fill <- outer_fill
+        in
+        match f () with
+        | r ->
+            restore ();
+            r
+        | exception e ->
+            restore ();
+            raise e
+      in
+      s.awaits <- s.awaits + 1;
+      let id = s.id_prefix ^ "s" ^ string_of_int s.awaits in
+      s.pending <-
+        Pending_await
+          {
+            id;
+            subscribe;
+            fill = (fun () -> held (fun () -> in_ids ids fill));
+            fill_failed = (fun m -> held (fun () -> in_ids ids (fun () -> failed m)));
+            fill_broken =
+              (fun () ->
+                let saved = snapshot s in
+                let keep () =
+                  let islands = s.islands and asyncs = s.asyncs and awaits = s.awaits in
+                  restore s saved;
+                  s.islands <- islands;
+                  s.asyncs <- asyncs;
+                  s.awaits <- awaits
+                in
+                match held (fun () -> in_ids ids (fun () -> failed "broken")) with
+                | html ->
+                    let links = take_answers s ^ take_links s in
+                    keep ();
+                    links ^ html
+                | exception e ->
+                    keep ();
+                    raise e);
+            inside_island = inside;
+            blocking;
+          }
+        :: s.pending;
+      let start = Buffer.length b and outer_held = s.held in
+      s.held <- [];
+      incr holding;
+      Buffer.add_string b ("<!--[" ^ id ^ "-->");
+      after_text := false;
+      (match in_ids ids (fun () -> go loading) with
+      | () -> decr holding
+      | exception e ->
+          decr holding;
+          s.held <- outer_held;
+          raise e);
+      Buffer.add_string b "<!--]-->";
+      after_text := false;
+      let mine = s.held in
+      s.held <- outer_held;
+      if mine <> [] then
+        if hydrating () || !holding > 0 then s.held <- mine @ outer_held
+        else begin
+          let region = Buffer.sub b start (Buffer.length b - start) in
+          cut start;
+          Buffer.add_string b (String.concat "" (List.rev mine));
+          Buffer.add_string b region
+        end
     and special tag attrs =
       let lt = String.lowercase_ascii tag in
       let resolved =
@@ -677,7 +711,7 @@ open Base
           (function
             | Static (name, value) -> Some (name, value)
             | Dynamic (name, f) -> ( match f () with Some v -> Some (name, v) | None -> None)
-            | Handler _ -> None)
+            | Handler _ | Element_handler _ -> None)
           attrs
       in
       let value = List.assoc_opt "value" resolved in
@@ -705,7 +739,7 @@ open Base
     and content n =
       match unwrap n with
       | Hole f -> go (f ())
-      | Each { items; key; equal = _; render } -> rows items key render
+      | Each { items; key; render; _ } -> rows items key render
       | n -> go n
     and run ops parts i =
       if i < Array.length ops then begin
@@ -734,7 +768,7 @@ open Base
                           match parts.(i) with
                           | Attribute (Static (n, v)) -> add false n v
                           | Attribute (Dynamic (n, f)) -> Option.iter (add false n) (f ())
-                          | Attribute (Handler _) | Child _ | No_attribute -> ()))
+                          | Attribute (Handler _ | Element_handler _) | Child _ | No_attribute -> ()))
                     attrs
                 in
                 field_attrs ~tag each (fun literal n v -> add_attr b ~literal ~tag n v));
@@ -754,7 +788,7 @@ open Base
           (match parts.(i) with
           | Attribute (Static (n, v)) -> add_attr b ~tag n v
           | Attribute (Dynamic (n, f)) -> ( match f () with Some v -> add_attr b ~tag n v | None -> ())
-          | Attribute (Handler _) | Child _ | No_attribute -> ());
+          | Attribute (Handler _ | Element_handler _) | Child _ | No_attribute -> ());
           plain_attrs ~tag parts rest
     and current_attrs ~tag ~path parts href current = function
       | [] -> (
@@ -769,7 +803,7 @@ open Base
               match f () with
               | Some v -> current_attr ~tag ~path parts href current rest n v
               | None -> current_attrs ~tag ~path parts href current rest)
-          | Attribute (Handler _) | Child _ | No_attribute -> current_attrs ~tag ~path parts href current rest)
+          | Attribute (Handler _ | Element_handler _) | Child _ | No_attribute -> current_attrs ~tag ~path parts href current rest)
     and current_attr ~tag ~path parts href current rest n v =
       add_attr b ~tag n v;
       if n = "href" then current_attrs ~tag ~path parts (match href with None -> Some v | Some _ -> href) current rest
@@ -823,7 +857,7 @@ open Base
       failwith
         "Yuka.Server: two server renders overlapped: while this render was suspended, another render on the same system thread, for example in another fiber, changed the state that they share. Do not suspend a fiber during a server render."
     in
-    (match with_owner owner (fun () -> go (build ()); owned ()) with
+    (match with_owner owner (fun () -> (if marked then shown_fallback (fun () -> go (build ())) else go (build ())); owned ()) with
     | true when kept () ->
         restore ();
         dispose_owner owner
@@ -874,6 +908,25 @@ open Base
       | Await { async; render; _ } -> ( match Async.status async with Async.Done v -> find (render v) | _ -> None)
       | Template { parts; _ } ->
           first (Array.fold_right (fun p acc -> match p with Child n -> n :: acc | _ -> acc) parts [])
+      | Provide { pending = Some { build; fallback }; _ } -> (
+          let e = o.env in
+          let p, env, tree = build e in
+          o.env <- env;
+          match find tree with
+          | None ->
+              o.env <- e;
+              None
+          | Some found ->
+              let inner = o.env in
+              o.env <- e;
+              Some
+                (Provide
+                   {
+                     add = Fun.id;
+                     children = (fun () -> found);
+                     client = (fun _ -> Fragment []);
+                     pending = Some { fallback; build = (fun _ -> (p, inner, found)) };
+                   }))
       | Provide { add; children; _ } -> (
           let e = o.env in
           o.env <- add e;

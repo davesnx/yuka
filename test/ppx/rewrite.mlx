@@ -18,7 +18,7 @@ let qualified_hole_child = <p>(Yuka.State.get count)</p>
 
 let get_inside_fun = <button on_click=(fun _ -> State.set c (State.get c + 1))>(label)</button>
 
-let get_inside_fun_child = <ul>(Yuka.each ~key (fun () -> State.get items) (fun i -> <li>"x"</li>))</ul>
+let get_inside_fun_child = <ul>(Yuka.each_array ~key (fun () -> State.get items) (fun i -> <li>"x"</li>))</ul>
 
 let hole_attribute = <div class_=(if State.get on then "a" else "b") hidden=(State.get h) tabindex=(State.get n) />
 
@@ -296,3 +296,7 @@ let non_ascii_hole = <div aria_é=(if State.get on then "a" else "b") />
 let non_ascii_call = <div data_é=(Model.slug item) />
 
 let non_ascii_optional = <div ?data_é />
+
+let await_no_loading = <Yuka.Await async=comments>(fun v -> <b>"x"</b>)</Yuka.Await>
+let pending = <Yuka.Pending fallback=(<p>"wait"</p>)><Panel /><b>"x"</b></Yuka.Pending>
+let pending_fn = <Yuka.Pending fallback="wait">(fun () -> let s = State.make 0 in <b>(State.get s)</b>)</Yuka.Pending>

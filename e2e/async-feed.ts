@@ -356,6 +356,10 @@ await step("a9. opening the panel hides the scrollbar without moving the feed", 
     const before = await measure();
     await S.locator(`.card[data-id="${id}"] .card-link`).click();
     await S.locator(".sheet-panel").waitFor();
+    await S.waitForFunction(() => {
+      const main = document.querySelector(".main") as HTMLElement;
+      return main.offsetWidth - main.clientWidth + innerWidth - document.documentElement.clientWidth === 0;
+    });
     const open = await measure();
     check(`a9.1 at ${width}px the scrollbar goes and the feed stays`, before.gap > 0 && open.gap === 0 && open.left === before.left && open.width === before.width, JSON.stringify({ before, open }));
     await S.keyboard.press("Escape");

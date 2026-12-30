@@ -83,6 +83,57 @@ let mount_dispose () =
   check "dispose runs cleanups and stops effects" "inner0 inner-clean outer-clean"
     (read ())
 
+let cleanup_reads_untracked () =
+  let a = State.make 0 and b = State.make 0 in
+  let runs body =
+    State.set a 0;
+    let n = ref 0 in
+    let (), dispose = with_owner (fun () -> body n) in
+    State.set a 1;
+    n := 0;
+    State.update b (fun v -> v + 1);
+    dispose ();
+    string_of_int !n
+  in
+  let read_b _ = ignore (State.get b) in
+  check "the cleanup of the effect" "0"
+    (runs (fun n ->
+         Effect.before ~cleanup:read_b (fun () ->
+             incr n;
+             ignore (State.get a))));
+  check "the cleanup of an effect inside it" "0"
+    (runs (fun n ->
+         Effect.before (fun () ->
+             incr n;
+             ignore (State.get a);
+             Effect.after ~cleanup:read_b ignore)));
+  let disposes wrap =
+    runs (fun n ->
+        let (), stop = with_owner (fun () -> Effect.before ~cleanup:read_b ignore) in
+        wrap (fun () ->
+            incr n;
+            if State.get a = 1 then stop ()))
+  in
+  check "an owner that an effect disposes" "0" (disposes (fun f -> Effect.before f));
+  check "an owner that a memo disposes" "0"
+    (disposes (fun f ->
+         let m = State.memo f in
+         Effect.before (fun () -> State.get m)))
+
+let cleanup_reads_current_value () =
+  let add, read = log () in
+  let a = State.make 0 in
+  let (), dispose =
+    with_owner (fun () ->
+        Effect.before
+          ~cleanup:(fun old -> add (Printf.sprintf "%d:%d" old (State.get a)))
+          (fun () -> State.get a))
+  in
+  State.set a 1;
+  State.set a 2;
+  dispose ();
+  check "the result of the run, and the value now" "0:1 1:2 2:2" (read ())
+
 let error_isolation () =
   let add, read = log () in
   let count = State.make 0 in
@@ -204,6 +255,18 @@ let html_escaping () =
     (html (element "p" [] [ text "a & b <c> \"d\"" ]));
   check "attribute" "<a href=\"x&amp;y&quot;&lt;>\"></a>"
     (html (element "a" [ attr "href" "x&y\"<>" ] []))
+
+let html_custom_element () =
+  let label = State.make "Ada" in
+  check "custom tag, attributes and a handler"
+    {|<user-card name="Ada" data-id="7"><span slot="title">Hi</span></user-card>|}
+    (chtml
+       (element "user-card"
+          [ hole_attr "name" (fun () -> Some (State.get label));
+            attr "data-id" "7";
+            on "card-select" (fun _ -> ());
+            on_element "card-close" (fun _ -> ()) ]
+          [ element "span" [ attr "slot" "title" ] [ text "Hi" ] ]))
 
 let uri_component () =
   let show = function Some s -> s | None -> "None" in
@@ -383,7 +446,7 @@ let html_each () =
   let el =
     element "ul" []
       [
-        each ~key:string_of_int
+        each_array ~key:string_of_int
           (fun () -> [| 1; 2 |])
           (fun n -> element "li" [] [ text (string_of_int n) ]);
       ]
@@ -391,13 +454,13 @@ let html_each () =
   check "items" "<ul><li>1</li><li>2</li></ul>"
     (chtml el);
   check "empty" "<!--[--><!--]-->"
-    (chtml (each ~key:string_of_int (fun () -> [||]) (fun _ -> empty)));
+    (chtml (each_array ~key:string_of_int (fun () -> [||]) (fun _ -> empty)));
   check "texts in items stay apart" "<!--[--><!--[-->a<!--]--><!--[-->b<!--]--><!--]-->"
-    (chtml (each ~key:Fun.id (fun () -> [| "a"; "b" |]) text));
+    (chtml (each_array ~key:Fun.id (fun () -> [| "a"; "b" |]) text));
   check "a duplicate key keeps the first item" "<ul><li>a1</li><li>b</li></ul>"
     (chtml
        (element "ul" []
-          [ each ~key:(fun s -> String.sub s 0 1) (fun () -> [| "a1"; "b"; "a2" |]) (fun v -> element "li" [] [ text v ]) ]))
+          [ each_array ~key:(fun s -> String.sub s 0 1) (fun () -> [| "a1"; "b"; "a2" |]) (fun v -> element "li" [] [ text v ]) ]))
 
 let html_dynamic_attribute () =
   let s = State.make (Some "v") in
@@ -450,6 +513,17 @@ let html_effect_skipped () =
   let (), dispose = with_owner (fun () -> ignore (component ())) in
   dispose ();
   check "runs in mount" "2" (string_of_int !runs)
+
+let title_server_skipped () =
+  let reads = ref 0 in
+  let component () =
+    Browser.title (fun () ->
+        incr reads;
+        "t");
+    element "p" [] []
+  in
+  check "server render prints no title" "<p></p>" (Private.render_html (fun () -> Private.node (component ())));
+  check "server render does not call the function" "0" (string_of_int !reads)
 
 let show_json = Json.to_string
 
@@ -1291,7 +1365,7 @@ let html_select_value () =
        (element "select" [ attr "value" "b" ]
           [ element "optgroup" [ attr "label" "g" ] [ fragment [ opt "b" ] ];
             hole (fun () -> opt "b");
-            each ~key:Fun.id (fun () -> [| "b" |]) opt;
+            each_array ~key:Fun.id (fun () -> [| "b" |]) opt;
             opt "c" ]));
   check "escaped values compare unescaped" "<select><option value=\"a&quot;&amp;\" selected=\"\">A\"&amp;</option></select>"
     (html
@@ -1426,16 +1500,16 @@ let only_child_markers () =
     (chtml (element "p" [] [ fragment [ hole (fun () -> text (State.get s)) ] ]));
   check "list as the only child, element rows: no markers"
     "<ul><li>a</li><li>b</li></ul>"
-    (chtml (element "ul" [] [ each ~key:Fun.id (fun () -> [| "a"; "b" |]) (fun v -> element "li" [] [ text v ]) ]));
+    (chtml (element "ul" [] [ each_array ~key:Fun.id (fun () -> [| "a"; "b" |]) (fun v -> element "li" [] [ text v ]) ]));
   check "list with a sibling, text rows: all markers"
     "<ul><!--[--><!--[-->a<!--]--><!--[-->b<!--]--><!--]--><li></li></ul>"
     (chtml
        (element "ul" []
-          [ each ~key:Fun.id (fun () -> [| "a"; "b" |]) text; element "li" [] [] ]));
+          [ each_array ~key:Fun.id (fun () -> [| "a"; "b" |]) text; element "li" [] [] ]));
   check "template rows: no row markers" "<ul><!--[--><li>a</li><!--]--><i></i></ul>"
     (chtml
        (element "ul" []
-          [ each ~key:Fun.id (fun () -> [| "a" |])
+          [ each_array ~key:Fun.id (fun () -> [| "a" |])
               (fun v -> runtime_instance (Private.template Private.Template.(element "li" [] [ part 0 ])) [| runtime_child (Yuka.text v) |]);
             element "i" [] [] ]))
 
@@ -2389,15 +2463,62 @@ let nested_batches_old_source k () =
     (string_of_int v ^ " " ^ string_of_int !bs);
   dispose ()
 
+type pick = { id : int; label : string }
+
+let pick_codec =
+  Codec.make
+    ~encode:(fun p -> `Assoc [ ("id", `Int p.id); ("label", `String p.label) ])
+    ~decode:(function
+      | `Assoc fields -> (
+          match (List.assoc_opt "id" fields, List.assoc_opt "label" fields) with
+          | Some (`Int id), Some (`String label) -> Ok { id; label }
+          | _ -> Error "pick: expected id and label")
+      | _ -> Error "pick: expected an object")
+
+let on_pick seen =
+  on "pick" (fun e ->
+      seen :=
+        match Event.detail pick_codec e with
+        | Ok p -> string_of_int p.id ^ " " ^ p.label
+        | Error message -> "error: " ^ message)
+
+let view_transition_runs_body () =
+  let a = State.make 0 in
+  let runs = ref 0 in
+  let _, stop =
+    with_owner (fun () ->
+        Effect.before (fun () ->
+            ignore (State.get a);
+            incr runs))
+  in
+  view_transition (fun () ->
+      State.set a 1;
+      State.set a 2);
+  check "the body runs at once, in one batch" "2 2" (string_of_int (State.peek a) ^ " " ^ string_of_int !runs);
+  stop ()
+
+let view_transition_names () =
+  check "a name" "view-transition-name:row-1_a" (view_transition_name "row-1_a");
+  check "a name that starts with _" "view-transition-name:_x" (view_transition_name "_x");
+  List.iter
+    (fun bad ->
+      check ("refused: " ^ bad) "refused"
+        (match view_transition_name bad with _ -> "accepted" | exception Invalid_argument _ -> "refused"))
+    [ ""; "1a"; "-a"; "a b"; "a;color:red"; "a:b" ]
+
 let all =
   [
     ("catch: server fallback", catch_server_fallback);
+    ("html: custom element", html_custom_element);
+    ("view_transition: runs the body in a batch", view_transition_runs_body);
+    ("view_transition_name: checks the name", view_transition_names);
     ("catch: server children", catch_server_children);
     ("catch: server outside an island", catch_server_outside_island);
     ("catch: server nested", catch_server_nested);
     ("catch: server drops the islands of failed children", catch_server_keeps_islands);
     ("catch: server drops the fills of failed children", catch_server_drops_pending);
     ("show: server states", show_server);
+    ("Browser.title: nothing during a server render", title_server_skipped);
     ("catch: server select value", catch_server_select);
     ("memo is lazy without readers", memo_lazy_without_readers);
     ("memo diamond", memo_diamond);
@@ -2430,6 +2551,8 @@ let all =
     ("cleanup receives the previous result", cleanup_receives_previous_result);
     ("nested effect disposed on owner re-run", nested_disposed_on_rerun);
     ("mount dispose runs inner cleanups", mount_dispose);
+    ("cleanup: its reads are not tracked", cleanup_reads_untracked);
+    ("cleanup: reads the current value", cleanup_reads_current_value);
     ("error isolation", error_isolation);
     ("on_change prev and next", on_change_prev_next);
     ("memo recomputes only on input change", memo_recomputes_on_input_change);

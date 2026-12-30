@@ -12,13 +12,15 @@ type 'a promise
 
 val in_browser : bool
 val walk : node -> int array -> node array
-val delete_between : node -> node -> node -> unit
+val delete_between : node -> node -> unit
 val set_string : node -> string -> string -> unit
 val set_bool : node -> string -> bool -> unit
 val set_prop : 'o -> string -> 'a -> unit
 val get_prop : 'o -> string -> 'a option
+val related_target : event -> node option
 val set_flag : event -> string -> bool -> unit
 val get_flag : event -> string -> bool option
+val detail_json : event -> string option
 val console_error : string -> unit
 val console_warn : string -> unit
 val console_info : string -> unit
@@ -46,6 +48,10 @@ val has_intersection_observer : node -> bool
 val on_idle : (unit -> unit) -> unit -> unit
 val on_frame : (float -> unit) -> unit -> unit
 val now : unit -> float
+val title : unit -> string
+val set_title : string -> unit
+val clock : unit -> float
+val view_transition : (unit -> unit) -> unit
 val set_timeout : int -> (unit -> unit) -> unit -> unit
 val microtask : (unit -> unit) -> unit
 val form_values : event -> (string * string) array
@@ -70,6 +76,7 @@ val scroll_y : unit -> float
 val scroll_to : float -> unit
 val scroll_box_to : float -> unit
 val set_cookie : string -> unit
+val document_cookie : unit -> string
 val history_at : unit -> int
 val history_go : int -> unit
 val history_back : unit -> unit
@@ -129,6 +136,8 @@ val nonce : unit -> string
 val fetch_text : string -> (int -> string -> unit) -> (string -> unit) -> unit
 val add_stylesheet : string -> unit
 val read_file : string -> string option
+val random_hex : int -> string option
+
 (* The output buffer of the printer. *)
 module Out : sig
   type t

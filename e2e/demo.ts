@@ -2,14 +2,17 @@ import type { Page, Response } from "/home/me/workplace/davesnx/sancho.dev/node_
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { request } from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { connect } from "node:net";
-import { readFileSync, writeFileSync, openSync } from "node:fs";
+import { createRequire } from "node:module";
+import { readFileSync, writeFileSync, openSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const playwrightPath =
   process.env.PLAYWRIGHT_CORE ??
   "/home/me/workplace/davesnx/sancho.dev/node_modules/playwright-core/index.mjs";
 const { chromium } = await import(playwrightPath);
+const axeSource = readFileSync(createRequire(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json")).resolve("axe-core/axe.min.js"), "utf8");
 
 const base = (process.argv[2] ?? "http://127.0.0.1:8123").replace(/\/$/, "");
 const shots = join(dirname(fileURLToPath(import.meta.url)), "screenshots");
@@ -52,6 +55,20 @@ const rowsBetween = (p: Page, low: number, high: number) =>
   }, [low, high]).catch(() => {});
 
 const browser = await chromium.launch({ headless: true });
+const cspViolations: string[] = [];
+const reportCsp = () =>
+  document.addEventListener("securitypolicyviolation", (e) => console.warn(`[csp] ${e.violatedDirective} ${e.blockedURI} ${e.sample}`), true);
+const newContext = browser.newContext.bind(browser);
+const collectCsp = async (ctx: Awaited<ReturnType<typeof newContext>>, violations: string[]) => {
+  await ctx.addInitScript(reportCsp);
+  ctx.on("page", (p: Page) =>
+    p.on("console", (m) => {
+      if (m.text().startsWith("[csp] ") || m.text().includes("Content Security Policy")) violations.push(`${p.url()} ${m.text()}`);
+    }),
+  );
+  return ctx;
+};
+browser.newContext = async (options?: Parameters<typeof newContext>[0]) => collectCsp(await newContext(options), cspViolations);
 const page: Page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
 const consoleErrors: string[] = [];
@@ -500,6 +517,15 @@ await step("3c. partial navigation", async () => {
   }));
   check("3c.3b the fills replace the skeleton in the outlet and every island there starts", filled.comments > 0 && filled.islands > 0, JSON.stringify(filled));
   check("3c.5 title changed", (await page.title()) === "YUK-3", await page.title());
+  const owned = await page.evaluate(() =>
+    Array.from(document.head.querySelectorAll("[data-yuka-head]"), (m) => `${m.getAttribute("name") ?? m.getAttribute("property")}=${m.getAttribute("content")}`).join("|"),
+  );
+  const issueTitle = (await page.locator(".issue-title").textContent())?.trim();
+  check(
+    "3c.5b the head tags with data-yuka-head are those of the new page, merged with the group defaults",
+    owned === `description=${issueTitle}|og:site_name=Yuka demo|og:title=${issueTitle}`,
+    owned,
+  );
   const focusState = () =>
     page.evaluate(() => {
       const a = document.activeElement!, outlet = document.querySelector("yuka-outlet")!;
@@ -750,6 +776,81 @@ await step("3m. scroll positions survive a reload and a cross-document Back", as
   await ctx.close();
 });
 
+await step("3c2. Content-Security-Policy nonce", async () => {
+  const pg = await browser.newPage();
+  const nonces: string[] = [];
+  for (const path of ["/issue/YUK-2", "/issue/YUK-2", "/about"]) {
+    const res = await pg.goto(base + path, { waitUntil: "networkidle" });
+    const policy = res?.headers()["content-security-policy"] ?? "";
+    const nonce = /^script-src 'nonce-([0-9a-f]{32})' 'strict-dynamic'; object-src 'none'; base-uri 'none'$/.exec(policy)?.[1] ?? "";
+    nonces.push(nonce);
+    const scripts = await pg.evaluate(() =>
+      [...document.scripts].filter((s) => !/json/.test(s.type)).map((s) => ({ nonce: s.nonce, attribute: s.getAttribute("nonce") })),
+    );
+    check(`3c2.1 ${path} has a nonce policy, and each script that the page keeps has its nonce`,
+      nonce !== "" && scripts.length > 0 && scripts.every((s) => s.nonce === nonce && s.attribute === ""), `${policy} ${JSON.stringify(scripts)}`);
+  }
+  check("3c2.2 each request gets a new nonce", new Set(nonces).size === 3, nonces.join(" "));
+  await pg.close();
+  const violations: string[] = [];
+  const ctx = await collectCsp(await newContext(), violations);
+  await ctx.route(base + "/about", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replace("</body>", "<script>window.__injected=1</script></body>") });
+  });
+  const injected = await ctx.newPage();
+  await injected.goto(base + "/about", { waitUntil: "networkidle" });
+  const ran = await injected.evaluate(() => (window as any).__injected === 1);
+  const reported = await until(() => violations.length > 0, 5000);
+  check("3c2.3 the policy holds and a violation is seen: an inline script with no nonce does not run and is reported", !ran && reported, `ran=${ran} ${violations.join(" | ")}`);
+  await ctx.close();
+});
+
+const serverProgram = (process.env.YUKA_E2E_SERVER ?? "").split(" ")[0];
+if (serverProgram === "") console.log("SKIP  3c3 no YUKA_E2E_SERVER (run through e2e/run.sh)");
+else await step("3c3. a prerendered page has a Content-Security-Policy with the hashes of its scripts", async () => {
+  const out = mkdtempSync(join(tmpdir(), "yuka_e2e_prerender_"));
+  const run = spawnSync(serverProgram, ["--prerender", out, ...(bundleMode ? ["--bundle"] : [])], { encoding: "utf8" });
+  check("3c3.0 the demo prerenders", run.status === 0, `${run.status} ${run.stderr}`);
+  let html = "";
+  try {
+    html = readFileSync(join(out, "about", "index.html"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+  const served = (body: string) => (route: any) =>
+    route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body });
+  const violations: string[] = [];
+  const ctx = await collectCsp(await newContext(), violations);
+  await ctx.route(base + "/about", served(html));
+  const pg = await ctx.newPage();
+  const res = await pg.goto(base + "/about", { waitUntil: "networkidle" });
+  const state = await pg.evaluate(() => ({
+    policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
+    theme: document.documentElement.getAttribute("data-theme"),
+    nonces: [...document.scripts].filter((s) => s.hasAttribute("nonce")).length,
+    rules: document.querySelectorAll('script[type="speculationrules"]').length,
+  }));
+  check(
+    "3c3.1 the file has no header and no nonce, its meta policy lists sha256 hashes, and its inline scripts run",
+    res?.headers()["content-security-policy"] === undefined
+      && /^script-src ('sha256-[A-Za-z0-9+/]+=*' )+'strict-dynamic'; object-src 'none'; base-uri 'none'$/.test(state.policy)
+      && state.theme !== null && state.nonces === 0 && state.rules === 1,
+    JSON.stringify(state),
+  );
+  await pg.waitForTimeout(500);
+  check("3c3.2 the prerendered page has no CSP violation", violations.length === 0, violations.join(" | "));
+  await pg.close();
+  await ctx.unroute(base + "/about");
+  await ctx.route(base + "/about", served(html.replace("</body>", "<script>window.__injected=1</script></body>")));
+  const injected = await ctx.newPage();
+  await injected.goto(base + "/about", { waitUntil: "networkidle" });
+  const ran = await injected.evaluate(() => (window as any).__injected === 1);
+  const reported = await until(() => violations.length > 0, 5000);
+  check("3c3.3 the meta policy holds: an inline script with no hash does not run and is reported", !ran && reported, `ran=${ran} ${violations.join(" | ")}`);
+  await ctx.close();
+});
+
 await step("3d. a page with no island loads no script", async () => {
   const pg = await browser.newPage();
   const scripts: string[] = [];
@@ -874,7 +975,7 @@ await step("3j. themes and the navigation progress bar", async () => {
   }
   const html = await (await fetch(base + "/")).text();
   const at = (needle: string) => html.indexOf(needle);
-  const script = html.slice(html.lastIndexOf("<script", at("yuka-demo-theme")), html.indexOf("</script>", at("yuka-demo-theme")));
+  const script = html.slice(html.indexOf(">", html.lastIndexOf("<script", at("yuka-demo-theme"))) + 1, html.indexOf("</script>", at("yuka-demo-theme")));
   check(
     "3j.2 one script in the head, before the stylesheet and the body, restores the theme, the code style and the settings",
     at("yuka-demo-theme") > 0 && at("yuka-demo-theme") < at('rel="stylesheet"') && at("yuka-demo-theme") < at("<body") && script.includes("yuka-demo-code-theme") && script.includes('["font-size",') && script.length < 700 && !html.includes("data-code-style"),
@@ -1479,10 +1580,25 @@ await step("6. new issue dialog", async () => {
   check("6c0e duplicate title shows the existing id", (await errText()) === "An issue with this title already exists: YUK-25", await errText());
   check("6c0f typed errors cause no console error", consoleErrors.length === 0, consoleErrors.join(" | "));
   check("6c0g typed errors do not navigate", page.url() === listUrl, `${listUrl} -> ${page.url()}`);
+  const actionCalls: string[] = [];
+  const onRequest = (r: { url(): string }) => { if (r.url().includes("/_yuka/action/")) actionCalls.push(r.url()); };
+  page.on("request", onRequest);
+  await page.fill(".dialog-title", "x".repeat(81));
+  await page.locator(".dialog-description").focus();
+  await page.waitForFunction(() => /too long/.test(document.querySelector(".dialog .error")?.textContent ?? "")).catch(() => {});
+  const blurred = {
+    error: await errText(),
+    marks: await fieldMarks(page, ".dialog"),
+    descriptionFocused: await page.evaluate(() => document.activeElement?.getAttribute("name") === "description"),
+  };
+  page.off("request", onRequest);
+  check("6c0k a field check shows on blur, with no request, and the focus stays",
+    blurred.error === "Title is too long (at most 80 characters)" && blurred.marks.invalid === "true" && blurred.descriptionFocused && actionCalls.length === 0,
+    JSON.stringify({ blurred, actionCalls }));
   const headerBefore = Number((await page.locator(".page-header .group-count").first().textContent()) ?? "NaN");
   const title = `E2E issue ${run}`;
   await page.fill(".dialog-title", title);
-  await page.fill(".dialog-description", "Created by the browser check.");
+  await page.evaluate(() => { (document.querySelector(".dialog-description") as HTMLTextAreaElement).value = "Created by the browser check."; });
   const before = await page.locator(".row").count();
   await page.evaluate(() => ((window as any).__created = "alive"));
   const markedBefore = await fieldMarks(page, ".dialog");
@@ -1630,12 +1746,86 @@ await step("6f. new issue form with JavaScript off", async () => {
     noJsMarks.invalid === "true" && noJsMarks.describedBy === "Title is required" && noJsMarks.focused, JSON.stringify(noJsMarks));
   check("6f.3c the description has no error and no mark",
     noJsMarks.descriptionInvalid === null && noJsMarks.descriptionDescribedBy === null, JSON.stringify(noJsMarks));
+  await pg.fill('input[name="title"]', "x".repeat(81));
+  await pg.locator('button[type="submit"]').click();
+  await pg.waitForLoadState("load");
+  check("6f.3d too long title: 422 with the message of the field check",
+    statuses.filter((s) => s === 422).length === 2 && (await pg.locator(".error").first().textContent()) === "Title is too long (at most 80 characters)", JSON.stringify(statuses));
   const title = `No-JS issue ${run}`;
   await pg.fill('input[name="title"]', title);
   await pg.locator('button[type="submit"]').click();
   await pg.waitForURL("**/issue/YUK-*");
   check("6f.4 created: 303 to the issue page", statuses.includes(303) && (await pg.locator(".issue-title").textContent()) === title, `${statuses} ${pg.url()}`);
   await ctx.close();
+});
+
+await step("6f2. a file field with and without JavaScript", async () => {
+  const small = { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello upload") };
+  const big = { name: "big.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(70_000, 97) };
+  const ctx = await browser.newContext();
+  const pg = await ctx.newPage();
+  const errors: string[] = [];
+  pg.on("pageerror", (e) => errors.push(String(e)));
+  pg.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  const posts: { url: string; type: string }[] = [];
+  pg.on("request", (r) => { if (r.method() === "POST") posts.push({ url: r.url(), type: r.headers()["content-type"] ?? "" }); });
+  await pg.goto(base + "/attach", { waitUntil: "load" });
+  await islandsStarted(pg);
+  check("6f2.1 the form posts multipart", (await pg.getAttribute("form[data-yuka-action=attach]", "enctype")) === "multipart/form-data");
+  await pg.evaluate(() => {
+    const seen: string[] = ((window as any).__progress = []);
+    new MutationObserver(() => {
+      const p = document.querySelector(".attach-progress")?.textContent;
+      if (p && seen[seen.length - 1] !== p) seen.push(p);
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await pg.fill("#attach-note", "js");
+  await pg.setInputFiles("#attach-file", big);
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector("form[data-yuka-action=attach] .error");
+  check("6f2.2 a file over the limit is a field error, with no request",
+    (await pg.locator("form[data-yuka-action=attach] .error").textContent()) === "File is too large (at most 64000 bytes)" && posts.length === 0,
+    JSON.stringify(posts));
+  await pg.setInputFiles("#attach-file", small);
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector(".attach-got");
+  const got = await pg.locator(".attach-got").textContent();
+  check("6f2.3 the island uploads the file and shows the answer",
+    got === "js: note.txt, text/plain, 12 bytes, starts with hello" && new URL(pg.url()).pathname === "/attach", `${got} ${pg.url()}`);
+  check("6f2.4 the island sends multipart to the action",
+    posts.length === 1 && posts[0].url.endsWith("/_yuka/action/attach") && posts[0].type.startsWith("multipart/form-data"), JSON.stringify(posts));
+  const progress = await pg.evaluate(() => (window as any).__progress as string[]);
+  check("6f2.5 the progress State reaches 100% and goes away",
+    progress[progress.length - 1] === "100%" && (await pg.locator(".attach-progress").count()) === 0 && (await pg.locator("form[data-yuka-action=attach] .error").count()) === 0,
+    JSON.stringify(progress));
+  check("6f2.6 no console error", errors.length === 0, errors.join(" | "));
+  await pg.route("**/_yuka/action/attach", (r) => r.abort());
+  await pg.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await pg.waitForSelector("form[data-yuka-action=attach] [role=alert] .error");
+  check("6f2.9 an upload that fails shows its error, and the form can be sent again",
+    (await pg.locator(".attach-progress").count()) === 0 && (await pg.locator("form[data-yuka-action=attach] button[type=submit]").isEnabled()));
+  await ctx.close();
+
+  const off = await browser.newContext({ javaScriptEnabled: false });
+  const nojs = await off.newPage();
+  const statuses: number[] = [];
+  nojs.on("response", (r) => { if (r.request().method() === "POST") statuses.push(r.status()); });
+  await nojs.goto(base + "/attach", { waitUntil: "load" });
+  await nojs.fill("#attach-note", "plain");
+  await nojs.setInputFiles("#attach-file", big);
+  await nojs.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await nojs.waitForLoadState("load");
+  check("6f2.7 no JavaScript: a file over the limit is a 422 page with the field error, the note kept",
+    statuses[0] === 422 && (await nojs.locator("form[data-yuka-action=attach] .error").textContent()) === "File is too large (at most 64000 bytes)"
+      && (await nojs.inputValue("#attach-note")) === "plain",
+    JSON.stringify(statuses));
+  await nojs.setInputFiles("#attach-file", small);
+  await nojs.locator("form[data-yuka-action=attach] button[type=submit]").click();
+  await nojs.waitForURL("**/attach?got=*");
+  check("6f2.8 no JavaScript: the post uploads the file, 303 to the page with the answer",
+    statuses[1] === 303 && (await nojs.locator(".attach-sent").textContent()) === "plain: note.txt, text/plain, 12 bytes, starts with hello",
+    `${statuses} ${nojs.url()}`);
+  await off.close();
 });
 
 await step("6g. workspaces", async () => {
@@ -1651,8 +1841,15 @@ await step("6g. workspaces", async () => {
   check("6g.4 GitHub and X links open apart with rel=noopener",
     (await github.getAttribute("rel")) === "noopener" && (await github.getAttribute("target")) === "_blank" &&
     (await x.getAttribute("rel")) === "noopener" && (await x.getAttribute("target")) === "_blank" && (await x.textContent()) === "@davesnx");
-  const avatar = await page.evaluate(() => (document.querySelector(".profile-avatar") as HTMLImageElement | null)?.naturalWidth ?? 0);
-  check("6g.5 the avatar loads from /static", avatar > 0, String(avatar));
+  const avatar = await page.evaluate(() => {
+    const img = document.querySelector(".profile-avatar") as HTMLImageElement | null;
+    return img ? { natural: img.naturalWidth, src: img.getAttribute("src") ?? "", width: img.getAttribute("width"), height: img.getAttribute("height"), srcset: img.getAttribute("srcset") ?? "", decoding: img.getAttribute("decoding") } : null;
+  });
+  check("6g.5 the avatar loads from /_yuka/img with width, height and srcset",
+    avatar !== null && avatar.natural > 0 && avatar.src.startsWith("/_yuka/img/davesnx-") && avatar.width === "96" && avatar.height === "96" &&
+    avatar.srcset === `${avatar.src} 96w` && avatar.decoding === "async", JSON.stringify(avatar));
+  const avatarResponse = avatar === null ? null : await page.request.get(base + avatar.src);
+  check("6g.5b the avatar file is served immutable", avatarResponse?.headers()["cache-control"] === "public, max-age=31536000, immutable", String(avatarResponse?.headers()["cache-control"]));
   const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("6g.6 no horizontal overflow at 1280 px", (await overflow()) <= 0, String(await overflow()));
   await page.setViewportSize({ width: 390, height: 800 });
@@ -1888,7 +2085,7 @@ await step("6h. insights", async () => {
   await pg.waitForFunction(() => Number((document.querySelector('[data-metric="nodes"]')?.textContent ?? "").replace(/,/g, "")) === document.querySelectorAll("[data-chart] *").length).catch(() => {});
   const nodeCounts = await counted();
   check("6h.20 after a change the node counts are the counts of the page", nodeCounts.svg === nodeCounts.svgPage && nodeCounts.svg > hundredPoints && nodeCounts.dom === nodeCounts.domPage, JSON.stringify(nodeCounts));
-  const hud = pg.locator("aside[data-hud]");
+  const hud = pg.locator("[data-hud]");
   const toggle = hud.locator("button[aria-controls]");
   await pg.evaluate(() => { const m = document.querySelector(".main")!; m.scrollTop = m.scrollHeight; });
   const pinned = await hud.evaluate((element) => {
@@ -1913,7 +2110,7 @@ await step("6h. insights", async () => {
   await pg.waitForSelector("#insights-dates:popover-open");
   const narrow = await pg.evaluate(() => {
     const inside = (selector: string) => { const box = document.querySelector(selector)!.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; };
-    return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, hud: inside("aside[data-hud]"), dialog: inside("#insights-dates"), animate: inside("button[data-animate]") };
+    return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, hud: inside("[data-hud]"), dialog: inside("#insights-dates"), animate: inside("button[data-animate]") };
   });
   check("6h.26 at 390 px nothing scrolls sideways and the panel, the range dialog and Animate fit", narrow.overflow <= 0 && narrow.hud && narrow.dialog && narrow.animate, JSON.stringify(narrow));
   await pg.keyboard.press("Escape");
@@ -2885,6 +3082,41 @@ await step("7k. markdown and code style", async () => {
   });
 });
 
+await step("7m. Pending: three queries change the view one time", async () => {
+  const before = mismatches.length;
+  const mark = allRequests.length;
+  await page.goto(base + "/pending");
+  await islandsStarted(page);
+  await page.waitForFunction(() => !!(document.querySelector("#pending-filter") as any)?.__yuka_input);
+  const parts = () => page.$$eval("#pending-view .part", (ns) => ns.map((n) => n.textContent ?? "").join(","));
+  const loaded = await parts();
+  check("pending: the page has the three parts of the first input", loaded === "first:a,second:a,third:a", loaded);
+  check("pending: no fallback after the page loads", (await page.$("#pending-fallback")) === null);
+  check("pending: no hydration mismatch", mismatches.length === before, mismatches.slice(before).join(" | "));
+  const sent = allRequests.slice(mark).filter((r) => r.url.includes("/_yuka/action/")).map((r) => r.url);
+  check("pending: the first load sends no query", sent.length === 0, sent.join(" | "));
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as any).__pendingSeen = seen;
+    const view = () => [...document.querySelectorAll("#pending-view .part")].map((n) => n.textContent).join(",");
+    seen.push(view());
+    new MutationObserver(() => {
+      const v = view();
+      if (seen[seen.length - 1] !== v) seen.push(v);
+    }).observe(document.querySelector("main")!, { subtree: true, childList: true, characterData: true, attributes: true });
+  });
+  await page.fill("#pending-filter", "b");
+  const typed = await page.textContent("#pending-typed");
+  check("pending: a read that is not a source changes at once", typed === "Typed: b", typed ?? "");
+  const busy = await page.getAttribute("#pending-view", "data-busy");
+  check("pending: busy while the parts load", busy === "true", busy ?? "");
+  const done = await until(async () => (await parts()) === "first:b,second:b,third:b", 10_000);
+  const idle = await page.getAttribute("#pending-view", "data-busy");
+  const seen = await page.evaluate(() => (window as any).__pendingSeen as string[]);
+  check("pending: the three parts change one time", done && seen.join(" | ") === "first:a,second:a,third:a | first:b,second:b,third:b", seen.join(" | "));
+  check("pending: not busy after the change", idle === "false", idle ?? "");
+});
+
 await step("8. 404", async () => {
   expectedFailures = 404;
   const res = await page.goto(base + "/issue/NOPE", { waitUntil: "networkidle" });
@@ -3045,6 +3277,44 @@ await step("9. screenshots", async () => {
   check("9 screenshots written to e2e/screenshots", true);
 });
 
+const axePages = ["/", "/my", "/insights", "/report", "/canvas", "/new", "/issue/YUK-1", "/issue/NOPE", "/about", "/before-hydration"];
+const axeWorkspacePages = ["/w/stress", "/w/stress/my", "/w/stress/insights", "/w/stress/report", "/w/stress/canvas", "/w/stress/new", "/w/stress/issue/STR-1", "/w/stress/issue/NOPE"];
+const axeListPages = ["/", "/my", "/w/stress", "/w/stress/my"];
+const axeKnown: Record<string, string[]> = {
+  "html-has-lang": [...axePages, ...axeWorkspacePages],
+  "label-content-name-mismatch": axeListPages,
+  "page-has-heading-one": [...axeListPages, "/insights", "/report", "/canvas", "/w/stress/insights", "/w/stress/report", "/w/stress/canvas"],
+  "heading-order": ["/issue/YUK-1"],
+};
+const axeViolations = async (p: Page) => {
+  await p.addScriptTag({ content: axeSource });
+  return p.evaluate(async () => {
+    const result = await (window as any).axe.run(document);
+    return (result.violations as { id: string; nodes: { target: string[] }[] }[]).map((v) => ({ id: v.id, targets: v.nodes.map((n) => n.target.join(" ")) }));
+  });
+};
+
+await step("13. axe", async () => {
+  for (const path of [...axePages, ...axeWorkspacePages]) {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await p.goto(base + path, { waitUntil: "networkidle" });
+    await p.waitForFunction(() => [...document.querySelectorAll("yuka-island")].every((i) => (i as any).__yuka_started));
+    const violations = await axeViolations(p);
+    const known = Object.keys(axeKnown).filter((id) => axeKnown[id].includes(path));
+    const found = violations.filter((v) => !known.includes(v.id));
+    check(`13.1 axe finds no violation on ${path}`, found.length === 0, found.map((v) => `${v.id}: ${v.targets.slice(0, 3).join(", ")}`).join(" | "));
+    const fixed = known.filter((id) => !violations.some((v) => v.id === id));
+    check(`13.2 each known violation on ${path} still occurs`, fixed.length === 0, fixed.join(","));
+    await p.close();
+  }
+  const p = await browser.newPage();
+  await p.goto(base + "/about", { waitUntil: "networkidle" });
+  await p.evaluate(() => document.body.append(document.createElement("img")));
+  const planted = (await axeViolations(p)).map((v) => v.id);
+  check("13.3 axe reports a violation added on purpose", planted.includes("image-alt"), planted.join(","));
+  await p.close();
+});
+
 check("10 no page errors in whole run", pageErrors.length === 0, pageErrors.join(" | "));
 const lateConsole = consoleErrors.filter((e) => !/status of (500|404)/.test(e));
 check("11 no unexpected console errors in whole run", lateConsole.length === 0, lateConsole.join(" | "));
@@ -3055,6 +3325,7 @@ for (const f of streamFailures) {
   else failedRequests.push(`${f.line} (stream neither complete nor aborted by the page, page ${f.at})`);
 }
 check("12 no unexpected failed requests in whole run", failedRequests.length === 0, failedRequests.join(" | "));
+check("13 no Content-Security-Policy violation in whole run", cspViolations.length === 0, cspViolations.join(" | "));
 
 await browser.close();
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);

@@ -56,7 +56,6 @@ external location_origin : string = "origin" [@@mel.scope "window", "location"]
 external query_selector : node -> string -> node Js.null = "querySelector" [@@mel.send]
 external get_attribute_null : node -> string -> string Js.null = "getAttribute" [@@mel.send]
 external has_attribute : node -> string -> bool = "hasAttribute" [@@mel.send]
-external parent_node_null : node -> node Js.null = "parentNode" [@@mel.get]
 external parent_of : node -> node = "parentNode" [@@mel.get]
 external parent_element_null : node -> node Js.null = "parentElement" [@@mel.get]
 external next_sibling_null : node -> node Js.null = "nextSibling" [@@mel.get]
@@ -84,16 +83,6 @@ let active () =
   match Js.Null.toOption active_element with Some a -> a | None -> document_body
 
 let refocus n = focus_with n [%mel.obj { preventScroll = true }]
-
-let route_script () =
-  match Js.Null.toOption (query_selector global_document {|script[data-yuka-context="route"]|}) with
-  | Some s -> (
-      match Js.Null.toOption (parent_node_null s) with Some p -> Some (s, p) | None -> None)
-  | None -> None
-
-let put_back (s, p) =
-  set_bool s "__yuka_seen" false;
-  append_child p s
 
 let layer () =
   match Js.Null.toOption (query_selector global_document "yuka-overlay") with
@@ -665,12 +654,46 @@ external dom_parser : unit -> parser = "DOMParser" [@@mel.new] [@@mel.scope "doc
 external parse_html : parser -> string -> (_[@mel.as "text/html"]) -> node = "parseFromString" [@@mel.send]
 external body_node : node -> node = "body" [@@mel.get]
 
+external root_element : node -> node = "documentElement" [@@mel.get]
+external attribute_names : node -> string array = "getAttributeNames" [@@mel.send]
+
+external head_node : node -> node = "head" [@@mel.get]
+external append_all : node -> node array -> unit = "append" [@@mel.send] [@@mel.variadic]
+external array_from : node array -> node array = "from" [@@mel.scope "Array"]
+
+let replace_head tags =
+  let old = query_all document_head "[data-yuka-head]" in
+  for i = 0 to Array.length old - 1 do
+    remove (Array.unsafe_get old i)
+  done;
+  append_all document_head (array_from tags)
+
+let copy_attributes from =
+  let names = attribute_names from in
+  for i = 0 to Array.length names - 1 do
+    let name = Array.unsafe_get names i in
+    Option.iter (set_attribute document_element name) (Js.Null.toOption (get_attribute_null from name))
+  done
+
 (* Keeps the body element and replaces its children: the router follows a streamed full page into
    the body element it held before the swap. *)
 let swap_page text =
   let parsed = parse_html (dom_parser ()) text in
   set_document_title global_document (document_title parsed);
-  set_inner_html document_body (inner_html (body_node parsed))
+  copy_attributes (root_element parsed);
+  set_inner_html document_body (inner_html (body_node parsed));
+  replace_head (query_all (head_node parsed) "[data-yuka-head]")
+
+let set_head el =
+  match Js.Null.toOption (query_selector el ":scope > template[data-yuka-head]") with
+  | Some t ->
+      replace_head (children (content t));
+      remove t
+  | None -> replace_head [||]
+
+let set_html attributes =
+  let attributes = Option.value (decode_uri_component attributes) ~default:attributes in
+  copy_attributes (root_element (parse_html (dom_parser ()) ("<html" ^ attributes ^ ">")))
 
 let adopt_stylesheets () =
   if truthy document_body_null then (

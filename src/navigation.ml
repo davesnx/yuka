@@ -50,6 +50,8 @@ let outlet header =
   | Some key -> Some (Array.find_opt (fun o -> is key (Web.DOM.Element.getAttribute "data-k" o)) (outlets ()))
   | None -> None
 
+let filled_title = ref ""
+
 let fill el header text =
   let title =
     match header "yuka-title" with
@@ -60,12 +62,15 @@ let fill el header text =
   Navigation_web.adopt_stylesheets ();
   Web.DOM.Element.setInnerHTML el text;
   Navigation_web.adopt_stylesheets ();
-  Option.iter Navigation_web.set_title title
+  Option.iter Navigation_web.set_title title;
+  filled_title := Navigation_web.title ();
+  Option.iter Navigation_web.set_html (header "yuka-html")
 
 let swap target final header text =
   match target with
   | Some el ->
       fill el header text;
+      Navigation_web.set_head el;
       mark_links el (Navigation_web.path_of final)
   | None ->
       Client.stop ();
@@ -168,9 +173,9 @@ type overlay = {
   key : string;
   under : string;
   url : string;
+  route : string;
   title : string;
   focus : Host.node;
-  route : (Host.node * Host.node) option;
   direct : bool;
 }
 
@@ -429,9 +434,9 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
                   key;
                   under = !shown_key;
                   url = !loaded;
+                  route = !Platform.shown;
                   title = Navigation_web.title ();
                   focus = Navigation_web.active ();
-                  route = Navigation_web.route_script ();
                   direct = not replace;
                 })
             :: !overlays;
@@ -498,6 +503,7 @@ let show ~dir ~push ~replace ~restore ~refresh ~transition url a =
           Host.set_prop root Platform.render_key render;
           (match a.stream with Some s -> follow render place s | None -> place ());
           !Platform.swapped target;
+          Platform.moved ();
           !Platform.answered a.sent (Platform.Region root);
           !start_islands ();
           Navigation_web.live ();
@@ -633,23 +639,18 @@ let on_popstate _ =
     cancel_pending ();
     incr nav;
     set_idle ();
+    let elsewhere = Host.current_url () <> !loaded in
+    loaded := Host.current_url ();
     Option.iter
       (fun o ->
         hide ();
         unfollow (fun _ -> false);
-        Navigation_web.set_title o.title;
-        Option.iter
-          (fun r ->
-            Navigation_web.put_back r;
-            !Platform.swapped (Some (snd r)))
-          o.route;
+        if closing then Platform.show o.route else if elsewhere then Platform.moved ();
+        if String.equal (Navigation_web.title ()) !filled_title then Navigation_web.set_title o.title;
         Navigation_web.refocus o.focus;
         on_out ())
       shown;
-    if Host.current_url () <> !loaded then begin
-      loaded := Host.current_url ();
-      !Platform.moved ()
-    end;
+    if elsewhere && Option.is_none shown then Platform.moved ();
     if not closing then Navigation_web.scroll_to y
   end
   else

@@ -31,16 +31,24 @@ let gates : (string * (string Async.t * (string -> unit) * (string -> unit))) li
 let calls = ref []
 
 let gated = Action.query ~name:"gated" ~input:Codec.string ~output:Codec.string
+let shown = Action.query ~name:"shown" ~input:Codec.string ~output:Codec.string
 
 let () =
-  Server.Action.implement gated (fun _ input ->
-      calls := input :: !calls;
-      let ((a, _, _) as g) = Async.make () in
-      gates := !gates @ [ (input, g) ];
-      a)
+  let gate _ input =
+    calls := input :: !calls;
+    let ((a, _, _) as g) = Async.make () in
+    gates := !gates @ [ (input, g) ];
+    a
+  in
+  Server.Action.implement gated gate;
+  Server.Action.implement shown gate
 
 let settle i v =
   let _, (_, resolve, _) = List.nth !gates i in
+  resolve v
+
+let settle_input input v =
+  let _, (_, resolve, _) = List.find (fun (i, _) -> String.equal i input) (List.rev !gates) in
   resolve v
 
 let fail i m =
@@ -228,6 +236,31 @@ let transport =
         dispose ();
         settle 0 "A";
         check_status "still loading" "loading" r );
+    ( "Remote in a boundary: the first answer waits for the second, then both switch",
+      fun () ->
+        reset ();
+        let (a, b, busy), _ =
+          in_owner (fun () ->
+              let (a, b), busy =
+                Pending.boundary (fun () ->
+                    (Remote.make gated (fun () -> "one"), Remote.make gated (fun () -> "two")))
+              in
+              (a, b, busy))
+        in
+        Alcotest.(check bool) "busy" true (State.peek busy);
+        settle_input "one" "ONE";
+        check_status "the first answer waits" "loading" a;
+        Alcotest.(check bool) "still busy" true (State.peek busy);
+        settle_input "two" "TWO";
+        check_status "first" "ready ONE" a;
+        check_status "second" "ready TWO" b;
+        Alcotest.(check bool) "not busy" false (State.peek busy);
+        Remote.refetch a;
+        check_status "a refetch keeps the old data" "ready ONE" a;
+        Alcotest.(check bool) "busy again" true (State.peek busy);
+        settle_input "one" "ONE'";
+        check_status "switched" "ready ONE'" a;
+        Alcotest.(check bool) "not busy at the end" false (State.peek busy) );
     ( "a failed refetch keeps the last data",
       fun () ->
         reset ();
@@ -237,6 +270,74 @@ let transport =
         check_status "loading with last" "loading A" r;
         fail 1 "down";
         check_status "failed with last" "failed server error last A" r );
+  ]
+
+let renamed = Action.mutation ~name:"renamed" ~input:(Codec.option Codec.string) ~output:Codec.unit
+let refused = Action.mutation ~name:"refused" ~input:Codec.unit ~output:Codec.unit
+
+let () =
+  Server.Action.implement renamed (fun request input ->
+      Server.Action.invalidate request ?input shown;
+      Server.Action.invalidate request ?input shown;
+      Async.return ());
+  Server.Action.implement refused (fun request () ->
+      Server.Action.invalidate request shown;
+      Server.Action.reject "no")
+
+let mounted = ref []
+
+let mount f =
+  let r, dispose = in_owner f in
+  mounted := dispose :: !mounted;
+  (r, dispose)
+
+let sent_after n = List.filteri (fun i _ -> i >= n) (List.rev !calls)
+
+let invalidated =
+  List.map (fun (name, f) -> (name, fun () -> f (); List.iter (fun dispose -> dispose ()) !mounted; mounted := []))
+  [
+    ( "a mutation that invalidates a query sends it again once for each input",
+      fun () ->
+        reset ();
+        let a, _ = mount (fun () -> Remote.make shown (fun () -> "x")) in
+        let b, _ = mount (fun () -> Remote.make shown (fun () -> "x")) in
+        let c, _ = mount (fun () -> Remote.make shown (fun () -> "y")) in
+        settle 0 "X";
+        settle 1 "Y";
+        let _ = Action.call renamed None in
+        let sent = sent_after 2 in
+        Alcotest.(check (list string)) "one call for each input" [ "x"; "y" ] (List.sort String.compare sent);
+        check_status "a keeps its data while it loads" "loading X" a;
+        List.iteri (fun i input -> settle (i + 2) (String.uppercase_ascii input ^ "2")) sent;
+        check_status "a" "ready X2" a;
+        check_status "b shares the request" "ready X2" b;
+        check_status "c" "ready Y2" c );
+    ( "with an input, the uses of another input do not send",
+      fun () ->
+        reset ();
+        let x, _ = mount (fun () -> Remote.make shown (fun () -> "x")) in
+        let y, _ = mount (fun () -> Remote.make shown (fun () -> "y")) in
+        settle 0 "X";
+        settle 1 "Y";
+        let _ = Action.call renamed (Some "y") in
+        Alcotest.(check (list string)) "only y" [ "y" ] (sent_after 2);
+        check_status "x keeps its answer" "ready X" x;
+        check_status "y sends again" "loading Y" y;
+        settle_rest () );
+    ( "a refused action, a disposed use and a disabled use send nothing",
+      fun () ->
+        reset ();
+        let on = State.make true in
+        let _, dispose = mount (fun () -> Remote.make shown (fun () -> "x")) in
+        let _ = mount (fun () -> Remote.make ~enabled:(fun () -> State.get on) shown (fun () -> "y")) in
+        settle 0 "X";
+        settle 1 "Y";
+        let _ = Action.call refused () in
+        Alcotest.(check int) "refused" 2 (List.length !calls);
+        dispose ();
+        State.set on false;
+        let _ = Action.call renamed None in
+        Alcotest.(check int) "disposed and disabled" 2 (List.length !calls) );
   ]
 
 let island q input =
@@ -292,6 +393,34 @@ let answers =
         Alcotest.(check bool) "full element later" true
           (contains (List.nth (List.rev !chunks) (List.length !chunks - 2))
              {|data-yuka-answer="r:gated &quot;s&quot;">{"ok":"S"}</script>|}) );
+    ( "streaming: a pending query under a Pending holds the fill until its answer",
+      fun () ->
+        reset ();
+        let chunks = ref [] in
+        let write c =
+          chunks := c :: !chunks;
+          Async.return ()
+        in
+        let never _ =
+          let a, _, _ = Async.make () in
+          a
+        in
+        let p =
+          Private.stream ~sleep:never ~write (fun () ->
+              runtime_island ~name:"Query" ~props:`Null (fun () ->
+                  Pending.make ~fallback:(text "F")
+                    ~children:(fun () ->
+                      let r = Remote.make gated (fun () -> "p") in
+                      element "b" [] [ hole (fun () -> text (show (State.get (Remote.state r)))) ])
+                    ()))
+        in
+        let all () = String.concat "" (List.rev !chunks) in
+        Alcotest.(check bool) "the fallback first" true (contains (all ()) "<!--[s1-->F<!--]-->");
+        Alcotest.(check bool) "no loading" false (contains (all ()) "loading");
+        settle 0 "P";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        Alcotest.(check bool) "the fill has the data" true
+          (contains (all ()) {|<template data-yuka-fill="s1"><b>ready P</b></template>|}) );
     ( "streaming timeout writes a network error",
       fun () ->
         reset ();
@@ -311,6 +440,54 @@ let answers =
         Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
         Alcotest.(check bool) "timeout" true
           (contains (String.concat "" !chunks) {|{"error":{"kind":"network","message":"timeout"}}|}) );
+    ( "Async.memo: a query call in an island writes its answer",
+      fun () ->
+        reset ();
+        let html =
+          Server.to_string (fun () ->
+              runtime_island ~name:"Memo" ~props:`Null (fun () ->
+                  let r = Async.memo (fun () -> Action.call echo "m") in
+                  element "b" [] [ text (show (State.get r)) ]))
+        in
+        Alcotest.(check bool) "data in the HTML" true (contains html "<b>ready echo m</b>");
+        Alcotest.(check bool) "answer written" true
+          (contains html {|data-yuka-answer="r:echo &quot;m&quot;">{"ok":"echo m"}</script>|}) );
+    ( "Async.memo: a query call outside an island writes no answer",
+      fun () ->
+        reset ();
+        let html =
+          Server.to_string (fun () ->
+              let r = Async.memo (fun () -> Action.call echo "o") in
+              element "b" [] [ text (show (State.get r)) ])
+        in
+        Alcotest.(check bool) "data" true (contains html "<b>ready echo o</b>");
+        Alcotest.(check bool) "no answer" false (contains html "data-yuka-answer") );
+    ( "Async.memo: streaming a pending query call, then its full answer",
+      fun () ->
+        reset ();
+        let chunks = ref [] in
+        let write c =
+          chunks := c :: !chunks;
+          Async.return ()
+        in
+        let never _ =
+          let a, _, _ = Async.make () in
+          a
+        in
+        let p =
+          Private.stream ~sleep:never ~write (fun () ->
+              runtime_island ~name:"Memo" ~props:`Null (fun () ->
+                  let r = Async.memo (fun () -> Action.call gated "s") in
+                  element "b" [] [ text (show (State.get r)) ]))
+        in
+        let all () = String.concat "" (List.rev !chunks) in
+        Alcotest.(check bool) "pending element" true
+          (contains (all ()) {|data-yuka-answer="r:gated &quot;s&quot;" data-pending></script>|});
+        Alcotest.(check bool) "loading shown" true (contains (all ()) "<b>loading</b>");
+        settle 0 "S";
+        Alcotest.(check bool) "done" true (Async.status p = Async.Done ());
+        Alcotest.(check bool) "full element later" true
+          (contains (all ()) {|data-yuka-answer="r:gated &quot;s&quot;">{"ok":"S"}</script>|}) );
     ( "settled render writes every answer",
       fun () ->
         reset ();
@@ -479,6 +656,7 @@ let () =
   Alcotest.run "remote"
     [
       ("transport", cases transport);
+      ("invalidated by an action", cases invalidated);
       ("answers", cases answers);
       ("fill and rollback", cases fill_and_rollback);
       ("optimistic", cases optimistic);

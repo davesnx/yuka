@@ -12,7 +12,9 @@ let of_response status fields : (Json.t, Status.error) result =
   | s, _ when s >= 500 -> Error Status.Server
   | _ -> Error (Status.Protocol ("unexpected response (HTTP " ^ string_of_int status ^ ")"))
 
-let send : (string -> Json.t -> ((Json.t, Status.error) result -> unit) -> unit -> unit) ref =
+type send = string -> Json.t -> ((Json.t, Status.error) result -> unit) -> unit -> unit
+
+let send : send ref =
   ref (fun _ _ k ->
       k (Error (Status.Network "no action transport"));
       ignore)
@@ -21,3 +23,6 @@ let live_state : (string -> Json.t -> (Json.t * (string * int) option, Status.er
   ref (fun name _ -> Async.return (Error (Status.Network ("no live topic " ^ name))))
 
 let reset_live : (unit -> unit) ref = ref ignore
+
+let reading_local : (send -> send) option ref Host.local = Host.local (fun () -> ref None)
+let reading () = Host.local_get reading_local

@@ -76,7 +76,13 @@ let issue_view ~delay ~comments (issue : Model.Issue.t) : Yuka.server Yuka.eleme
   let description = Markup_view.nodes (Markdown.render issue.description) in
   <Views.Issue_page issue description comments props />
 
-let issue ~id ~issue ~comments ~delay () = Yuka.Server.page ~title:id (fun () -> issue_view ~delay:(seconds_of_ms delay) ~comments issue)
+let site_head () =
+  Yuka.Server.Head.make ~description:"An issue tracker built with Yuka" ~og:[ ("site_name", "Yuka demo") ] ()
+
+let issue ~id ~issue ~comments ~delay () =
+  Yuka.Server.page ~title:id
+    ~head:(Yuka.Server.Head.make ~description:issue.Model.Issue.title ~og:[ ("title", issue.title) ] ())
+    (fun () -> issue_view ~delay:(seconds_of_ms delay) ~comments issue)
 
 let not_found ~path () =
   Yuka.Server.page ~title:"Not found" (fun () ->
@@ -112,9 +118,25 @@ let before_hydration () =
         <Yuka.Client><Before_hydration /></Yuka.Client>
       </main>)
 
+let pending () =
+  Yuka.Server.page ~title:"Pending" (fun () ->
+      <main class_="about">
+        <h1>"Three queries, one change"</h1>
+        <p>"Each part loads with its own delay. Type in the field: the three parts change together."</p>
+        <Yuka.Client start=(`Lazy `Idle)><Pending_demo /></Yuka.Client>
+      </main>)
+
+let attach ~got () =
+  Yuka.Server.page ~title:"Attach a file" (fun () ->
+      <main class_="about">
+        <h1>"Attach a file"</h1>
+        (match got with Some summary -> <p class_="attach-sent">(Yuka.text summary)</p> | None -> Yuka.empty)
+        <Yuka.Client><Attach_form /></Yuka.Client>
+      </main>)
+
 let create_in workspace =
   Yuka.Server.page ~title:"New issue" (fun () ->
-      <main class_="new-issue-page">
+      <div class_="new-issue-page">
         <h1>"New issue"</h1>
         <Yuka.Form action=Actions.create_issue>
           (fun form ->
@@ -124,7 +146,7 @@ let create_in workspace =
               <button class_="button primary" type_=`submit>"Create issue"</button>
             </div>)
         </Yuka.Form>
-      </main>)
+      </div>)
 
 let create () = create_in Model.Workspace.default
 

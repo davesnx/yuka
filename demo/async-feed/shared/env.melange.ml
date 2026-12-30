@@ -27,6 +27,7 @@ external format : format -> date -> string = "format" [@@mel.send]
 external parts : format -> date -> part array = "formatToParts" [@@mel.send]
 external utc : int -> int -> int -> int -> int -> int -> float = "UTC" [@@mel.scope "Date"]
 
+let cookie = Yuka.Browser.cookie
 let default_zone () = (resolved (make "en-US" (options ()))).timeZone
 let valid_zone zone = match make "en-US" (options ~timeZone:zone ()) with _ -> true | exception _ -> false
 let prefers_dark () = Web.DOM.(window |> Window.matchMedia "(prefers-color-scheme: dark)" |> MediaQueryList.matches)

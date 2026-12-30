@@ -12,6 +12,7 @@ type lazy_entry = unit
 let lazy_entry ~name:_ _ = ()
 
 let acting : Base.owner option ref = ref None
+let in_flight send = send ignore
 let own_call _ _ = ()
 
 let browser_only () = invalid_arg "Yuka: browser only"
@@ -27,7 +28,15 @@ let has_handler _ _ _ = false
 let on_error : (string -> unit) ref = ref ignore
 let use_element () = ()
 let use_url_check () = ()
+let use_props () = ()
 let use_await () = ()
 let use_slot () = ()
 let use_catch () = ()
+let at _ = None
+let mount_at _ _ _ = browser_only ()
+let hole_start_at _ = browser_only ()
+let comment_at _ _ = browser_only ()
+let drop_rest_at _ = browser_only ()
+let skip_region _ = browser_only ()
+let off_page_at _ _ _ = browser_only ()
 let use_actions () = ()

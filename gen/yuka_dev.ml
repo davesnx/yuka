@@ -19,7 +19,7 @@ let parse argv =
       usage =
         "usage: yuka dev [--build COMMAND] [--assets DIR]... [--state FILE] [--kill-after SECONDS] [--watch-exe FILE] \
          -- SERVER [ARG]...\n\
-         Run COMMAND, a dune build in watch mode; restart SERVER after each build that changes it and reload the browser.";
+         Run COMMAND, a dune build in watch mode; restart SERVER after each build that changes it and update the browser.";
       specs =
         [ ("--build", Arg.Set_string build, "COMMAND The build command, run by /bin/sh (default: dune build --watch)");
           ("--assets", Arg.String (fun d -> assets := !assets @ [ d ]), "DIR A directory of files that the server serves");
@@ -35,9 +35,11 @@ let parse argv =
 
 let log fmt = Printf.ksprintf (fun s -> prerr_endline ("yuka dev: " ^ s)) fmt
 
-let write_state file ~session ~build ~page ~error =
+let write_state file ~session ~build ~from ~page ~server ~files ~error =
   let text =
-    Printf.sprintf {|{"session":%s,"build":%d,"page":%d,"error":%s}|} (Source_text.json_string session) build page
+    Printf.sprintf {|{"session":%s,"build":%d,"from":%d,"page":%d,"server":%d,"files":[%s],"error":%s}|}
+      (Source_text.json_string session) build from page server
+      (String.concat "," (List.map Source_text.json_string files))
       (match error with None -> "null" | Some e -> Source_text.json_string e)
   in
   let tmp = file ^ ".tmp" in
@@ -96,14 +98,45 @@ let rec files dir =
              if Sys.is_directory p then files p else [ p ])
   | exception Sys_error _ -> []
 
-let snapshot dirs = List.concat_map files dirs |> List.map (fun p -> (p, stamp p))
+let digest path = match Digest.file path with d -> Some d | exception Sys_error _ -> None
+
+let snapshot before dirs =
+  List.concat_map files dirs
+  |> List.map (fun p ->
+         let s = stamp p in
+         match List.assoc_opt p before with
+         | Some (s', d) when s' = s -> (p, (s, d))
+         | _ -> (p, (s, digest p)))
 
 let changed before after =
-  let differs (p, s) other = match List.assoc_opt p other with Some s' -> s' <> s | None -> true in
+  let differs (p, (_, d)) other = match List.assoc_opt p other with Some (_, d') -> d' <> d | None -> true in
   List.filter_map (fun (p, s) -> if differs (p, s) before then Some p else None) after
   @ List.filter_map (fun (p, _) -> if List.mem_assoc p after then None else Some p) before
 
 let plain_css p = Filename.check_suffix p ".css"
+
+let imported_by_another all file =
+  let contains text part =
+    let n = String.length part in
+    let rec at i = i + n <= String.length text && (String.sub text i n = part || at (i + 1)) in
+    at 0
+  in
+  let quoted = "/" ^ Filename.basename file ^ "\"" in
+  Filename.check_suffix file ".js"
+  && List.exists
+       (fun (p, _) ->
+         p <> file && Filename.check_suffix p ".js"
+         &&
+         match In_channel.with_open_bin p In_channel.input_all with
+         | text -> List.exists (fun line -> contains line "from \"" && contains line quoted) (String.split_on_char '\n' text)
+         | exception Sys_error _ -> false)
+       all
+
+let relative dirs path =
+  let prefixes = List.map (fun dir -> Filename.concat dir "") dirs in
+  match List.find_opt (fun prefix -> String.starts_with ~prefix path) prefixes with
+  | Some prefix -> String.sub path (String.length prefix) (String.length path - String.length prefix)
+  | None -> path
 
 type server = { mutable pid : int option }
 
@@ -171,12 +204,12 @@ let session_id () =
 let run o =
   let session = session_id () in
   let server = { pid = None } in
-  let build = ref 0 and page = ref 0 in
-  let exe = ref None and assets = ref [] in
+  let build = ref 0 and page = ref 0 and from = ref 0 and served = ref 0 in
+  let exe = ref None and assets = ref [] and files = ref [] in
   let output = Buffer.create 1024 in
   let watched = executable o in
   mkdir_p (Filename.dirname o.state);
-  let write ~error = write_state o.state ~session ~build:!build ~page:!page ~error in
+  let write ~error = write_state o.state ~session ~build:!build ~from:!from ~page:!page ~server:!served ~files:!files ~error in
   let r, w = Unix.pipe ~cloexec:true () in
   let dune_pid =
     match Unix.fork () with
@@ -210,21 +243,24 @@ let run o =
   Sys.set_signal Sys.sigterm (Sys.Signal_handle (fun _ -> finish 143));
   let input = Unix.in_channel_of_descr r in
   let success () =
-    let now_exe = stamp watched and now_assets = snapshot o.assets in
+    let now_exe = stamp watched and now_assets = snapshot !assets o.assets in
     let first = !build = 0 in
     let moved = if first then [] else changed !assets now_assets in
-    let restart =
-      first || now_exe = None || now_exe <> !exe || not (running server)
-      || not (List.for_all plain_css moved)
-    in
+    let client = first || not (List.for_all plain_css moved) in
+    let restart = client || now_exe = None || now_exe <> !exe || not (running server) in
     exe := now_exe;
     assets := now_assets;
     if restart then begin
       incr build;
-      page := !build;
-      write ~error:None;
+      if client then begin
+        from := !page;
+        page := !build;
+        files := if List.exists (imported_by_another now_assets) moved then [] else List.map (relative o.assets) moved
+      end
+      else served := !build;
       if server.pid <> None then log "restarting the server";
       stop o server;
+      write ~error:None;
       start o server
     end
     else if moved <> [] then begin

@@ -14,7 +14,7 @@ type event = {
 [@@deriving codec]
 
 type theme = Light | Dark [@@deriving codec]
-type settings = { theme : theme option; zone : string option }
+type settings = { theme : theme option }
 
 let theme_cookie = "async-feed-theme"
 let theme_of_string = function "light" -> Some Light | "dark" -> Some Dark | _ -> None

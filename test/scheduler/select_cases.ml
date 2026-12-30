@@ -165,6 +165,29 @@ let memo_read_in_a_batch () =
   check "after the batch" "7:false" (State.get pair);
   dispose ()
 
+let memo_read_with_many_selectors () =
+  let source = State.make 0 in
+  let memo, dispose =
+    with_owner (fun () ->
+        let is_selected = State.select source in
+        let memo = State.memo (fun () -> is_selected 1) in
+        for _ = 1 to 100_000 do
+          let (_ : int -> bool) = State.select source in ()
+        done;
+        memo)
+  in
+  let inside =
+    try
+      bools
+        (batch (fun () ->
+             State.set source 1;
+             State.get memo))
+    with Failure _ -> "raised"
+  in
+  check "a read in a batch past 100,000 pending selectors raises, and gives no old answer" "raised" inside;
+  check "after the batch" "true" (bools (State.get memo));
+  dispose ()
+
 type item = { id : int }
 
 let records_are_keys_by_identity () =
@@ -296,6 +319,40 @@ let removed_after_a_memo_read () =
   check "a memo read in a batch before the parent runs raises nothing" "0" raised;
   dispose ()
 
+let chained_selectors_in_a_batch () =
+  let source = State.make 0 in
+  let (last, others), dispose =
+    with_owner (fun () ->
+        let rec chain n from =
+          if n = 0 then from
+          else
+            let is_selected = State.select from in
+            chain (n - 1) (State.memo (fun () -> if is_selected 1 then 1 else 0))
+        in
+        (chain 150 (State.read_only source), Array.init 150 (fun _ -> chain 1 (State.read_only source))))
+  in
+  let read () = ints (State.get last) ^ ints (Array.fold_left (fun n m -> n + State.get m) 0 others) in
+  check "every answer is up to date in the batch" "1150 00"
+    (batch (fun () ->
+         State.set source 1;
+         let one = read () in
+         State.set source 2;
+         one ^ " " ^ read ()));
+  dispose ()
+
+let selectors_that_write_each_other () =
+  let a = State.make 0 and b = State.make 0 in
+  let total, dispose =
+    with_owner (fun () ->
+        let a_is = State.select a and b_is = State.select b in
+        Effect.before (fun () -> State.set b (if a_is 1 then 1 else 0));
+        Effect.before (fun () -> if b_is 1 then State.set a 2);
+        State.memo (fun () -> State.get a + State.get b))
+  in
+  check "a read in the batch ends" "1" (batch (fun () -> State.set a 1; ints (State.get total)));
+  check "after the batch" "2" (ints (State.get total));
+  dispose ()
+
 let all =
   [
     ("select: a change runs the readers of two keys", change_runs_two_readers);
@@ -307,6 +364,7 @@ let all =
     ("select: a reader of the source sees the new answer", reader_sees_the_new_source);
     ("select: a reader of a memo runs once", reader_of_a_memo_runs_once);
     ("select: a memo read in a batch sees the new answer", memo_read_in_a_batch);
+    ("select: a read past the limit of pending selectors raises", memo_read_with_many_selectors);
     ("select: records are keys by identity", records_are_keys_by_identity);
     ("select: a memo over one answer is up to date in a batch", memo_of_answers_only_in_a_batch);
     ("select: a memo over one answer is up to date in an effect", memo_of_answers_only_in_an_effect);
@@ -318,5 +376,7 @@ let all =
       removed_with_its_parent (fun first ->
           let is_selected = State.select first in
           Effect.before (fun () -> ignore (is_selected 1))) );
+    ("select: chained selectors are up to date in a batch", chained_selectors_in_a_batch);
+    ("select: selectors whose effects write each other", selectors_that_write_each_other);
     ("select: a removed selector pulled by a memo read raises nothing", removed_after_a_memo_read);
   ]

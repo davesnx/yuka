@@ -148,6 +148,13 @@ val replace_url : string -> unit
     logs the first one. Islands that read the route ([Routes.current]) do not see the new
     URL; to change the route of the page, use [Routes.replace]. *)
 
+val cookie : string -> string option
+(** Browser only: raises [Invalid_argument] on native. [cookie name] reads
+    [document.cookie] and gives the value of the first cookie with this
+    name, percent-decoded as {!set_cookie} encodes it, or [None] when there
+    is none or its value does not decode. A cookie set with [HttpOnly] is
+    not in [document.cookie]. *)
+
 val set_cookie :
   ?max_age:int ->
   ?path:string ->
@@ -202,6 +209,19 @@ val on_visible : string -> (unit -> unit) -> unit -> unit
 val now : unit -> float
 (** Milliseconds since the page opened, with a fraction
     ([performance.now]). Browser only: raises [Invalid_argument] on native. *)
+
+val title : (unit -> string) -> unit
+(** [title (fun () -> State.get unread ^ " unread")] sets [document.title]
+    to the result, and sets it again after each change of a State that the
+    function reads, with the timing of {!Yuka.Effect.after}. Call it in the
+    body of an island component. During a server render it does nothing:
+    the server prints the title of the page.
+
+    When the owner is disposed (for example, a client navigation replaces
+    the island) and [document.title] is still the last value that it set,
+    the title before its first set comes back. A client navigation sets
+    the title of the new page; an island that stays (in a layout) sets its
+    title again at the next change of a State that the function reads. *)
 
 val count_elements : string -> int
 (** The number of elements in the document that match the CSS selector

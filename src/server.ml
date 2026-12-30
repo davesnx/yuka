@@ -3,13 +3,13 @@ let to_string build =
     (Printer.session ~streaming:false ~islands_only:true)
     (fun () -> build ())
 
-let import_map_script = function
+let import_map_script ?nonce = function
   | [] -> []
   | entries ->
       let imports : Json.t =
         `Assoc (List.map (fun (k, v) -> (k, `String v)) entries)
       in
-      [ "<script type=\"importmap\">"
+      [ "<script type=\"importmap\"" ^ Printer.nonce_attr nonce ^ ">"
         ^ Json.to_string (`Assoc [ ("imports", imports) ])
         ^ "</script>" ]
 
@@ -23,7 +23,9 @@ let import_map ~url packages =
     (fun pkg -> (pkg ^ "/", url ^ "/node_modules/" ^ pkg ^ "/"))
     packages
 
-let head ~extra ?head ?(early = false) ?(import_map = []) ?(title = "")
+let viewport_meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+
+let head ?nonce ~extra ?head ?(html = "") ?(early = false) ?(import_map = []) ?(title = "")
     ?(styles = []) ?(scripts = []) () =
   let attr = Printer.escape ~quote:true in
   let styles =
@@ -36,14 +38,16 @@ let head ~extra ?head ?(early = false) ?(import_map = []) ?(title = "")
       (fun s ->
         "<script type=\"module\""
         ^ (if early then " async" else "")
-        ^ " src=\"" ^ attr s ^ "\"></script>")
+        ^ " src=\"" ^ attr s ^ "\"" ^ Printer.nonce_attr nonce ^ "></script>")
       scripts
   in
   String.concat ""
-    ([ "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>";
+    ([ "<!DOCTYPE html><html";
+       html;
+       "><head><meta charset=\"utf-8\">"; viewport_meta; "<title>";
        Printer.escape ~quote:false title;
        "</title>" ]
-    @ import_map_script import_map
+    @ import_map_script ?nonce import_map
     @ [ extra; Option.value head ~default:"" ]
     @ styles @ scripts @ [ "</head><body>" ])
 
@@ -51,9 +55,9 @@ let value_script id (json : Json.t) =
   "<script type=\"application/json\" data-yuka-async=\"" ^ id ^ "\">"
   ^ Json.to_string json ^ "</script>"
 
-let fill_chunk id html =
+let fill_chunk ?nonce id html =
   "<template data-yuka-fill=\"" ^ id ^ "\">" ^ html
-  ^ "</template><script>__yukaFill(\"" ^ id ^ "\")</script>"
+  ^ "</template>" ^ Printer.inline_script ?nonce ("__yukaFill(\"" ^ id ^ "\")")
 
 let rejection = Types.rejection
 
@@ -83,7 +87,7 @@ let broken session items =
          | Types.Pending_async _ | Types.Pending_answer _ -> None)
        items)
 
-let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?form ?csrf ?context ?on_ready ?frame ?keep
+let drive ?nonce ?preload ?entry ?current ?(id_prefix = "") ?form ?csrf ?context ?on_ready ?frame ?keep
     ?(shown = false) ~timeout ~sleep build ~on_shell ~on_fill ~on_value =
   let session = Printer.session ~streaming:true ~islands_only:true in
   session.context <- context;
@@ -93,8 +97,8 @@ let drive ?preload ?entry ?current ?(id_prefix = "") ?(route_printed = false) ?f
   session.entry <- entry;
   session.current <- current;
   session.id_prefix <- id_prefix;
-  session.route_printed <- route_printed;
   session.id_scope <- id_prefix ^ "p-";
+  session.nonce <- nonce;
   let frame =
     match frame with
     | Some f -> Some (fun (s : Types.session) -> if s.pending = [] then Some (f ~islands:(s.islands > 0)) else None)
@@ -302,7 +306,7 @@ type page =
 let line (json : Json.t) = Json.to_string json ^ "\n"
 let part id html = line (`List [ `String id; `String html ])
 
-let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~sleep build =
+let page ?nonce ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix ?form ?csrf ?context ?frame ?keep ~sleep build =
   let document = ref "" and values = Buffer.create 64 and streaming = ref false in
   let early = ref [] in
   let writer = ref (fun piece ->
@@ -331,7 +335,7 @@ let page ?(timeout = 10.) ?(stream = false) ?preload ?entry ?current ?id_prefix 
         resolve (Streamed { shell = !document ^ Buffer.contents values ^ failed; fills; rest }))
   in
   let driven_result =
-    drive ?preload ?entry ?current ?id_prefix ?route_printed ?form ?csrf ?context ?frame ?keep ~timeout ~sleep
+    drive ?nonce ?preload ?entry ?current ?id_prefix ?form ?csrf ?context ?frame ?keep ~timeout ~sleep
       ?on_ready:(if stream then Some (fun ~fills ~failed -> if !driven then send_shell ~fills ~failed else ready := Some (fills, failed)) else None)
       (fun () -> build ())
       ~on_shell:(fun ~fills:_ ~failed:_ shell ->
@@ -466,10 +470,13 @@ let empty_context () : Types.context =
     header = (fun _ -> None);
     body = (fun ~limit:_ -> Async.return (Ok ""));
     session = (fun () -> None);
-    log = (fun level m -> !Types.default_log level m);
+    log = (fun level m -> try !Types.default_log level m with _ -> ());
     live = (fun name key -> !Bridge.live_state name key);
     backend = None;
     base = "";
+    invalidated = ref [];
+    queries = ref [];
+    add_header = (fun _ -> ());
   }
 
 let current_context () =
@@ -481,6 +488,20 @@ type answer = Output of Json.t | Redirect of Json.t * string | Bad_input of stri
 
 let with_redirect j location = match j with `Assoc fields -> `Assoc (fields @ [ ("redirect", `String location) ]) | j -> j
 
+let invalidate (context : Types.context) ?input query =
+  let subject = (Action.name query, Option.map (Codec.encode (Action.input query)) input) in
+  Kept.invalidate subject;
+  if not (List.mem subject !(context.invalidated)) then context.invalidated := !(context.invalidated) @ [ subject ]
+
+let revalidate url = Option.iter Kept.revalidate (Site.strip !Types.config_base url)
+
+let invalidate_field (context : Types.context) : (string * Json.t) list =
+  let all = !(context.invalidated) in
+  match List.filter (fun (name, input) -> input = None || not (List.mem (name, None) all)) all with
+  | [] -> []
+  | subjects ->
+      [ ("invalidate", `List (List.map (fun (name, input) -> `List (`String name :: Option.to_list input)) subjects)) ]
+
 let registry : (string * (Types.context -> Json.t -> answer Async.t)) list ref = ref []
 
 let find_action name =
@@ -489,12 +510,13 @@ let find_action name =
 
 type failure = Unknown | Bad of string | Refused of string | Broke of string
 
-let run context name input k =
+let run (context : Types.context) name input k =
   match find_action name with
   | None ->
       k (Error Unknown);
       ignore
   | Some handler ->
+      context.queries := (name, input) :: !(context.queries);
       let live = ref true in
       Async.on_settled (handler context input) (fun st ->
           if !live then
@@ -520,28 +542,35 @@ let send name input k =
         | Error (Refused m) -> Error (Status.Rejected m)
         | Error (Broke m) ->
             context.log `Error ("action " ^ name ^ " failed: " ^ m);
-            Error Status.Server))
+            Error Status.Server);
+      if Result.is_ok r then Platform.invalidated (invalidate_field context))
 
-let register action f encode =
+let register action ~decode f encode =
   let name = Action.name action in
   if Option.is_some (find_action name) then
     invalid_arg ("Yuka.Server.Action.implement: already implemented: " ^ name);
-  let input = Action.input action in
   registry :=
     ( name,
       fun context json ->
-        match Codec.decode input json with
-        | Error m -> Async.return (Bad_input m)
+        match decode json with
+        | Error answer -> Async.return answer
         | Ok v ->
             Async.map encode (call f context v) )
     :: !registry;
   Bridge.send := send
 
-let implement action f = register action f (fun o -> Output (Codec.encode (Action.output action) o))
+let decode_input action json = Result.map_error (fun m -> Bad_input m) (Codec.decode (Action.input action) json)
+let implement action f = register action ~decode:(decode_input action) f (fun o -> Output (Codec.encode (Action.output action) o))
 
 type form_outcome = Saved of string option | Unprocessable of (string option * string) list
 
-let forms : (string * (Types.context -> (string * string) list -> form_outcome Async.t)) list ref = ref []
+type form = {
+  run : Types.context -> (string * Form_core.input) list -> form_outcome Async.t;
+  answer : Types.context -> (string * Form_core.input) list -> answer Async.t;
+  upload : int;
+}
+
+let forms : (string * form) list ref = ref []
 let find_form name = List.assoc_opt name !forms
 
 let implement_form (type i o f) (action : (i, (o, f Form_core.errors) result, [ `Form ]) Action.t) ?redirect
@@ -554,9 +583,15 @@ let implement_form (type i o f) (action : (i, (o, f Form_core.errors) result, [ 
     | Ok o, Some r -> Redirect (Codec.encode output result, r o)
     | _ -> Output (Codec.encode output result)
   in
-  register action f encode;
+  let decode json =
+    match Option.map (Form_core.decode t) (Form_core.pairs_of_json json) with
+    | Some (Ok input) -> Ok input
+    | Some (Error e) -> Error (encode (Error e))
+    | None -> decode_input action json
+  in
+  register action ~decode f encode;
   let run context values =
-    match Form_core.decode t values with
+    match Form_core.decode_inputs t values with
     | Error e -> Async.return (Unprocessable (Form_core.named t e))
     | Ok input ->
         Async.map
@@ -565,9 +600,15 @@ let implement_form (type i o f) (action : (i, (o, f Form_core.errors) result, [ 
             | Error e -> Unprocessable (Form_core.named t e))
           (call f context input)
   in
-  forms := (Action.name action, run) :: !forms
+  let answer context values =
+    match Form_core.decode_inputs t values with
+    | Error e -> Async.return (encode (Error e))
+    | Ok input -> Async.map encode (call f context input)
+  in
+  forms := (Action.name action, { run; answer; upload = Form_core.upload_limit t }) :: !forms
 
 let max_body = 1_048_576
+let upload_limit () = Form_core.add_limit max_body (List.fold_left (fun n (_, form) -> max n form.upload) 0 !forms)
 
 let read_once read =
   let first = ref None in
@@ -607,6 +648,7 @@ module Request = struct
     | None -> None
 
   let body (r : Types.context) ~limit = r.body ~limit
+  let add_header (r : Types.context) header = r.add_header header
 
   let json ?(limit = max_body) (r : Types.context) codec =
     Async.map
@@ -680,31 +722,33 @@ let accept_action ?origins ~name header =
         if is_json (header "content-type") then Ok handler
         else Error (action_error 415 "content type must be application/json")
 
-let answer_action ?origins ~(context : Types.context) ~live ~name handler body =
+let answer_with ?origins ~(context : Types.context) ~live ~name answer =
   let host = context.header "host" in
-  let live () = match live () with Some m -> [ ("live", m) ] | None -> [] in
+  let rest () = invalidate_field context @ match live () with Some m -> [ ("live", m) ] | None -> [] in
+  let result, resolve, _ = Async.make () in
+  Async.on_settled answer (function
+    | Async.Done (Bad_input m) -> resolve (action_error 400 ("invalid input: " ^ m))
+    | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: rest ())))
+    | Async.Done (Redirect (j, location)) ->
+        if local_location ?origins ~host location then
+          resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: rest ())))
+        else begin
+          context.log `Error ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
+          resolve (action_error 500 "action failed")
+        end
+    | Async.Failed m -> (
+        match rejection m with
+        | Some message -> resolve (action_error 400 message)
+        | None ->
+            context.log `Error ("action " ^ name ^ " failed: " ^ m);
+            resolve (action_error 500 "action failed"))
+    | Async.Pending -> ());
+  result
+
+let answer_action ?origins ~(context : Types.context) ~live ~name handler body =
   match Json.of_string body with
   | Error m -> Async.return (action_error 400 ("invalid JSON: " ^ m))
-  | Ok json ->
-      let result, resolve, _ = Async.make () in
-      Async.on_settled (call handler context json) (function
-        | Async.Done (Bad_input m) -> resolve (action_error 400 ("invalid input: " ^ m))
-        | Async.Done (Output j) -> resolve (200, Json.to_string (`Assoc (("ok", j) :: live ())))
-        | Async.Done (Redirect (j, location)) ->
-            if local_location ?origins ~host location then
-              resolve (200, Json.to_string (`Assoc (("ok", with_redirect j location) :: live ())))
-            else begin
-              context.log `Error ("form " ^ name ^ " redirect to " ^ String.escaped location ^ " is not a path on this site");
-              resolve (action_error 500 "action failed")
-            end
-        | Async.Failed m -> (
-            match rejection m with
-            | Some message -> resolve (action_error 400 message)
-            | None ->
-                context.log `Error ("action " ^ name ^ " failed: " ^ m);
-                resolve (action_error 500 "action failed"))
-        | Async.Pending -> ());
-      result
+  | Ok json -> answer_with ?origins ~context ~live ~name (call handler context json)
 
 let handle_action ~live ~name ~header ~body =
   match accept_action ~name header with

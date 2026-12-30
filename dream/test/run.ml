@@ -161,6 +161,100 @@ let prerender_dev_off () =
   check_true "no dev script in a page" (not (contains (read "index.html") "EventSource"));
   check_true "no dev script in 404.html" (not (contains (read "404.html") "EventSource"))
 
+let prerender_csp_hash () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  let config = Yuka.Server.config ~csp:`Hash ~head:"<script>window.h=1</script>" () in
+  ignore
+    (with_stderr (fun () ->
+         match Lwt_main.run (Yuka_dream.prerender ~out config Yuka_routes.app) with
+         | Ok () -> ()
+         | Error m -> Alcotest.fail m));
+  let read name = In_channel.with_open_bin (Filename.concat out name) In_channel.input_all in
+  List.iter
+    (fun name ->
+      let page = read name in
+      check_true (name ^ ": the policy with the SHA-256 of the head script and of the speculation rules")
+        (contains page
+           {|<meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="script-src 'sha256-z9dxGau2HJDQDksB0x5j3weTbs9kxMvoQ5Nk8KkQV8I=' 'sha256-noc9jWPkx7Sf6fj4Eowojtg1qcTXxDSHRgItGG0axUw=' 'strict-dynamic'; object-src 'none'; base-uri 'none'"><title>|});
+      check_true (name ^ ": no nonce") (not (contains page "nonce")))
+    [ "index.html"; "404.html" ];
+  let handler = Yuka_dream.handler (Yuka.Server.config ~prerendered:out ~csp:`Hash ()) Yuka_routes.app in
+  let call () =
+    let response = Dream.test handler (Dream.request ~target:"/" "") in
+    (Dream.header response "content-security-policy", Lwt_main.run (Dream.body response))
+  in
+  let first = call () in
+  Alcotest.(check (pair (option string) string)) "the file, with no header" (None, read "index.html") first;
+  Alcotest.(check (pair (option string) string)) "the same answer each time" first (call ())
+
+let sitemap () =
+  let out = Filename.temp_dir "yuka_out" "" in
+  ignore
+    (with_stderr (fun () ->
+         match Lwt_main.run (Yuka_dream.prerender ~site:"https://example.com" ~out config Yuka_routes.app) with
+         | Ok () -> ()
+         | Error m -> Alcotest.fail m));
+  let text = In_channel.with_open_bin (Filename.concat out "sitemap.xml") In_channel.input_all in
+  Alcotest.(check string) "sitemap.xml"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+     <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
+     <url><loc>https://example.com/</loc></url>\n\
+     <url><loc>https://example.com/docs</loc></url>\n\
+     <url><loc>https://example.com/post/hello</loc></url>\n\
+     <url><loc>https://example.com/guide</loc></url>\n\
+     <url><loc>https://example.com/post/world</loc></url>\n\
+     </urlset>\n"
+    text;
+  check_true "no sitemap without ~site"
+    (let out = Filename.temp_dir "yuka_out" "" in
+     ignore (with_stderr (fun () -> prerender out));
+     not (Sys.file_exists (Filename.concat out "sitemap.xml")))
+
+let sitemap_run ?(public = []) links =
+  let out = Filename.temp_dir "yuka_out" "" in
+  App.extra_links := links;
+  Fun.protect ~finally:(fun () -> App.extra_links := []) @@ fun () ->
+  let warnings =
+    with_stderr (fun () ->
+        match Lwt_main.run (Yuka_dream.prerender ~site:"https://example.com" ~out (Yuka.Server.config ~public ()) Yuka_routes.app) with
+        | Ok () -> ()
+        | Error m -> Alcotest.fail m)
+  in
+  (files out "", warnings)
+
+let sitemap_directory () =
+  let skipped name file (written, warnings) =
+    check_true (name ^ ": warning") (contains warnings "/sitemap.xml is a directory, no sitemap written");
+    check_true (name ^ ": the file in it") (List.mem_assoc file written)
+  in
+  skipped "a page below it" "sitemap.xml/child/index.html" (sitemap_run [ "/sitemap.xml/child" ]);
+  skipped "a served directory" "sitemap.xml/s.css" (sitemap_run ~public:[ ("/sitemap.xml", static) ] [])
+
+let file_below_file () =
+  let written, warnings = sitemap_run [ "/feed.xml/child"; "/404.html/child" ] in
+  let skipped path file =
+    check_true path (contains warnings (path ^ " and another page need the same name for a file and a directory, not written"));
+    check_true file (List.mem_assoc file written)
+  in
+  skipped "/feed.xml/child" "feed.xml";
+  skipped "/404.html/child" "404.html";
+  check_true "the other pages" (List.mem_assoc "guide/index.html" written)
+
+let sitemap_error_page () =
+  let written, _ = sitemap_run [ "/404.html" ] in
+  check_true "the error page replaces the page" (contains (List.assoc "404.html" written) "missing /404.html");
+  let text = List.assoc "sitemap.xml" written in
+  check_true "the other pages" (contains text "<loc>https://example.com/guide</loc>");
+  check_true "404.html is not in the sitemap" (not (contains text "404.html"))
+
+let bad_site () =
+  let out = Filename.concat (Filename.temp_dir "yuka_out" "") "site" in
+  match Lwt_main.run (Yuka_dream.prerender ~site:"example.com" ~out config Yuka_routes.app) with
+  | Ok () -> Alcotest.fail "accepted"
+  | Error m ->
+      check_true "names the site" (contains m {|"example.com"|});
+      check_true "nothing written" (not (Sys.file_exists out))
+
 let out_inside_a_served_dir () =
   let dir = Filename.temp_dir "yuka_static" "" in
   Out_channel.with_open_bin (Filename.concat dir "s.css") (fun oc -> output_string oc "x");
@@ -191,6 +285,47 @@ let dream_log () =
 
 let echo = Yuka.Action.mutation ~name:"echo" ~input:Yuka.Codec.string ~output:Yuka.Codec.int
 let () = Yuka.Server.Action.implement echo (fun _ s -> Yuka.Async.return (String.length s))
+
+type upload = { caption : string; photo : Yuka.Form.file; [@max_bytes 10] } [@@deriving form]
+
+let upload = Yuka.Form.action ~name:"upload" ~fields:upload_form ~output:Yuka.Codec.string
+let uploaded = ref []
+
+let () =
+  Yuka.Server.Form.implement upload (fun _ u ->
+      uploaded := (u.caption ^ "|" ^ u.photo.filename ^ "|" ^ u.photo.content_type ^ "|" ^ u.photo.content) :: !uploaded;
+      Yuka.Async.return (Ok u.photo.filename))
+
+let file_upload () =
+  let handler = Yuka_dream.handler config Yuka_routes.app in
+  let post target parts =
+    uploaded := [];
+    let part (name, file, content) =
+      "--b0und\r\nContent-Disposition: form-data; name=\"" ^ name ^ "\""
+      ^ (match file with Some f -> "; filename=\"" ^ f ^ "\"\r\nContent-Type: text/plain" | None -> "")
+      ^ "\r\n\r\n" ^ content ^ "\r\n"
+    in
+    let headers =
+      [ ("Content-Type", "multipart/form-data; boundary=b0und"); ("Origin", "http://app.test"); ("Host", "app.test") ]
+    in
+    let body = String.concat "" (List.map part parts) ^ "--b0und--\r\n" in
+    let response = Dream.test handler (Dream.request ~method_:`POST ~target ~headers body) in
+    (Dream.status_to_int (Dream.status response), Lwt_main.run (Dream.body response))
+  in
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ] in
+  Alcotest.(check int) "a page post is 303" 303 status;
+  Alcotest.(check (list string)) "the function gets the file" [ "Cat|cat.txt|text/plain|meow" ] !uploaded;
+  let status, _ = post "/" [ ("_yuka_action", None, "upload"); ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ] in
+  Alcotest.(check (pair int (list string))) "a file over the limit is 422, no call" (422, []) (status, !uploaded);
+  Alcotest.(check (pair int string))
+    "the island post answers JSON" (200, {|{"ok":{"value":"cat.txt"}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "Cat"); ("photo", Some "cat.txt", "meow") ]);
+  Alcotest.(check (pair int string))
+    "the island post of a file over the limit has the field error"
+    (200, {|{"ok":{"errors":[["photo","File is too large (at most 10 bytes)"]]}}|})
+    (post "/_yuka/action/upload" [ ("caption", None, "c"); ("photo", Some "big.txt", String.make 11 'x') ]);
+  Alcotest.(check int) "a body over the upload limit is 413" 413
+    (fst (post "/_yuka/action/upload" [ ("photo", Some "huge.txt", String.make (2 * 1_048_576) 'x') ]))
 
 let body_limit () =
   let handler = Yuka_dream.handler config Yuka_routes.app in
@@ -316,8 +451,18 @@ let () =
           Alcotest.test_case "YUKA_DEV=1 does not turn on dev mode" `Quick dev_env_ignored;
           Alcotest.test_case "a prerender with ~dev:true writes no dev script" `Quick prerender_dev_off;
           Alcotest.test_case "out inside a served directory is refused" `Quick out_inside_a_served_dir;
+          Alcotest.test_case "~site writes sitemap.xml of the HTML pages" `Quick sitemap;
+          Alcotest.test_case "no sitemap over a sitemap.xml directory" `Quick sitemap_directory;
+          Alcotest.test_case "a /404.html page is not in the sitemap" `Quick sitemap_error_page;
+          Alcotest.test_case "a route below the file name of another page" `Quick file_below_file;
+          Alcotest.test_case "a site that is not an origin is refused" `Quick bad_site;
+          Alcotest.test_case "a prerender with ~csp:`Hash writes the policy with the hashes in each page" `Quick prerender_csp_hash;
         ] );
-      ("body", [ Alcotest.test_case "the body limit" `Quick body_limit ]);
+      ( "body",
+        [
+          Alcotest.test_case "the body limit" `Quick body_limit;
+          Alcotest.test_case "a multipart post with a file" `Quick file_upload;
+        ] );
       ("log", [ Alcotest.test_case "Console reaches the Dream log" `Quick dream_log ]);
       ("session", [ Alcotest.test_case "no session middleware" `Quick no_sessions ]);
       ( "request",

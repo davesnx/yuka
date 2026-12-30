@@ -7,11 +7,12 @@ let config =
          (Yuka.Server.modules ~dir:"js" ~entry:"demo/crate/client/main.js" ~manifest:"{}" ~packages:[] ~digest:""))
     ()
 
-let handler = Yuka_dream.handler config Yuka_routes.app
+let handler = Yuka_server.handler config Yuka_routes.app
 
 let get target =
-  let response = Dream.test handler (Dream.request ~target "") in
-  (Dream.status_to_int (Dream.status response), Lwt_main.run (Dream.body response))
+  match Demo_test_client.request handler target with
+  | Ok response -> (response.status, response.body)
+  | Error message -> Alcotest.fail message
 
 let count html needle =
   let n = String.length needle in

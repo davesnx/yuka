@@ -10,8 +10,8 @@ those three can do the work, use it. [Before you write an
 effect](#before-you-write-an-effect) shows the usual cases.
 
 This page is for a reader who knows [State and memos](state.md). The exact
-API is the `Effect` module in
-[`src/yuka.mli`](https://github.com/davesnx/yuka/blob/main/src/yuka.mli).
+API is in
+[`src/effect_api.mli`](https://github.com/davesnx/yuka/blob/main/src/effect_api.mli).
 
 ## A first effect
 
@@ -115,9 +115,8 @@ wrapped, the cleanup calls it:
 Yuka.Effect.after ~cleanup:(fun stop -> stop ()) (fun () -> start ())
 ```
 
-In a cleanup, read a State with `State.peek`. A `State.get` in a cleanup
-that runs before a new run is recorded as a read of that run, so the effect
-follows that State too.
+A cleanup can read a State with `State.get`. It gets the current value, and
+the effect does not follow that State.
 
 ### Functions that clean up after themselves
 
@@ -504,8 +503,14 @@ In the same way, an effect belongs to the component, the hole or the list
 row that creates it, and stops when Yuka removes that part of the page.
 
 An effect that you create in an event handler, a timer or the callback of a
-request belongs to nothing, so it never stops. Create effects in the body of a component or in another effect, and let the
-handler write a State that the effect reads.
+request belongs to nothing, so it never stops. Create effects in the body of
+a component or in another effect, and let the handler write a State that the
+effect reads.
+
+In a dev build, the browser console shows a warning for such an effect when
+it is created in an event handler or a `Yuka.batch`, and it reads a State or
+has a `~cleanup`. There is no warning for one created in a timer or in the
+callback of a request.
 
 When an effect must live outside a component, create it in
 `Yuka.with_owner`, which returns the function that stops it:

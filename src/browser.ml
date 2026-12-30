@@ -36,6 +36,17 @@ let replace_url url =
     loaded := Host.current_url ()
   end
 
+let cookie name =
+  Option.bind
+    (List.find_map
+       (fun pair ->
+         match String.index_opt pair '=' with
+         | Some i when String.equal (String.trim (String.sub pair 0 i)) name ->
+             Some (String.sub pair (i + 1) (String.length pair - i - 1))
+         | _ -> None)
+       (String.split_on_char ';' (Host.document_cookie ())))
+    Host.decode_uri_component
+
 let set_cookie ?max_age ?(path = "/") ?(same_site = `Lax) ?(secure = false) name value =
   Result.map Host.set_cookie
     (Cookie.header ~who:"Yuka.Browser.set_cookie" ?max_age ~path ~same_site
@@ -60,3 +71,15 @@ let on_visible id handler =
   | _ -> ignore
 let now () = Host.now ()
 let count_elements selector = Array.length (Web.DOM.NodeList.toArray (Web.DOM.Document.querySelectorAll selector Web.DOM.document))
+
+let title text =
+  let before = ref None and shown = ref None in
+  Base.Effect.after (fun () ->
+      let t = text () in
+      if Option.is_none !before then before := Some (Host.title ());
+      Host.set_title t;
+      shown := Some (Host.title ()));
+  Base.own (fun () ->
+      match (!before, !shown) with
+      | Some b, Some s when String.equal (Host.title ()) s -> Host.set_title b
+      | _ -> ())
