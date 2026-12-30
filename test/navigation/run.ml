@@ -2731,7 +2731,7 @@ let outlet i html = resolve_headers i html 200 [| ("yuka-outlet", "L0"); ("yuka-
 
 let joined_view () =
   let pending = Action.pending act in
-  each ~key:Fun.id
+  each_array ~key:Fun.id
     (fun () -> Array.of_list (List.map (fun (p : _ Action.pending) -> p.input) (State.get pending) @ [ "a"; "b" ]))
     (fun id -> element "a" [ Yuka.attr "class" "row"; Yuka.attr "href" ("/issue/" ^ id) ] [ text id ])
 

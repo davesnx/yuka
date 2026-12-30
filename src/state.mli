@@ -101,6 +101,41 @@ val reducer : ?equal:('a -> 'a -> bool) -> ('a -> 'action -> 'a) -> 'a -> 'a rea
     It is {!make} and {!update}: a component runs one time, so [dispatch]
     stays the same function. [equal] is as in {!make}. *)
 
+module List : sig
+  (** An ordered list of writable States. Use [Yuka.each] to render it.
+      Writes to a module-level list or its items are refused on the server
+      after the first render or request. *)
+
+  type 'a item = 'a t
+  type 'a t
+
+  val make : ?equal:('a -> 'a -> bool) -> key:('a -> string) -> 'a list -> 'a t
+  (** Keys must be unique and stable. [State.set] and [State.update] on
+      an item reject a change of key with [Invalid_argument]. [equal]
+      compares item values as in [State.make]. *)
+
+  val items : 'a t -> 'a item list read
+  (** [State.get (items list)] tracks membership and order. Read each
+      item's value with [State.get] to track edits to it. *)
+
+  val find : 'a t -> string -> 'a item option
+  (** Looks up the State by key. Tracks membership and order, not the value. *)
+
+  val insert : ?before:string -> 'a t -> 'a -> unit
+  (** Inserts before a key, or appends by default. *)
+
+  val remove : 'a t -> string -> unit
+  (** Detaches the State. Inserting the same key again creates a new State. *)
+
+  val move_before : 'a t -> string -> before:string -> unit
+  (** Moves the item without changing its State. Moving before itself does nothing. *)
+
+  val reset : 'a t -> 'a list -> unit
+  (** Replaces the list in one batch, keeping States whose keys remain.
+      Structural edits reject duplicate or missing keys with [Invalid_argument]
+      before applying the edit. *)
+end
+
 val untrack : (unit -> 'a) -> 'a
 (** Runs the function and returns its result. Its {!get} reads are not
     tracked: inside an effect or a memo, a change of such a State does not

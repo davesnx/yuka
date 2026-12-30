@@ -325,7 +325,7 @@ let rec constant e =
         | None ->
             (List.length args <= pure_arity txt
             || List.exists (fun name -> yuka_value name txt)
-                 [ "text"; "int"; "float"; "hole"; "each"; "fragment"; "with_unique_id" ])
+                 [ "text"; "int"; "float"; "hole"; "each"; "each_array"; "fragment"; "with_unique_id" ])
             && List.for_all (fun (_, arg) -> constant arg) args)
     | _ -> false
 
@@ -1079,7 +1079,8 @@ let mapper =
             in
             { e with pexp_desc = Pexp_apply (f, args) }
         | Pexp_apply ({ pexp_desc = Pexp_ident { txt; _ }; _ }, _) when yuka_value "hole" txt -> hole_scope (fun () -> super#expression e)
-        | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as f), args) when yuka_value "each" txt ->
+        | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as f), args)
+          when yuka_value "each" txt || yuka_value "each_array" txt ->
             let row =
               Option.fold ~none:(-1) ~some:(fun j -> List.length args - 1 - j)
                 (List.find_index (fun (l, _) -> l = Nolabel) (List.rev args))

@@ -631,35 +631,35 @@ let[@client] make ~(workspace : Model.Workspace.t) () =
          ~note:(Yuka.hole (fun () -> let first, last = Yuka.State.get window in Yuka.text (date_of_day first ^ " to " ^ date_of_day last)))
          ~children:
            <svg class_=Css.chart view_box="0 0 400 172" data_chart="time">
-             (Yuka.each ~equal:( = ) ~key:(fun (tick : tick) -> px tick.tick_value) (fun () -> (Yuka.State.get timeline).time_ticks) grid_line)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (tick : tick) -> px tick.tick_value) (fun () -> (Yuka.State.get timeline).time_ticks) grid_line)
              <rect class_=Css.brush
                x=(px (day_x (Yuka.State.get bounds) (fst (Yuka.State.get window))))
                width=(px (max 1 (day_x (Yuka.State.get bounds) (snd (Yuka.State.get window)) - day_x (Yuka.State.get bounds) (fst (Yuka.State.get window)))))
                y="12" height="138" />
              <path class_=Css.area d=(Yuka.State.get timeline).area />
              <path class_=Css.line d=(Yuka.State.get timeline).line />
-             (Yuka.each ~equal:( = ) ~key:(fun (day, _) -> px day) (fun () -> Yuka.State.get day_ticks) (day_label ~y:166))
-             (Yuka.each ~equal:( = ) ~key:(fun (column : column) -> px column.column_day) (fun () -> (Yuka.State.get timeline).columns) time_column)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (day, _) -> px day) (fun () -> Yuka.State.get day_ticks) (day_label ~y:166))
+             (Yuka.each_array ~equal:( = ) ~key:(fun (column : column) -> px column.column_day) (fun () -> (Yuka.State.get timeline).columns) time_column)
              crosshair
            </svg>)
       (card ~title:"Issues by status" ~note:(Yuka.text "Click a bar to filter")
          ~children:
            <svg class_=Css.chart view_box="0 0 400 192" data_chart="status">
-             (Yuka.each ~equal:( = ) ~key:(fun (tick : tick) -> px tick.tick_value) (fun () -> (Yuka.State.get status_chart).ticks) grid_line)
-             (Yuka.each ~equal:( = ) ~key:(fun (bar : bar) -> bar.key) (fun () -> (Yuka.State.get status_chart).bars) status_bar)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (tick : tick) -> px tick.tick_value) (fun () -> (Yuka.State.get status_chart).ticks) grid_line)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (bar : bar) -> bar.key) (fun () -> (Yuka.State.get status_chart).bars) status_bar)
              (tooltip (hover_in "status"))
            </svg>)
       (card ~title:"Issues by priority" ~note:(Yuka.hole (fun () -> Yuka.text (measure_text ())))
          ~children:
            <svg class_=Css.chart view_box=("0 0 400 " ^ px (label_rows (List.length priorities))) data_chart="priority">
-             (Yuka.each ~equal:( = ) ~key:(fun (bar : bar) -> bar.key) (fun () -> Yuka.State.get priority_chart)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (bar : bar) -> bar.key) (fun () -> Yuka.State.get priority_chart)
                 (horizontal_bar ~chart:"priority" ~on_pick:(fun key -> toggle_priority (priority_of_key key))))
              (tooltip (hover_in "priority"))
            </svg>)
       (card ~title:"Workload by assignee" ~note:(Yuka.hole (fun () -> Yuka.text (match Yuka.State.get stack_by with By_status -> "Stacked by status" | By_priority -> "Stacked by priority")))
          ~children:
            <svg class_=Css.chart view_box=("0 0 400 " ^ px (label_rows (List.length (Yuka.State.get assignee_names)))) data_chart="workload">
-             (Yuka.each ~equal:( = ) ~key:(fun (stack : stack) -> stack.row.key) (fun () -> Yuka.State.get workload_chart) stacked_row)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (stack : stack) -> stack.row.key) (fun () -> Yuka.State.get workload_chart) stacked_row)
              (tooltip (hover_in "workload"))
            </svg>)
       (card ~title:"Status by priority" ~note:(Yuka.hole (fun () -> Yuka.text (measure_text ())))
@@ -675,7 +675,7 @@ let[@client] make ~(workspace : Model.Workspace.t) () =
                    (fun index status ->
                      <text class_=Css.axis x="86" y=(px (38 + (index * 26))) text_anchor="end">(Yuka.text (Issue.status_label status))</text>)
                    statuses))
-             (Yuka.each ~equal:( = ) ~key:(fun (cell : cell) -> cell.cell_key) (fun () -> Yuka.State.get heatmap) heat_cell)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (cell : cell) -> cell.cell_key) (fun () -> Yuka.State.get heatmap) heat_cell)
              (tooltip (hover_in "heatmap"))
            </svg>)
       (card ~title:"Cycle time by created date" ~note:(Yuka.hole (fun () -> Yuka.text (format_int (Array.length (Yuka.State.get scatter)) ^ " points")))
@@ -691,8 +691,8 @@ let[@client] make ~(workspace : Model.Workspace.t) () =
                        <text class_=Css.axis x="34" y=(px (y + 4)) text_anchor="end">(Yuka.text (px days ^ "d"))</text>
                      </g>)
                    [ 0; 10; 20; 30 ]))
-             (Yuka.each ~equal:( = ) ~key:(fun (day, _) -> px day) (fun () -> Yuka.State.get day_ticks) (day_label ~y:186))
-             <g class_=Css.points>(Yuka.each ~equal:( = ) ~key:(fun (point : point) -> point.point_key) (fun () -> Yuka.State.get scatter) point)</g>
+             (Yuka.each_array ~equal:( = ) ~key:(fun (day, _) -> px day) (fun () -> Yuka.State.get day_ticks) (day_label ~y:186))
+             <g class_=Css.points>(Yuka.each_array ~equal:( = ) ~key:(fun (point : point) -> point.point_key) (fun () -> Yuka.State.get scatter) point)</g>
            </svg>
            <p class_=Css.legend>
              (Yuka.fragment
@@ -705,7 +705,7 @@ let[@client] make ~(workspace : Model.Workspace.t) () =
       (card ~title:"Issues by label" ~note:(Yuka.hole (fun () -> Yuka.text (px (List.length (Yuka.State.get label_names)) ^ " labels")))
          ~children:
            <svg class_=Css.chart view_box=("0 0 400 " ^ px (label_rows (List.length (Yuka.State.get label_names)))) data_chart="label">
-             (Yuka.each ~equal:( = ) ~key:(fun (bar : bar) -> bar.key) (fun () -> Yuka.State.get label_chart)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (bar : bar) -> bar.key) (fun () -> Yuka.State.get label_chart)
                 (horizontal_bar ~chart:"label" ~on_pick:toggle_label))
              (tooltip (hover_in "label"))
            </svg>)

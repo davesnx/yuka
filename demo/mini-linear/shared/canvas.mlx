@@ -168,7 +168,7 @@ let[@client] make ~(workspace : Workspace.t) ~children () =
                "width:" ^ px Board.width ^ "px;height:" ^ px Board.height ^ "px;transform:translate("
                ^ px (int_of_float x) ^ "px," ^ px (int_of_float y) ^ "px) scale("
                ^ scale_text (Yuka.State.get zoom) ^ ")")>
-        (Yuka.each ~equal:(fun (a : Board.item) b -> a.id = b.id && a.content = b.content) ~key:(fun (item : Board.item) -> item.id)
+        (Yuka.each_array ~equal:(fun (a : Board.item) b -> a.id = b.id && a.content = b.content) ~key:(fun (item : Board.item) -> item.id)
            (fun () -> Array.of_list (Yuka.State.get items)) item)
       </div>
     </div>

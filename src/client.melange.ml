@@ -589,7 +589,7 @@ and mount_each :
       let k = key v in
       if Host.table_has wanted k then begin
         if Dev.on then
-          Host.console_error ("yuka: each: duplicate key " ^ k ^ ", the later item is left out")
+          Host.console_error ("yuka: each_array: duplicate key " ^ k ^ ", the later item is left out")
       end
       else begin
         Host.table_set wanted k true;

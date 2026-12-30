@@ -314,7 +314,7 @@ let each_item_reads_untracked () =
             incr hole_runs;
             element "ul" []
               [
-                each ~key:Fun.id
+                each_array ~key:Fun.id
                   (fun () -> State.get items)
                   (fun id -> li id [ text (id ^ ints (State.get other)) ]);
               ]))
@@ -423,6 +423,48 @@ let item_view log (id, label) =
 
 let order c = texts c "li"
 
+let keyed_state () =
+  let module K = State.List in
+  let items = K.make ~key:fst [ ("a", "A"); ("b", "B") ] in
+  let mounts = ref 0 and lists = ref 0 and holes = ref 0 and disposed = ref [] in
+  let tree () =
+    Effect.before (fun () -> ignore (State.get (K.items items)); incr lists);
+    let row item =
+      incr mounts;
+      let key = fst (State.peek item) in
+      Effect.after ~cleanup:(fun () -> disposed := key :: !disposed) (fun () -> ());
+      li key [ hole (fun () -> incr holes; text (snd (State.get item))) ]
+    in
+    element "ul" [] [ each items row ]
+  in
+  let c = container (server (tree ())) in
+  let node k = query c ("[data-key=" ^ k ^ "]") in
+  let a = node "a" and b = node "b" in
+  let dispose = Private.hydrate (as_element c) tree in
+  same "adopt a" a (node "a");
+  lists := 0;
+  mounts := 0;
+  holes := 0;
+  let first = Option.get (K.find items "a") in
+  State.update first (fun (k, v) -> (k, v ^ "1"));
+  check "edit" "A1,B" (order c);
+  check "no list pass" "0" (ints !lists);
+  check "only one hole" "1" (ints !holes);
+  K.move_before items "b" ~before:"a";
+  check "move" "B,A1" (order c);
+  check "no remount" "0" (ints !mounts);
+  same "edited row" a (node "a");
+  same "moved neighbour" b (node "b");
+  K.reset items [ ("a", "A2"); ("c", "C") ];
+  check "snapshot" "A2,C" (order c);
+  same "retained after reset" a (node "a");
+  State.set first ("a", "A3");
+  check "original State still writes the moved row" "A3,C" (order c);
+  check "one new row" "1" (ints !mounts);
+  check "only removed row disposed" "b" (String.concat "," !disposed);
+  dispose ();
+  check "each row disposed once" "a,b,c" (String.concat "," (List.sort String.compare !disposed))
+
 let each_identity_default () =
   let a = ("a", "A") and b = ("b", "B") in
   let items = State.make [| a; b |] in
@@ -432,7 +474,7 @@ let each_identity_default () =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
           [
-            each ~key:fst
+            each_array ~key:fst
               (fun () -> State.get items)
               (fun (k, v) ->
                 renders := k :: !renders;
@@ -457,7 +499,7 @@ let keyed_list () =
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
-          [ each ~equal:( = ) ~key:fst (fun () -> State.get items) (item_view log) ])
+          [ each_array ~equal:( = ) ~key:fst (fun () -> State.get items) (item_view log) ])
   in
   let node k = query c ("[data-key=" ^ k ^ "]") in
   let a, b, cc, d = (node "a", node "b", node "c", node "d") in
@@ -495,7 +537,7 @@ let keyed_list_shuffle () =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
           [
-            each ~key:Fun.id
+            each_array ~key:Fun.id
               (fun () -> Array.of_list (State.get items))
               (fun id -> li id [ text id ]);
           ])
@@ -521,7 +563,7 @@ let each_source_mutated_in_place () =
   let c = container "" in
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
-        element "ul" [] [ each ~key:Fun.id (fun () -> State.get items) (fun id -> li id [ text id ]) ])
+        element "ul" [] [ each_array ~key:Fun.id (fun () -> State.get items) (fun id -> li id [ text id ]) ])
   in
   let node k = query c ("[data-key=" ^ k ^ "]") in
   let a, b, cc = (node "a", node "b", node "c") in
@@ -578,7 +620,7 @@ let hydrate_server_output () =
         text "y";
         hole (fun () -> text (ints (State.get n)));
         element "ul" []
-          [ each ~equal:( = ) ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ];
+          [ each_array ~equal:( = ) ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ];
         element "button" [ on "click" (fun _ -> State.update n succ) ] [ text "go" ];
       ]
   in
@@ -1111,7 +1153,7 @@ let template_cached () =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
           [
-            each ~key:ints
+            each_array ~key:ints
               (fun () -> State.get items)
               (fun i -> row ~template (State.make i) (State.make "t"));
           ])
@@ -1146,7 +1188,7 @@ let template_timing () =
       Yuka.Private.render (as_element c) (fun () ->
           element "ul" []
             [
-              each ~key:ints
+              each_array ~key:ints
                 (fun () -> Array.init rows Fun.id)
                 (fun i -> row ~wrap (State.make i) (State.make "t"));
             ])
@@ -1285,7 +1327,7 @@ let list_clear_disposes () =
     let dispose =
       Yuka.Private.render (as_element c) (fun () ->
           element "ul" []
-            ([ each ~key:ints
+            ([ each_array ~key:ints
                  (fun () -> State.get items)
                  (fun i ->
                    Effect.after ~cleanup:(fun () -> incr gone) (fun () -> ());
@@ -1314,7 +1356,7 @@ let row_root_removed_in_one_call () =
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
         element "ul" []
-          [ each ~key:Fun.id
+          [ each_array ~key:Fun.id
               (fun () -> State.get items)
               (fun k ->
                 if k = "f" then fragment [ text "f1"; li k [] ] else li k [ text k ]) ])
@@ -1342,7 +1384,7 @@ let template_select_value () =
   let c = container "" in
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
-        runtime_instance t [| runtime_child (each ~key:Fun.id (fun () -> [| "a"; "b"; "c" |]) opt) |])
+        runtime_instance t [| runtime_child (each_array ~key:Fun.id (fun () -> [| "a"; "b"; "c" |]) opt) |])
   in
   check "value set after options mount" "b" (select_value (query c "select"));
   dispose ()
@@ -1439,7 +1481,7 @@ let console_methods () =
 
 let each_duplicate_key () =
   let items = State.make [| ("a", "1"); ("b", "2"); ("a", "3") |] in
-  let tree () = element "ul" [] [ each ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ] in
+  let tree () = element "ul" [] [ each_array ~key:fst (fun () -> State.get items) (fun (k, v) -> li k [ text v ]) ] in
   let markup = server (tree ()) in
   check "server keeps the first" {|<ul><li data-key="a">1</li><li data-key="b">2</li></ul>|} markup;
   capture_console ();
@@ -1447,7 +1489,7 @@ let each_duplicate_key () =
   let dispose = Yuka.Private.render (as_element c) tree in
   check "first render as the server" markup (html c);
   dispose ();
-  check "first render logs the key" "error yuka: each: duplicate key a, the later item is left out" (console_calls ());
+  check "first render logs the key" "error yuka: each_array: duplicate key a, the later item is left out" (console_calls ());
   let c = container markup in
   let a = query c "[data-key=a]" in
   capture_console ();
@@ -1457,7 +1499,7 @@ let each_duplicate_key () =
   State.set items [| ("b", "2"); ("c", "3"); ("b", "4"); ("c", "5") |];
   check "update keeps the first" {|<ul><li data-key="b">2</li><li data-key="c">3</li></ul>|} (html c);
   check "an error for each duplicate key of each render"
-    "error yuka: each: duplicate key a, the later item is left out|error yuka: each: duplicate key b, the later item is left out|error yuka: each: duplicate key c, the later item is left out"
+    "error yuka: each_array: duplicate key a, the later item is left out|error yuka: each_array: duplicate key b, the later item is left out|error yuka: each_array: duplicate key c, the later item is left out"
     (console_calls ());
   dispose ()
 
@@ -1468,7 +1510,7 @@ let each_key_untracked () =
   let c = container "" in
   let dispose =
     Yuka.Private.render (as_element c) (fun () ->
-        element "ul" [] [ each ~key (fun () -> [| "a"; "b" |]) (fun k -> li k [ text k ]) ])
+        element "ul" [] [ each_array ~key (fun () -> [| "a"; "b" |]) (fun k -> li k [ text k ]) ])
   in
   let before = !calls in
   State.set salt "x";
@@ -1637,7 +1679,7 @@ let css_hydrate_rows () =
   clear_sheets ();
   let x = runtime_stylesheet "/_yuka/css/x.css" in
   let tree () =
-    element "ul" [] [ each ~key:Fun.id (fun () -> [| "a"; "b" |]) (fun k -> use_css x (li k [ text k ])) ]
+    element "ul" [] [ each_array ~key:Fun.id (fun () -> [| "a"; "b" |]) (fun k -> use_css x (li k [ text k ])) ]
   in
   let c = container (Private.render_html (fun () -> Private.node (tree ()))) in
   let server_html = html c in
@@ -1907,7 +1949,7 @@ let after_finds_own_element () =
                 end
                 else empty);
             element "ul" []
-              [ each ~key:Fun.id (fun () -> State.get items) (fun id ->
+              [ each_array ~key:Fun.id (fun () -> State.get items) (fun id ->
                     probe id;
                     element "li" [ attr "id" id ] []) ] ])
   in
@@ -2072,6 +2114,7 @@ let all =
     ("dom hole swaps element", hole_swaps_element);
     ("dom nested hole disposed", nested_hole_disposed);
     ("dom dynamic attributes", dynamic_attributes);
+    ("dom State.List keeps hydrated rows on edits and moves", keyed_state);
     ("dom keyed list", keyed_list);
     ("dom each compares items by identity", each_identity_default);
     ("dom keyed list shuffle", keyed_list_shuffle);

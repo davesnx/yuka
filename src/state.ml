@@ -2,12 +2,15 @@ type ('a, 'access) signal = 'a Signal.t
 type 'a t = ('a, [ `Write ]) signal
 type 'a read = ('a, [ `Read ]) signal
 
-let make = Signal.make
+let make ?equal value = Signal.make ?equal value
 let get = Signal.get
 let peek = Signal.peek
 
 let set (s : _ t) value =
   Scheduler.check_write s.node;
+  (match s.key with
+  | Some (key, key_of) when key_of value <> key -> invalid_arg ("Yuka.State.List: changed key " ^ key)
+  | _ -> ());
   Signal.set s value
 
 let update s f = set s (f s.value)
@@ -146,6 +149,96 @@ let select_with_size (source : (_, _) signal) =
   (read, fun () -> Host.keyed_size keys)
 
 let select source = fst (select_with_size source)
+
+module List = struct
+  type 'a item = 'a t
+
+  type 'a t = {
+    key_of : 'a -> string;
+    equal : ('a -> 'a -> bool) option;
+    order : 'a item list Signal.t;
+    mutable index : 'a item Host.table;
+  }
+
+  let items t = read_only t.order
+  let check_write t = Scheduler.check_write t.order.node
+  let missing key = invalid_arg ("Yuka.State.List: unknown key " ^ key)
+
+  let find t key =
+    ignore (get t.order);
+    Host.table_get t.index key
+
+  let require t key =
+    match Host.table_get t.index key with Some item -> item | None -> missing key
+
+  let unique index key =
+    if Host.table_has index key then invalid_arg ("Yuka.State.List: duplicate key " ^ key)
+
+  let new_item key_of equal key value = Signal.make ?equal ~key:(key, key_of) value
+
+  let build key_of item_for values =
+    let index = Host.table () in
+    let items =
+      List.map
+        (fun value ->
+          let key = key_of value in
+          unique index key;
+          let item = item_for key value in
+          Host.table_set index key item;
+          item)
+        values
+    in
+    (index, items)
+
+  let make ?equal ~key values =
+    let index, items = build key (new_item key equal) values in
+    { key_of = key; equal; order = make ~equal:(List.equal ( == )) items; index }
+
+  let place before row rows =
+    match before with
+    | None -> rows @ [ row ]
+    | Some key ->
+        let rec go prev = function
+          | [] -> missing key
+          | r :: _ as rest when Signal.item_key r = key -> List.rev_append prev (row :: rest)
+          | r :: rest -> go (r :: prev) rest
+        in
+        go [] rows
+
+  let insert ?before t value =
+    check_write t;
+    let key = t.key_of value in
+    unique t.index key;
+    let row = new_item t.key_of t.equal key value in
+    let next = place before row t.order.value in
+    Host.table_set t.index key row;
+    Signal.set t.order next
+
+  let without t row = List.filter (fun r -> r != row) t.order.value
+
+  let remove t key =
+    check_write t;
+    let next = without t (require t key) in
+    Host.table_delete t.index key;
+    Signal.set t.order next
+
+  let move_before t key ~before =
+    check_write t;
+    let row = require t key in
+    if key <> before then Signal.set t.order (place (Some before) row (without t row))
+
+  let reset t values =
+    check_write t;
+    let old = t.index in
+    let retain key value =
+      match Host.table_get old key with Some item -> item | None -> new_item t.key_of t.equal key value
+    in
+    let index, items = build t.key_of retain values in
+    Scheduler.batch (fun () ->
+        t.index <- index;
+        Signal.set t.order items;
+        List.iter2 (fun item value -> if Host.table_has old (Signal.item_key item) then Signal.set item value) items values)
+end
 
 let on_change ?equal (state : (_, _) signal) f =
   let prev = ref (Signal.peek state) and first = ref true in

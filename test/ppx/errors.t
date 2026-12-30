@@ -1112,26 +1112,26 @@ A prop reads one time also when the tag is in a hole:
   Error: Yuka: a prop reads one time; pass the State (<Label text=name />), or use State.peek.
   [1]
 
-A State.get at the top of a Yuka.each row function (form E), also in a hole:
+A State.get at the top of a Yuka.each or Yuka.each_array row function (form E), also in a hole:
 
   $ cat > re1.mlx <<'Y'
-  > let make ~rows ~sel () =
+  > let make ~rows () =
   >   <ul>
-  >     (Yuka.each ~key:(fun item -> item.id) (fun () -> Yuka.State.get rows) (fun item ->
-  >        let on = Yuka.State.get sel = item.id in
-  >        <li class_=(if on then "on" else "")>(Yuka.text item.title)</li>))
+  >     (Yuka.each rows (fun row ->
+  >        let on = Yuka.State.get row in
+  >        <li class_=(if on then "on" else "")>"item"</li>))
   >   </ul>
   > Y
   $ run re1
   File "re1.mlx", line 4, characters 16-34:
-  4 |        let on = Yuka.State.get sel = item.id in
+  4 |        let on = Yuka.State.get row in
                       ^^^^^^^^^^^^^^^^^^
   Error: Yuka: this State.get runs one time and never updates. Read it in the row markup, a memo or an effect, or use State.peek.
   [1]
   $ cat > re2.mlx <<'Y'
   > let view rows sel =
   >   Yuka.hole (fun () ->
-  >     Yuka.each ~key:(fun item -> item.id) rows (fun item ->
+  >     Yuka.each_array ~key:(fun item -> item.id) rows (fun item ->
   >       <Row selected=(Yuka.State.get sel = item.id) />))
   > Y
   $ run re2
@@ -1158,7 +1158,7 @@ Reads that run again, run later, or run one time at the top level compile:
   >     (Yuka.hole (fun () -> Yuka.text (local ())))
   >     (label ())
   >     <Label text=name on_pick=(fun () -> Yuka.State.get sel) />
-  >     (Yuka.each ~key:(fun item -> item.id) (fun () -> Yuka.State.get rows) (fun item ->
+  >     (Yuka.each_array ~key:(fun item -> item.id) (fun () -> Yuka.State.get rows) (fun item ->
   >        <li class_=(if Yuka.State.get sel = item.id then "on" else "")>(Yuka.text item.title)</li>))
   >     <Yuka.Await async=(Remote.async result) loading=(Yuka.text "...")>(fun v -> Yuka.text (v ^ Yuka.State.get name))</Yuka.Await>
   >   </div>

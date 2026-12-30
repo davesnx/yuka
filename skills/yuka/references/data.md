@@ -630,5 +630,5 @@ fallback in their place:
 `Await` or `Show`. On the server, `error` is `"server error"` and the
 exception goes to the server log.
 
-To show a list that changes, with rows that keep their DOM nodes, use
-`Yuka.each`; see [State](state.md#keyed-lists).
+Use `Yuka.each` for a `State.List` or `Yuka.each_array` for array snapshots.
+See [Keyed lists](state.md#keyed-lists).

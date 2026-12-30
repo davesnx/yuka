@@ -256,7 +256,7 @@ let[@client] make ~(initial : Pattern.settings) ~(defaults : Pattern.settings) (
         labels=(fun () -> Yuka.State.get labels)
         padding=(fun () -> (Yuka.State.get layout).padding)
         rotation=(fun () -> Yuka.State.get rotation)
-        art=(Yuka.each ~key:(fun (s : Pattern.shape) -> Int.to_string s.index)
+        art=(Yuka.each_array ~key:(fun (s : Pattern.shape) -> Int.to_string s.index)
                ~equal:(fun (a : Pattern.shape) b -> String.equal a.d b.d && a.paint = b.paint)
                (fun () -> Yuka.State.get shapes)
                Poster.shape) />

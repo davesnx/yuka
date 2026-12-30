@@ -32,7 +32,7 @@ let page input () : server element =
           let risky = State.memo (fun () -> if fails input then failwith "bad input" else State.get count) in
           element "i" [] [ int (State.get risky) ])
         ();
-      server (element "ul" [] [ each ~key:Fun.id (fun () -> Array.of_list (State.get items)) (fun w -> element "li" [] [ text w ]) ]);
+      server (element "ul" [] [ each_array ~key:Fun.id (fun () -> Array.of_list (State.get items)) (fun w -> element "li" [] [ text w ]) ]);
     ]
 
 let expected_html input =

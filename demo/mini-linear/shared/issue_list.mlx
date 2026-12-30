@@ -188,7 +188,7 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
   let group ((status, items) : Issue.status * Issue.t list) : Yuka.client Yuka.element =
     <section class_="group">
       <Views.Group_header status count=(List.length items) />
-      (Yuka.each ~key:(fun (issue : Issue.t) -> issue.id) (fun () -> Array.of_list items) row)
+      (Yuka.each_array ~key:(fun (issue : Issue.t) -> issue.id) (fun () -> Array.of_list items) row)
     </section>
   in
   <div class_="issues">
@@ -206,7 +206,7 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
       (if Yuka.State.get has_labels then
          <div class_=Css.bar>
            <div class_="chips">
-             (Yuka.each ~equal:( = ) ~key:(fun (count : Queries.label_count) -> count.label)
+             (Yuka.each_array ~equal:( = ) ~key:(fun (count : Queries.label_count) -> count.label)
                 (fun () -> Array.of_list (Yuka.State.get arranged)) chip)
            </div>
            <button id="labels-button" class_=Css.more type_=`button popovertarget="labels-menu" aria_haspopup=`menu
@@ -223,7 +223,7 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
            </button>
            (if Yuka.State.get menu_rendered then
               <div id="labels-menu" popover=`auto role=`menu aria_label="Labels" class_=Css.menu on_keydown=menu_key>
-                (Yuka.each ~equal:( = ) ~key:(fun (count : Queries.label_count) -> count.label)
+                (Yuka.each_array ~equal:( = ) ~key:(fun (count : Queries.label_count) -> count.label)
                    (fun () -> Array.of_list (Yuka.State.get label_counts)) menu_item)
               </div>
             else Yuka.empty)
@@ -238,7 +238,7 @@ let[@client] make ~(workspace : Model.Workspace.t) ~(title : string) ~(view : Qu
          </div>
      | None -> Yuka.empty)
     <div class_="list">
-      (Yuka.each ~equal:( = ) ~key:(fun (status, _) -> Issue.status_slug status) (fun () -> Array.of_list (Yuka.State.get groups)) group)
+      (Yuka.each_array ~equal:( = ) ~key:(fun (status, _) -> Issue.status_slug status) (fun () -> Array.of_list (Yuka.State.get groups)) group)
     </div>
     <Yuka.Show status=(fun () -> Yuka.State.get loaded)
       loading=(<p class_="list-empty">"Loading issues..."</p>)
