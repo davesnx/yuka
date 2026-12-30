@@ -82,16 +82,23 @@ module Adapter = struct
   let upgrade _request run =
     (* Calling Dream.close_websocket after the connection is gone spins at
        100% CPU: https://github.com/camlworks/dream/issues/467. [run] closes
-       only a live connection: never after [receive] gave [None], and not
-       after a timeout (4408) or a failed send or receive (1011), when the
-       client is likely gone. *)
+       only a live connection: not after a timeout (4408) or a failed send or
+       receive (1011), when the client is likely gone. When [receive] gives
+       [None], Dream 1.0.0 has marked an end of the input as closed, so
+       close_websocket writes nothing; after a close frame it sends the
+       answer that RFC 6455 section 5.5.1 asks for. *)
     to_async
       (Dream.websocket ~close:false (fun ws ->
+           let receive () =
+             Lwt.bind (Dream.receive ws) (function
+               | None -> Lwt.map (fun () -> None) (Dream.close_websocket ws)
+               | message -> Lwt.return message)
+           in
            to_lwt
              (run
                 (Yuka.Server.Live.connection
                    ~send:(fun text -> to_async (Dream.send ws text))
-                   ~receive:(fun () -> to_async (Dream.receive ws))
+                   ~receive:(fun () -> to_async (receive ()))
                    ~close:(fun code ->
                      if code = 4408 || code = 1011 then Yuka.Async.return ()
                      else to_async (Dream.close_websocket ~code ws))))))

@@ -256,6 +256,103 @@ let client_leaves_during_a_stream () =
         | _, Unix.WEXITED n -> Printf.sprintf "exited %d" n
         | _, Unix.WSTOPPED n -> Printf.sprintf "stopped %d" n)
 
+let read_until s ~deadline stop =
+  let open Lwt.Syntax in
+  let buffer = Buffer.create 1024 and chunk = Bytes.create 4096 in
+  let rec go () =
+    if stop (Buffer.contents buffer) then Lwt.return_some (Buffer.contents buffer)
+    else
+      let left = deadline -. Unix.gettimeofday () in
+      if left <= 0. then Lwt.return_none
+      else
+        Lwt.catch
+          (fun () ->
+            let* n = Lwt_unix.with_timeout left (fun () -> Lwt_unix.read s chunk 0 (Bytes.length chunk)) in
+            if n = 0 then Lwt.return_none
+            else begin
+              Buffer.add_subbytes buffer chunk 0 n;
+              go ()
+            end)
+          (function Lwt_unix.Timeout -> Lwt.return_none | e -> Lwt.reraise e)
+  in
+  go ()
+
+let between text ~after ~until =
+  let n = String.length after in
+  let rec find i = if String.sub text i n = after then i + n else find (i + 1) in
+  let start = find 0 in
+  String.sub text start (String.index_from text start until - start)
+
+let masked opcode payload =
+  let n = String.length payload in
+  let mask = "\x01\x02\x03\x04" in
+  String.make 1 (Char.chr (0x80 lor opcode))
+  ^ (if n < 126 then String.make 1 (Char.chr (0x80 lor n))
+     else "\xfe" ^ String.make 1 (Char.chr (n lsr 8)) ^ String.make 1 (Char.chr (n land 0xff)))
+  ^ mask
+  ^ String.mapi (fun i c -> Char.chr (Char.code c lxor Char.code mask.[i land 3])) payload
+
+let frames text =
+  let rec go i acc =
+    if i + 2 > String.length text then List.rev acc
+    else
+      let n = Char.code text.[i + 1] land 0x7f in
+      let at, len = if n = 126 then (i + 4, (Char.code text.[i + 2] lsl 8) lor Char.code text.[i + 3]) else (i + 2, n) in
+      if at + len > String.length text then List.rev acc
+      else go (at + len) ((Char.code text.[i] land 0x0f, String.sub text at len) :: acc)
+  in
+  go 0 []
+
+let send s text = Lwt.map ignore (Lwt_unix.write_string s text 0 (String.length text))
+
+let live_close_answer () =
+  let open Lwt.Syntax in
+  let port = free_port () in
+  let stop, stopped = Lwt.wait () in
+  let server = Dream.serve ~stop ~interface:"127.0.0.1" ~port (Dream.memory_sessions () (Yuka_dream.handler config Yuka_routes.app)) in
+  let rec connect tries =
+    let s = Lwt_unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Lwt.catch
+      (fun () -> Lwt.map (fun () -> s) (Lwt_unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, port))))
+      (function
+        | Unix.Unix_error (Unix.ECONNREFUSED, _, _) when tries > 0 ->
+            let* () = Lwt_unix.close s in
+            let* () = Lwt_unix.sleep 0.05 in
+            connect (tries - 1)
+        | e -> Lwt.reraise e)
+  in
+  let client =
+    let headers = Printf.sprintf "Host: 127.0.0.1:%d\r\nOrigin: http://127.0.0.1:%d\r\n" port port in
+    let deadline () = Unix.gettimeofday () +. 5. in
+    let* s = connect 100 in
+    let* () = send s ("GET /_yuka/csrf HTTP/1.1\r\n" ^ headers ^ "Connection: close\r\n\r\n") in
+    let* answer = read_until s ~deadline:(deadline ()) (fun t -> contains t "\"}") in
+    let* () = Lwt_unix.close s in
+    let answer = Option.get answer in
+    let cookie = between answer ~after:"dream.session=" ~until:';' in
+    let token = between answer ~after:{|{"csrf":"|} ~until:'"' in
+    let* s = connect 100 in
+    let* () =
+      send s
+        ("GET /_yuka/live HTTP/1.1\r\n" ^ headers
+       ^ "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nCookie: dream.session="
+       ^ cookie ^ "\r\n\r\n")
+    in
+    let* head = read_until s ~deadline:(deadline ()) (fun t -> contains t "\r\n\r\n") in
+    check_true "101" (contains (Option.get head) "101");
+    let* () = send s (masked 1 (Printf.sprintf {|{"t":"hello","v":1,"csrf":"%s"}|} token)) in
+    let* hello = read_until s ~deadline:(deadline ()) (fun t -> contains t {|"t":"hello"|}) in
+    check_true "hello" (Option.is_some hello);
+    let* () = send s (masked 8 "\x03\xe8") in
+    let* close = read_until s ~deadline:(deadline ()) (fun t -> List.exists (fun (op, _) -> op = 8) (frames t)) in
+    let* () = Lwt_unix.close s in
+    Lwt.wakeup_later stopped ();
+    Lwt.return (Option.map (fun t -> List.assoc 8 (frames t)) close)
+  in
+  Lwt.async (fun () -> server);
+  let close = Lwt_main.run client in
+  Alcotest.(check (option string)) "the server answers the close frame with 1000" (Some "\x03\xe8") close
+
 let () =
   Alcotest.run "yuka-dream"
     [
@@ -271,5 +368,9 @@ let () =
       ("body", [ Alcotest.test_case "the body limit" `Quick body_limit ]);
       ("log", [ Alcotest.test_case "Console reaches the Dream log" `Quick dream_log ]);
       ("session", [ Alcotest.test_case "no session middleware" `Quick no_sessions ]);
-      ("serve", [ Alcotest.test_case "a client that leaves during a streamed answer" `Quick client_leaves_during_a_stream ]);
+      ( "serve",
+        [
+          Alcotest.test_case "a client that leaves during a streamed answer" `Quick client_leaves_during_a_stream;
+          Alcotest.test_case "a live socket answers the client's close frame" `Quick live_close_answer;
+        ] );
     ]

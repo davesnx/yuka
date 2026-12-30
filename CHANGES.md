@@ -194,6 +194,7 @@ First release on opam.
 
 ### yuka-dream
 
+- Fix: a live socket answers the close frame of the client (RFC 6455 section 5.5.1). Before, the server kept the socket open until the client dropped the TCP connection, and such sockets still counted toward `max_sockets_per_session`, so a session that opened and closed sockets fast got 1013 (#32, @davesnx)
 - Fix: `Yuka_dream.handler` sets `SIGPIPE` to be ignored on Unix, as `Dream.run` does. Before, a server that ran the handler with `Dream.serve` stopped with no message when a client closed its connection during a streamed answer (the demo with `--second-node` stopped in about 1 of 4 `make e2e` runs) (@davesnx)
 - Breaking: `Yuka_dream.tree_digest` is gone; use `Yuka.Server.tree_digest` (#29, @davesnx)
 - Breaking: `Yuka_dream.prerender` gives `(unit, string) result Lwt.t`: `Error` with a message that names the directory, and nothing written, when `out` is inside a served directory, in place of `Invalid_argument` (#29, @davesnx)
