@@ -618,7 +618,20 @@ let on_popstate _ =
       ~dir ~push:false ~replace:false
       ~restore:(Some (fun () -> y)) ~refresh:false (Web.current_url ())
 
-let on_pagehide _ = if Option.is_none (showing ()) then Web.scroll_restoration "auto"
+(* The position of an overlay entry is the scroll of the page under it, so a reload of the
+   overlay URL, which shows its full page, must not get it: it stays in memory for a return from
+   the back/forward cache, and is left out of [sessionStorage]. *)
+let on_pagehide _ =
+  let t = scrolls () in
+  match showing () with
+  | None ->
+      Web.store_scrolls t;
+      Web.scroll_restoration "auto"
+  | Some _ ->
+      let y = Web.table_get t !shown_key in
+      Web.table_delete t !shown_key;
+      Web.store_scrolls t;
+      Option.iter (Web.table_set t !shown_key) y
 
 let handle e =
   match Navigation_web.event_type e with

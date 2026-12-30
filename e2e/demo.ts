@@ -747,6 +747,27 @@ await step("3m. scroll positions survive a reload and a cross-document Back", as
   check("3m.2 Back from another origin (no bfcache) restores the position", back.fresh && y2 > 0 && y2 !== y1 && Math.abs(back.y - y2) <= 2 && new URL(pg.url()).pathname === "/", `before=${y2} after=${JSON.stringify(back)}`);
   const stored = await pg.evaluate(() => JSON.parse(sessionStorage.getItem("yuka-scroll") ?? "[]") as [string, number][]);
   check("3m.3 the stored table keeps at most 100 entries and the last one shown", stored.length === 100 && stored[stored.length - 1][0] === key && Math.abs(stored[stored.length - 1][1] - y2) <= 2, `${stored.length} last=${JSON.stringify(stored[stored.length - 1])} key=${key}`);
+  await islandsStarted(pg);
+  const y3 = await scrollTo(400);
+  await pg.locator('.nav-link[href="/settings"]').click();
+  await pg.waitForSelector("yuka-overlay .overlay-dialog [data-settings]");
+  const overlayKey = await pg.evaluate(() => history.state?.yukaKey);
+  await ctx.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const s = document.createElement("style");
+      s.textContent = "yuka-outlet [data-settings] { min-height: 3000px }";
+      document.head.appendChild(s);
+    });
+  });
+  await pg.reload({ waitUntil: "networkidle" });
+  await pg.waitForSelector("yuka-outlet [data-settings]");
+  await islandsStarted(pg);
+  const overlaid = await pg.evaluate((k) => {
+    const main = document.querySelector(".main")!;
+    const stored = JSON.parse(sessionStorage.getItem("yuka-scroll") ?? "[]") as [string, number][];
+    return { y: Math.round(main.scrollTop), room: main.scrollHeight - main.clientHeight, overlays: document.querySelectorAll("yuka-overlay").length, storedKey: stored.some((e) => e[0] === k) };
+  }, overlayKey);
+  check("3m.8 a reload of an overlay URL opens its full page at the top, not at the scroll of the page under the overlay", y3 > 0 && overlaid.room > y3 && overlaid.overlays === 0 && overlaid.y === 0 && !overlaid.storedKey, `before=${y3} after=${JSON.stringify(overlaid)}`);
   await ctx.close();
 });
 

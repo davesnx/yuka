@@ -194,12 +194,16 @@ let on_popstate e =
    before any script runs, also while a streamed page grows, but not the scroll of an element:
    [start] sets the element that scrolls the outlet. Client navigation sets [manual] again in
    [save_scroll], before each history change it makes. The router keeps [manual] while an
-   overlay is shown, since the window then has the scroll of the page under it. *)
+   overlay is shown, since the window then has the scroll of the page under it, and it stores
+   the positions itself. *)
 let on_pagehide e =
   Web.table_delete (table scroll_table) !shown_key;
   save_scroll ();
-  Web.store_scrolls (table scroll_table);
-  match !router with Some r -> r.handle e | None -> Web.scroll_restoration "auto"
+  match !router with
+  | Some r -> r.handle e
+  | None ->
+      Web.store_scrolls (table scroll_table);
+      Web.scroll_restoration "auto"
 
 let on_pageshow e = if Web.persisted e then Web.scroll_restoration "manual"
 
