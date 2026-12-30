@@ -1,0 +1,4 @@
+(executables
+ (names ys_ssr ys_hello ys_static dream_hello)
+ (ocamlopt_flags (:standard -g))
+ (libraries ssr_data ssr_view yuka yuka-server ache dream lwt lwt.unix unix))
