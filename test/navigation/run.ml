@@ -1356,7 +1356,7 @@ let lay_view () =
 let pg_view () = element "i" [] [ text (theme_text ()) ]
 let theme_entries = [ runtime_entry ~name:"Lay" (fun _ -> Ok lay_view); runtime_entry ~name:"Pg" (fun _ -> Ok pg_view) ]
 
-let theme_page () =
+let theme_page next =
   Yuka.stop ();
   set_head {|<title>start</title><meta name="yuka-build" content="b1">|};
   set_body
@@ -1368,43 +1368,44 @@ let theme_page () =
                     runtime_island ~name:"Lay" ~props:`Null lay_view;
                     element "yuka-outlet" [ Yuka.attr "data-k" "L0"; Yuka.attr "style" "display:contents" ]
                       [ runtime_island ~name:"Pg" ~props:`Null pg_view ] ]))));
+  let response =
+    match
+      Async.status
+        (Private.settled ~id_prefix:"L0-" ~sleep:(fun _ -> Async.return ()) (fun () ->
+             Context.provide theme_ctx next (fun () -> runtime_island ~name:"Pg" ~props:`Null pg_view)))
+    with
+    | Async.Done html -> html
+    | _ -> failwith "the navigation response did not settle"
+  in
   lay_runs := 0;
-  render ~islands:(runtime_registry theme_entries) ()
+  render ~islands:(runtime_registry theme_entries) ();
+  response
 
-let pg_island ?ctx value =
-  {|<yuka-island data-name="Pg" data-id="L0-i1"|}
-  ^ (match ctx with Some c -> {| data-ctx="|} ^ c ^ {|"|} | None -> "")
-  ^ {| style="display:contents"><i>|} ^ value ^ {|</i></yuka-island>|}
-
-let context_script id value = {|<script type="application/json" data-yuka-context="|} ^ id ^ {|" data-name="t">|} ^ value ^ "</script>"
+let pg_island value = {|<yuka-island data-name="Pg" data-id="L0-i1" style="display:contents"><i>|} ^ value ^ {|</i></yuka-island>|}
 let props id = {|<script type="application/json" data-yuka-props="|} ^ id ^ {|">null</script>|}
 
 let context_navigation finish =
   setup "";
-  theme_page ();
+  let response = theme_page "light" in
   check "server values" "dark dark 1" (attr_text "b" ^ " " ^ attr_text "i" ^ " " ^ ints !lay_runs);
+  check "the printed response lists the id of the first load" "true" (string_of_bool (Cases.contains response {|data-ctx="t=t@0"|}));
   ignore (click "#two" "");
-  resolve_headers 0
-    (pg_island ~ctx:"t=c1" "light" ^ context_script "c1" {|"light"|} ^ props "L0-i1")
-    200
-    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  resolve_headers 0 response 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
   tick (fun () ->
       check "the layout island shows the new value, its component function did not run again" "light 1"
         (attr_text "b" ^ " " ^ ints !lay_runs);
       check "the new island reads the new value" "light" (attr_text "i");
-      check "one script per id in the document" "1" (ints (count_selector {|script[data-yuka-context="c1"]|}));
+      check "one script per id in the document" "1 1"
+        (ints (count_selector {|script[data-yuka-context="t@0"]|}) ^ " " ^ ints (count_selector "script[data-yuka-context]"));
       finish ())
 
 let user_then_navigate server finish =
   setup "";
-  theme_page ();
+  let response = theme_page server in
   ignore (click "#mine" "");
   check "a set in the layout island shows there" "mine" (attr_text "b");
   ignore (click "#two" "");
-  resolve_headers 0
-    (pg_island ~ctx:"t=c1" server ^ context_script "c1" ("\"" ^ server ^ "\"") ^ props "L0-i1")
-    200
-    [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
+  resolve_headers 0 response 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
   tick (fun () -> finish (attr_text "b" ^ " " ^ attr_text "i" ^ " " ^ ints !lay_runs))
 
 let context_same_text finish =
@@ -1617,7 +1618,7 @@ let focus_full_swap finish =
 
 let context_missing finish =
   setup "";
-  theme_page ();
+  ignore (theme_page "dark");
   ignore (click "#two" "");
   resolve_headers 0 (pg_island "none" ^ props "L0-i1") 200 [| ("yuka-outlet", "L0"); ("yuka-build", "b1") |];
   tick (fun () ->

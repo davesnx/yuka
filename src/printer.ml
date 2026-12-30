@@ -144,16 +144,21 @@ open Base
 
   let coded_scope env =
     let rec go acc = function
-      | Scheduler.Bound ((Coded { name; _ } as b), e) ->
-          go (if List.exists (fun (n, _) -> String.equal n name) acc then acc else (name, b) :: acc) e
+      | Scheduler.Bound ((Coded { name; _ } as b), e) -> go ((name, b) :: acc) e
       | Scheduler.Bound (_, e) | Scheduler.Island e -> go acc e
       | Scheduler.Empty | Scheduler.Root _ -> List.rev acc
     in
-    go [] env
+    let rec nearest = function
+      | [] -> []
+      | (name, b) :: rest ->
+          let others = List.filter (fun (n, _) -> not (String.equal n name)) rest in
+          (name, b, List.length rest - List.length others) :: nearest others
+    in
+    nearest (go [] env)
 
   let context_ids s env =
     List.map
-      (fun (name, b) ->
+      (fun (name, b, level) ->
         match List.assq_opt b s.shared with
         | Some id -> (name, id, "")
         | None when s.route_printed && String.equal name route_name ->
@@ -161,7 +166,9 @@ open Base
             (name, "route", "")
         | None ->
             let id =
+              let stable = name ^ "@" ^ string_of_int level in
               if String.equal name route_name then "route"
+              else if not (List.exists (fun (_, id) -> String.equal id stable) s.shared) then stable
               else begin
                 s.contexts <- s.contexts + 1;
                 s.id_prefix ^ "c" ^ string_of_int s.contexts

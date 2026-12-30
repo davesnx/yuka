@@ -61,14 +61,14 @@ let restart () =
 let bad_json () =
   let c =
     Dom_cases.container
-      ({|<yuka-island data-name="Th" data-id="i1" data-ctx="t.label=c1" style="display:contents"><p>none none</p></yuka-island>|}
-      ^ {|<script type="application/json" data-yuka-context="c1" data-name="t.label">"x"</script><script type="application/json" data-yuka-props="i1">null</script>|})
+      ({|<yuka-island data-name="Th" data-id="i1" data-ctx="t.label=t.label@0" style="display:contents"><p>none none</p></yuka-island>|}
+      ^ {|<script type="application/json" data-yuka-context="t.label@0" data-name="t.label">"x"</script><script type="application/json" data-yuka-props="i1">null</script>|})
   in
   Island_cases.capture_errors ();
   Island_cases.start_islands [ entry ];
   check "a value that does not decode: None and one error" "none none" (Dom_cases.texts c "p");
   check "the error names the context and the id" "true"
-    (string_of_bool (Cases.contains (Island_cases.errors ()) "context t.label (c1)"));
+    (string_of_bool (Cases.contains (Island_cases.errors ()) "context t.label (t.label@0)"));
   Island_cases.reset_body ()
 
 let all =

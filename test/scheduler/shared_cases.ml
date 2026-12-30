@@ -29,10 +29,10 @@ let ints = string_of_int
 let two_islands () =
   let html = print (fun () -> Context.provide theme "dark" (fun () -> fragment [ quiet (); quiet () ])) in
   check "two islands under one provider: one script, the same id"
-    ({|<yuka-island data-name="I" data-id="i1" style="display:contents" data-ctx="theme=c1"></yuka-island>|}
-    ^ script "c1" "theme" {|"dark"|}
+    ({|<yuka-island data-name="I" data-id="i1" style="display:contents" data-ctx="theme=theme@0"></yuka-island>|}
+    ^ script "theme@0" "theme" {|"dark"|}
     ^ {|<script type="application/json" data-yuka-props="i1">null</script>|}
-    ^ {|<yuka-island data-name="I" data-id="i2" style="display:contents" data-ctx="theme=c1"></yuka-island>|}
+    ^ {|<yuka-island data-name="I" data-id="i2" style="display:contents" data-ctx="theme=theme@0"></yuka-island>|}
     ^ {|<script type="application/json" data-yuka-props="i2">null</script>|})
     html
 
@@ -46,7 +46,7 @@ let nested () =
                 island ~name:"C" (fun () -> empty) ]))
   in
   check "the inner island reads the inner provider, the others the outer one"
-    "theme=c1 theme=c2 theme=c1"
+    "theme=theme@0 theme=theme@1 theme=theme@0"
     (String.concat " "
        (List.map
           (fun name ->
@@ -57,17 +57,17 @@ let nested () =
           [ "A"; "B"; "C" ]));
   check "two scripts" "2" (ints (count html "data-yuka-context="));
   check "the values" "true"
-    (string_of_bool (Cases.contains html (script "c1" "theme" {|"a"|}) && Cases.contains html (script "c2" "theme" {|"b"|})))
+    (string_of_bool (Cases.contains html (script "theme@0" "theme" {|"a"|}) && Cases.contains html (script "theme@1" "theme" {|"b"|})))
 
 let rebind () =
   let html =
     print (fun () ->
         Context.provide theme "a" (fun () -> Context.provide user 7 (fun () -> Context.provide theme "b" quiet)))
   in
-  check "the nearest provider per name, nearest first" "true" (string_of_bool (Cases.contains html {|data-ctx="theme=c1 user=c2"|}));
+  check "the nearest provider per name, nearest first" "true" (string_of_bool (Cases.contains html {|data-ctx="theme=theme@1 user=user@0"|}));
   check "the hidden provider is not written" "false" (string_of_bool (Cases.contains html {|"a"|}));
   check "two scripts" "true"
-    (string_of_bool (Cases.contains html (script "c1" "theme" {|"b"|} ^ script "c2" "user" "7")))
+    (string_of_bool (Cases.contains html (script "theme@1" "theme" {|"b"|} ^ script "user@0" "user" "7")))
 
 let no_codec () =
   let html = print (fun () -> Context.provide plain 1 (fun () -> island (fun () -> text (match Context.get plain with Some n -> ints n | None -> "none")))) in
@@ -111,12 +111,12 @@ let streamed () =
       resolve ();
       let second = second () and first = first () in
       check "a fill under a provider of the shell: no second copy" "0" (ints (count first "data-yuka-context="));
-      check "its island lists the shell's id" "true" (string_of_bool (Cases.contains first {|data-ctx="theme=c1"|}));
+      check "its island lists the shell's id" "true" (string_of_bool (Cases.contains first {|data-ctx="theme=theme@0"|}));
       check "a provider whose first island is in a fill: the script is in the fill, before the props" "true"
         (string_of_bool
-           (Cases.contains second {|data-ctx="user=c2 theme=c1"|}
-           && index second (script "c2" "user" "3") >= 0
-           && index second (script "c2" "user" "3") < index second "data-yuka-props"))
+           (Cases.contains second {|data-ctx="user=user@0 theme=theme@0"|}
+           && index second (script "user@0" "user" "3") >= 0
+           && index second (script "user@0" "user" "3") < index second "data-yuka-props"))
   | l -> raise (Cases.Failed ("pending awaits: " ^ ints (List.length l)))
 
 let catch () =
@@ -131,7 +131,7 @@ let catch () =
                 quiet () ]))
   in
   check "an island in a failed Catch leaves no script; the next island writes it with the same id" "1 true"
-    (ints (count html "data-yuka-context=") ^ " " ^ string_of_bool (Cases.contains html (script "c1" "theme" {|"dark"|})))
+    (ints (count html "data-yuka-context=") ^ " " ^ string_of_bool (Cases.contains html (script "theme@0" "theme" {|"dark"|})))
 
 let escaped () =
   let html = print (fun () -> Context.provide theme "</script><!--\xe2\x80\xa8" (fun () -> quiet ())) in
@@ -147,7 +147,7 @@ let slot () =
                     runtime_slot (Some (island ~name:"Inner" (fun () -> empty)))))))
   in
   check "an island in slot content has the page scope" "true"
-    (string_of_bool (Cases.contains html (script "c1" "theme" {|"page"|}) && count html {|data-ctx="theme=c1"|} = 2))
+    (string_of_bool (Cases.contains html (script "theme@0" "theme" {|"page"|}) && count html {|data-ctx="theme=theme@0"|} = 2))
 
 let names () =
   let refused name =
@@ -173,7 +173,7 @@ let state_codec () =
                 read := show st;
                 empty)))
   in
-  check "a codec context: the script holds the current value" "true" (string_of_bool (Cases.contains html (script "c1" "st" {|"vw"|})));
+  check "a codec context: the script holds the current value" "true" (string_of_bool (Cases.contains html (script "st@0" "st" {|"vw"|})));
   check "the island reads the current value" "vw" !read
 
 let current_value () =
@@ -184,7 +184,7 @@ let current_value () =
             quiet ()))
   in
   check "the script has the value of the provide when the island prints" "true"
-    (string_of_bool (Cases.contains html (script "c1" "theme" {|"b"|})))
+    (string_of_bool (Cases.contains html (script "theme@0" "theme" {|"b"|})))
 
 let all =
   [

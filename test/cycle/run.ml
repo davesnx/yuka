@@ -2283,6 +2283,67 @@ let layout_values =
         check_true "warned" (List.exists (fun m -> contains m "yuka-outlet") !logged) );
   ]
 
+let page_context_ids =
+  let el = App.el and text = App.text in
+  let ctx : string Yuka.Context.t = Yuka.Context.make ~name:"theme" ~codec:Yuka.Codec.string () in
+  let island name = Yuka.runtime_island ~name ~props:`Null (fun () -> text (Option.value (Yuka.Context.get ctx) ~default:"none")) in
+  let provide value children = Yuka.Context.provide ctx value (fun () -> children) in
+  let app body =
+    let layers =
+      [ { Server.Generated.key = "L0"; wrap = (fun c -> provide "dark" (el "div" [ island "Lay"; c ])) };
+        { Server.Generated.key = "L1"; wrap = (fun c -> provide "wide" (el "section" [ c ])) } ]
+    in
+    let page () = Server.page ~title:"Ids" (fun () -> el "main" (body ())) in
+    let rules = Server.Generated.rules ~headers:[] ~prerender:false () in
+    let fallback = { Server.Generated.layers; not_found = Server.Generated.default_not_found; error = Server.Generated.default_error } in
+    Server.Generated.app ~build:"b" ~headers:[] ~prerender:[] ~pages:[ rules ] ~find:Cycle_shared.Routes.find
+      ~resolve:(fun _ _ ->
+        Server.Generated.Page
+          { rules; guards = []; fallback;
+            load = (fun () -> Async.return (Ok { Server.Generated.layers; page = page (); overlay = Some (page ()) })) })
+      ~missing:fallback
+  in
+  let body ?(headers = []) page =
+    match Async.status (Cycle.handler config (app page) (request ~headers "/plain")) with
+    | Async.Done r -> r.body
+    | _ -> Alcotest.fail "no page"
+  in
+  let scripts b =
+    let marker = {|data-yuka-context="|} in
+    let rec go from acc =
+      match String.index_from_opt b from 'd' with
+      | None -> List.rev acc
+      | Some i when i + String.length marker <= String.length b && String.equal (String.sub b i (String.length marker)) marker ->
+          let start = i + String.length marker in
+          let stop = String.index_from b start '"' in
+          let id = String.sub b start (stop - start) in
+          go stop (if String.equal id "route" then acc else id :: acc)
+      | Some i -> go (i + 1) acc
+    in
+    go 0 []
+  in
+  [
+    ( "a page provide of a codec context has the same id on a first load, an outlet navigation and an overlay",
+      fun () ->
+        let page () = [ island "Pg" ] in
+        let first = body page in
+        let navigation = body ~headers:[ ("Yuka-Navigate", "L0 L1") ] page in
+        let overlay = body ~headers:[ ("Yuka-Navigate", "L0 L1"); ("Yuka-Overlay", "1") ] page in
+        Alcotest.(check (list string)) "first load: the layout provide, then the nested one" [ "theme@0"; "theme@1" ] (scripts first);
+        check_true "the layout island lists the outer provide" (contains first {|data-ctx="theme=theme@0 yuka.route=route"|});
+        check_true "the page island lists the nested provide" (contains first {|data-ctx="theme=theme@1 yuka.route=route"|});
+        Alcotest.(check (list string)) "outlet navigation" [ "theme@1" ] (scripts navigation);
+        check_true "the new page island lists the same id" (contains navigation {|data-ctx="theme=theme@1 yuka.route=route"|});
+        Alcotest.(check (list string)) "overlay" [ "theme@1" ] (scripts overlay);
+        check_true "the overlay island lists the same id" (contains overlay {|data-ctx="theme=theme@1 yuka.route=route"|}) );
+    ( "two sibling provides at one level get two ids",
+      fun () ->
+        let siblings () = [ provide "a" (island "A"); provide "b" (island "B") ] in
+        Alcotest.(check (list string)) "first load" [ "theme@0"; "theme@2"; "c1" ] (scripts (body siblings));
+        Alcotest.(check (list string)) "outlet navigation" [ "theme@2"; "L1-c1" ]
+          (scripts (body ~headers:[ ("Yuka-Navigate", "L0 L1") ] siblings)) );
+  ]
+
 let run_request a =
   match Async.status a with
   | Async.Done v -> v
@@ -2621,6 +2682,7 @@ let () =
       ("prefetch", cases prefetch);
       ("speculation", cases speculation);
       ("layout values", cases layout_values);
+      ("page context ids", cases page_context_ids);
       ("request api", cases request_api);
       ("base", cases based);
     ]
