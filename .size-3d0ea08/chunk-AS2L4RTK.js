@@ -1,0 +1,1 @@
+import{a as a,c as r}from"./chunk-U2P6T4J3.js";import{c as s}from"./chunk-HEUOVLXX.js";import{ba as o,e}from"./chunk-HBFRINN5.js";var m=o.query("demo_shared.Queries.labels",s.codec,e(r)),c=a;export{m as a,c as b};

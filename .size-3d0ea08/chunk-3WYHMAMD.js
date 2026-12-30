@@ -1,0 +1,1 @@
+import{g as i}from"./chunk-A3QIVLIN.js";function o(o,n){if(0!==n)return o/n|0;throw new i("Division_by_zero",{MEL_EXN_ID:"Division_by_zero"})}function n(o,n){if(0!==n)return o%n;throw new i("Division_by_zero",{MEL_EXN_ID:"Division_by_zero"})}export{o as a,n as b};
