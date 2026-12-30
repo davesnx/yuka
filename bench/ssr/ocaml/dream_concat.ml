@@ -45,7 +45,28 @@ let render issues =
   add "</ul></main></body></html>";
   Buffer.contents b
 
+let render_e18e entries =
+  let b = Buffer.create 196608 in
+  let add = Buffer.add_string b in
+  add "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Dream</title></head><body><table><tbody>";
+  List.iter
+    (fun e ->
+      add "<tr><td>";
+      escape b e.uuid;
+      add "</td><td>";
+      escape b e.name;
+      add "</td><td><a href=\"/server-side-rendered/";
+      escape b e.uuid;
+      add "\">View \u{2192}</a></td></tr>")
+    entries;
+  add "</tbody></table></body></html>";
+  Buffer.contents b
+
 let () =
   let port, issues = args () in
+  let entries = entries (List.length issues) in
   Dream.run ~interface:"127.0.0.1" ~port
-  @@ Dream.router [ Dream.get "/" (fun _ -> Dream.html (render issues)) ]
+  @@ Dream.router [
+       Dream.get "/" (fun _ -> Dream.html (render issues));
+       Dream.get "/e18e" (fun _ -> Dream.html (render_e18e entries));
+     ]

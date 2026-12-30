@@ -37,7 +37,10 @@ Options of `run.ts`: `--rows`, `--connections`, `--threads`, `--duration`,
 runs every candidate once, so load changes hit all of them; the table gives
 the median, min and max), `--baseline-build-dir <dir>` (adds
 `yuka-page-baseline` and `yuka-stream-baseline` from another build, for
-before/after). Make variables: `SSR_ROWS`, `SSR_CONNECTIONS`. The JSON goes to
+before/after), `--page e18e` (the load page of frameworks.e18e.dev: a table
+of N rows of two UUIDs and a `View →` link, against `node/baseline.js`, a
+copy of their baseline server, with and without its zero-delay timer; use
+`--rows 1000`). Make variables: `SSR_ROWS`, `SSR_CONNECTIONS`. The JSON goes to
 `$(BUILD_DIR)/bench-ssr/result.json`, with each round and the load average
 at its end.
 

@@ -35,4 +35,32 @@ const Page = (props) => (
   </html>
 );
 
-serve((issues) => "<!DOCTYPE html>" + renderToString(() => <Page issues={issues} />));
+const Table = (props) => (
+  <html>
+    <head>
+      <meta charset="utf-8" />
+      <title>Solid</title>
+    </head>
+    <body>
+      <table>
+        <tbody>
+          <For each={props.entries}>
+            {(e) => (
+              <tr>
+                <td>{e.id}</td>
+                <td>{e.name}</td>
+                <td>
+                  <a href={`/server-side-rendered/${e.id}`}>View →</a>
+                </td>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+    </body>
+  </html>
+);
+
+serve((issues) => "<!DOCTYPE html>" + renderToString(() => <Page issues={issues} />), {
+  "/e18e": (entries) => "<!DOCTYPE html>" + renderToString(() => <Table entries={entries} />),
+});

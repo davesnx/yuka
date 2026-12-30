@@ -27,18 +27,32 @@ let document ~title ~styles view =
   ^ String.concat "" (List.map (fun s -> "<link rel=\"stylesheet\" href=\"" ^ s ^ "\">") styles)
   ^ "</head><body>" ^ Yuka.Server.to_string view ^ "</body></html>"
 
-let stream_app issues : Dream.request Yuka.Server.app =
+let app ~path ~title view : Dream.request Yuka.Server.app =
   let open Yuka.Server.Generated in
   let fallback : fallback = { layers = []; not_found = default_not_found; error = default_error } in
   let rules = rules ~headers:[] ~prerender:false () in
-  let plan : plan = { layers = []; page = Yuka.Server.page ~title:"Issues" (view issues) } in
+  let plan : plan = { layers = []; page = Yuka.Server.page ~title view } in
   app ~build:"ssr" ~headers:[] ~prerender:[]
     ~find:(fun meth segments _ ->
       match (meth, segments) with
-      | (`GET | `HEAD), [ "stream" ] -> Yuka.Router.Found ()
-      | _, [ "stream" ] -> Yuka.Router.Wrong_method [ `GET ]
+      | (`GET | `HEAD), [ p ] when p = path -> Yuka.Router.Found ()
+      | _, [ p ] when p = path -> Yuka.Router.Wrong_method [ `GET ]
       | _ -> Yuka.Router.Missing)
     ~resolve:(fun _ () ->
       Page { rules; guards = []; fallback; load = (fun () -> Yuka.Async.return (Ok plan)) })
     ~missing:fallback
 
+let stream_app issues = app ~path:"stream" ~title:"Issues" (view issues)
+
+
+module Entry = struct
+  let make ~entry:e () : Yuka.server Yuka.element =
+    <tr>
+      <td>(Yuka.text e.uuid)</td>
+      <td>(Yuka.text e.name)</td>
+      <td><a href=("/server-side-rendered/" ^ e.uuid)>"View →"</a></td>
+    </tr>
+end
+
+let table entries () : Yuka.server Yuka.element =
+  <table><tbody>(Yuka.fragment (List.map (fun entry -> <Entry entry />) entries))</tbody></table>
