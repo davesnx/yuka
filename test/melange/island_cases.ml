@@ -131,6 +131,19 @@ let broken_islands () =
   check "bad json" "true" (has "yuka island i3 (Counter): bad props JSON");
   check "html kept" "x,y,z" (spans c)
 
+let hydration_mismatch () =
+  reset_body ();
+  let c =
+    D.container
+      {|<yuka-island data-name="Counter" data-id="i1"><div><p>5</p><button>+</button></div></yuka-island><script type="application/json" data-yuka-props="i1">5</script>|}
+  in
+  capture_errors ();
+  start_islands [ counter_entry ];
+  check "logged"
+    "yuka hydration mismatch in island Counter at div: expected <span>, found <p>"
+    (errors ());
+  check "client span created" "5" (spans c)
+
 let start_twice () =
   let c = setup_page (page [ counter_island 0 ]) in
   start_islands [ counter_entry ];
@@ -1155,5 +1168,6 @@ let all =
     ("islands start in document order", islands_start_in_document_order);
     ("island unknown name", unknown_island);
     ("island broken props", broken_islands);
+    ("island hydration mismatch logged", hydration_mismatch);
     ("island start twice", start_twice);
   ]

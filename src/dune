@@ -4,3 +4,17 @@
  (modes native melange)
  (virtual_modules web)
  (default_implementation yuka.native))
+
+(rule
+ (target dev.ml)
+ (enabled_if
+  (<> %{profile} release))
+ (action
+  (write-file %{target} "let enabled = true\nlet log = Mismatch.log\n")))
+
+(rule
+ (target dev.ml)
+ (enabled_if
+  (= %{profile} release))
+ (action
+  (write-file %{target} "let enabled = false\nlet[@inline] log _ _ _ = ()\n")))

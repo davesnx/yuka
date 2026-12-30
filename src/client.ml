@@ -54,6 +54,8 @@ let comment_where pos matches data =
   match take pos 8 (fun n -> matches (Web.data n)) with
   | Some n -> n
   | None ->
+      if Dev.enabled then
+        if pos.adopt then Dev.log pos.parent pos.cur ("<!--" ^ data ^ "-->");
       let n = Web.create_comment pos.ctx.doc data in
       insert pos.parent n pos.cur;
       n
@@ -90,6 +92,8 @@ let mount_slot pos slot =
       dom := List.rev !nodes;
       ignore (comment pos "]")
   | None ->
+      if Dev.enabled then
+        if pos.adopt then Dev.log pos.parent pos.cur "<!--[$-->";
       let start = Web.create_comment pos.ctx.doc "[$" in
       insert pos.parent start pos.cur;
       List.iter (fun n -> insert pos.parent (Obj.obj n) pos.cur) !dom;
@@ -101,6 +105,9 @@ let text pos s =
       if Web.data n <> s then Web.set_data n s;
       n
   | None ->
+      if Dev.enabled then
+        if pos.adopt && s <> "" then
+          Dev.log pos.parent pos.cur ("text \"" ^ s ^ "\"");
       let n = Web.create_text pos.ctx.doc s in
       insert pos.parent n pos.cur;
       n
@@ -308,6 +315,9 @@ let rec mount_node pos last n =
       last := false;
       let svg = pos.svg || tag = "svg" in
       let adopted = take pos 1 (fun n -> Web.local_name n = tag) in
+      if Dev.enabled then
+        if pos.adopt && Option.is_none adopted then
+          Dev.log pos.parent pos.cur ("<" ^ tag ^ ">");
       let el =
         match adopted with
         | Some el -> el
