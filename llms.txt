@@ -7,6 +7,7 @@ Yuka is experimental and its API changes. Read the page for the task before you 
 ## Docs
 
 - [Data](https://raw.githubusercontent.com/davesnx/yuka/main/docs/data.md)
+- [Effects](https://raw.githubusercontent.com/davesnx/yuka/main/docs/effects.md)
 - [Getting started](https://raw.githubusercontent.com/davesnx/yuka/main/docs/getting-started.md)
 - [Messages in more than one language](https://raw.githubusercontent.com/davesnx/yuka/main/docs/i18n.md)
 - [Islands](https://raw.githubusercontent.com/davesnx/yuka/main/docs/islands.md)

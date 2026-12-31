@@ -556,6 +556,8 @@ Yuka.Server.Action.implement User_popup.stats (fun _request { workspace; user } 
 - `Yuka.Remote.optimistic` shows a change at once and removes it when
   the action fails. When the action succeeds, the change stays, also when
   a navigation sent before that brings an older answer.
+- To use an answer outside Yuka, or to refetch on an event of the browser,
+  see [Effects and Remote](effects.md#effects-and-remote).
 
 ## Show a status
 

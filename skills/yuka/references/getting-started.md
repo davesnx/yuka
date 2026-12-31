@@ -719,7 +719,8 @@ in one file, write `[@@@warning "-22"]` at its top.
 - [`router.md`](router.md): routes, params, loaders, guards and links.
 - [`islands.md`](islands.md): `<Yuka.Client>`, props, start strategies and
   children.
-- [`state.md`](state.md): State, memos, effects and when updates run.
+- [`state.md`](state.md): State, memos and when updates run.
+- [`effects.md`](effects.md): effects, their cleanup and their timing.
 - [`data.md`](data.md): actions, forms, remote data, live data, `Await`
   and `Catch`.
 - [`i18n.md`](i18n.md): typed messages for each locale with `yuka i18n`.
