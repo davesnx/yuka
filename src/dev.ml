@@ -15,3 +15,7 @@ let state _ _ = ()
 let owners _ = ()
 let keep _ _ = ()
 let on_swap _ = ()
+
+type error = unit
+let ownerless_effect () = ()
+let warn_ownerless () = ()

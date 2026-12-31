@@ -191,7 +191,7 @@ let with_body b f =
       raise e
 
 let untrack f = if Dev.on then with_body true (fun () -> with_listener None f) else with_listener None f
-let quiet f = with_body false (fun () -> with_listener None f)
+let quiet f = if Dev.on then with_body false (fun () -> with_listener None f) else with_listener None f
 let untracked () = !body && !(listener ()) == None
 
 let set_level n =

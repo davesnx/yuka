@@ -7,6 +7,8 @@ First release on opam.
 ### yuka
 
 - `<Yuka.Deferred> children </Yuka.Deferred>` makes a part of the page update after the next paint. A hole or an effect made in the children does not run again in the batch of the write: it waits for the paint, as a `State.deferred` does, and then all of them run in one batch with the latest values. The children mount at once, and a write in them is not late. The slow update is not shorter. On the server the HTML is the same as without it.
+- Fix: the `~cleanup` of an effect is not tracked. Before, a `State.get` in it made the effect, or the effect, hole or memo that disposed it, run again when that State changed
+- A dev build writes a console warning, with a stack, for an effect created in an event handler or a `Yuka.batch` with no owner, when the effect reads a State or has a `~cleanup`: such an effect never stops
 - An island with `` start=`Idle `` starts 2 seconds after the page opens when the browser is never idle. On a slow device it could wait with no end.
 - In a batch, a read through a chain of `Yuka.State.select` gives the new answer. It could give the old one until the end of the batch.
 - Less work for State and lists: repeated writes to a State in a batch go through its readers one time, a read of a memo visits each pending selector one time, and `Yuka.each` asks the key of each item one time when it mounts.
