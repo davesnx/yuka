@@ -205,8 +205,14 @@ let deferred_cases =
            let d = Yuka.State.deferred source in
            Yuka.element "b" [] [ Yuka.int (Yuka.State.get d) ]))
   in
+  let boundary () =
+    check string "the html of the children" "<b>3</b>"
+      (Server.to_string (fun () ->
+           Yuka.Deferred.make ~children:(fun () -> Yuka.element "b" [] [ Yuka.int 3 ]) ()))
+  in
   [ test_case "follows the source at once" `Quick follows;
-    test_case "a server render prints the value of the source" `Quick server ]
+    test_case "a server render prints the value of the source" `Quick server;
+    test_case "a server render prints the children of Deferred" `Quick boundary ]
 
 type counter_action = Increment | Reset of int
 

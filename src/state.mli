@@ -155,6 +155,9 @@ val untrack : (unit -> 'a) -> 'a
 
 (**/**)
 
+val after_paint : (unit -> unit) -> unit
+val after_paint_running : bool ref
+
 val runtime_untrack : (unit -> 'a) -> 'a
 (** {!untrack} for a component tag inside a hole. In a dev build, a {!get}
     in the body of that component writes a console error. *)

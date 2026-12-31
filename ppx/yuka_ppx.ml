@@ -49,7 +49,7 @@ let read_error ~loc = function
         "Yuka: a prop reads one time; pass the State (<Label text=name />), or use State.peek."
 
 let hidden = ""
-let yuka_modules = [ "Await"; "Catch"; "Client"; "Context"; "Form"; "Pending"; "Show"; "Status" ]
+let yuka_modules = [ "Await"; "Catch"; "Client"; "Context"; "Deferred"; "Form"; "Pending"; "Show"; "Status" ]
 
 let scoped f =
   let saved_bound = !bound and saved_scope = !scope in
@@ -190,7 +190,7 @@ let check_open ~loc kind (o : open_declaration) =
   Option.iter (fun path -> alias_error ~loc (kind ^ path) "the open") (yuka_state_path o.popen_expr)
 
 let special_form = function
-  | Ldot (Lident (("Await" | "Show" | "Catch" | "Pending" | "Client") as m), "createElement")
+  | Ldot (Lident (("Await" | "Show" | "Catch" | "Deferred" | "Pending" | "Client") as m), "createElement")
     when !scope.opens_yuka && not (own_module m) ->
       Ldot (Ldot (Lident "Yuka", m), "createElement")
   | Ldot (Ldot (Lident "Context", "Provide"), "createElement") when !scope.opens_yuka && not (own_module "Context") ->
@@ -1041,6 +1041,15 @@ let rewrite_jsx self e =
             | ks -> [%expr Yuka.fragment [%e list_expr ~loc ks]]
           in
           [%expr Yuka.Catch.make ~fallback:[%e fallback] ~children:(fun () -> [%e kids]) ()]
+      | Ldot (Ldot (Lident "Yuka", "Deferred"), "createElement") ->
+          (match props with [] -> () | _ :: _ -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Deferred takes no props");
+          let kids =
+            match List.map (rewrite_child ~self) children with
+            | [] -> Location.raise_errorf ~loc:fnloc "[yuka] Yuka.Deferred needs children"
+            | [ k ] -> k
+            | ks -> [%expr Yuka.fragment [%e list_expr ~loc ks]]
+          in
+          [%expr Yuka.Deferred.make ~children:(fun () -> [%e kids]) ()]
       | Ldot (Ldot (Ldot (Lident "Yuka", "Context"), "Provide"), "createElement") ->
           ignore
             (List.fold_left

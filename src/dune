@@ -20,6 +20,7 @@
   cookie
   cycle
   data_digest
+  deferred
   dev
   dev_api
   element

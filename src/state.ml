@@ -35,12 +35,18 @@ let memo ?equal f =
 
 let waiting = ref []
 let frame = ref false
+let after_paint_running = ref false
 
 let run_waiting () =
   frame := false;
   let jobs = List.rev !waiting in
   waiting := [];
-  Scheduler.batch (fun () -> List.iter (fun job -> job ()) jobs)
+  after_paint_running := true;
+  match Scheduler.batch (fun () -> List.iter (fun job -> job ()) jobs) with
+  | () -> after_paint_running := false
+  | exception e ->
+      after_paint_running := false;
+      raise e
 
 let after_paint job =
   if not !frame then begin
@@ -80,7 +86,7 @@ let deferred ?equal (source : (_, _) signal) =
         | value -> Signal.set s value
         | exception _ -> ()
     in
-    Scheduler.set_level watch;
+    watch.level <- -1;
     watch.fn <-
       (fun () ->
         let value = get source in

@@ -2044,3 +2044,15 @@ let pending_fn =
                  Yuka.runtime_instance __yuka_template_rewrite_96
                    [|(Yuka.runtime_child
                         (Yuka.runtime_hole (fun () -> State.get s)))|]) ()
+open
+  struct
+    let __yuka_template_rewrite_97 =
+      Yuka.runtime_template "\001b\002\bx\006" ~html:"<b>x</b>" ~walk:
+        [||] ~kids:[||] ~attrs:[||] ~values:[||] ~clones:1
+  end
+let late =
+  Yuka.Deferred.make
+    ~children:(fun () ->
+                 Yuka.fragment
+                   [Panel.make ();
+                   Yuka.runtime_instance __yuka_template_rewrite_97 [||]]) ()

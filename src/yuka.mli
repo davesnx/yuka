@@ -322,6 +322,29 @@ module Catch : sig
       the browser. *)
 end
 
+module Deferred : sig
+  val make : children:(unit -> 'k element) -> unit -> 'k element
+  (** A part of the page that updates after the next paint. In mlx:
+      [<Yuka.Deferred> children </Yuka.Deferred>]; the ppx passes the
+      children as a function.
+
+      In the browser, an effect or a hole made in the children does not run
+      again in the batch of the write that changed a State it reads. It runs
+      after the browser paints the next frame, as a {!State.deferred} State
+      changes, and sees the latest values. All effects that wait, of every
+      [Deferred], run in one {!batch}. Put a slow part of the page in it: the
+      rest of the page paints first. The slow update is not shorter and not
+      interruptible; it only comes later.
+
+      The first run of an effect or a hole is not late: the children mount
+      at once. A write in the children, for example in an event handler, is
+      not late either: only what the children read is. A memo made in the
+      children computes when it is read, so with no reader outside it also
+      waits. When the owner of an effect is disposed, the effect does not
+      run. On the server and on native the children render and update as
+      without it: the HTML is the same. *)
+end
+
 module Context : sig
   type 'a t
   (** A value given at one place of the element tree and read below it, with no argument on the
