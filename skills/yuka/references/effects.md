@@ -51,6 +51,8 @@ reads `room`, and follows both.
   [State](state.md#state) for the test.
 - An effect that reads no State runs one time. Use it for work to do when
   the component appears. Its cleanup still runs when the component goes.
+- When a run raises, the effect also keeps the States that it followed
+  before that run. See [Errors](#errors).
 
 ### Read without following
 
@@ -164,8 +166,8 @@ after 1
 
 The effects wait for the end of the handler, because each event handler
 runs in a [batch](state.md#when-updates-run). Two writes in one handler run
-an effect one time. Outside a batch, the effects run before `State.set`
-returns.
+an effect one time, and not at all when the second write brings back the
+first value. Outside a batch, the effects run before `State.set` returns.
 
 All of this happens before the browser paints. An `Effect.after` can
 measure or change the DOM and the user does not see the step in between. It
@@ -525,7 +527,16 @@ An exception in an effect goes to the nearest
 [`<Yuka.Catch>`](data.md#errors-catch) or island around it. Without one,
 the other effects of the change still run, and then Yuka raises the first
 exception again. The effect is not stopped: it runs again at the next
-change of a State that it read.
+change of a State that it read, in that run or before it.
+
+An exception in the first run stops the effect when that run is at once and
+no `<Yuka.Catch>` or island is around it. The first run is at once for
+`Effect.before`, and for an `Effect.after` created outside a batch, as at
+the top level of `Yuka.with_owner`.
+
+An exception in a cleanup goes the same way, with one difference. When you
+call `Yuka.stop` or the function that `Yuka.with_owner` returns, an
+exception in a cleanup goes to you, not to the `<Yuka.Catch>`.
 
 ## On the server
 
