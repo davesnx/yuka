@@ -476,6 +476,8 @@ the chart updates, with the latest `filter` and `range`.
   Only what the children read is.
 - A memo made in the children computes when something reads it. With no
   reader outside, it waits too.
+- `Yuka.Browser.focus` and `Yuka.Browser.scroll_into_view` wait for the late
+  update when the element is not in the page yet.
 - The slow update is not shorter, and Yuka cannot stop it.
 - On the server the children render as without it, so the HTML is the same.
 
