@@ -894,8 +894,15 @@ type lazy_entry = {
 
 let lazy_entry ~name load = { lazy_name = name; load; loading = None }
 
-let boot entries props island =
-  let id = Option.value (Web.DOM.Element.getAttribute "data-id" island) ~default:"" in
+let props_key = "__yuka_props"
+
+let scope id island =
+  match (Web.DOM.Element.getAttribute "data-persist" island, Web.DOM.Element.getAttribute "data-scope" island) with
+  | Some k, _ -> Types.persist_scope k
+  | None, Some s -> s
+  | None, None -> id ^ "-"
+
+let boot ~id entries props island =
   let name = Option.value (Web.DOM.Element.getAttribute "data-name" island) ~default:"" in
   let fail reason =
     Host.console_error ("yuka island " ^ id ^ " (" ^ name ^ "): " ^ reason);
@@ -909,7 +916,11 @@ let boot entries props island =
       match Json.of_string text with
       | Error message -> fail ("bad props JSON: " ^ message)
       | Ok json -> (
-          match entry.decode json with
+          let setters = ref [] in
+          Types.prop_target := (fun key f -> setters := (key, f) :: !setters);
+          let decoded = match entry.decode json with r -> r | exception e -> Error (Host.exn_to_string e) in
+          Types.prop_target := (fun _ _ -> ());
+          match decoded with
           | Error message -> fail ("cannot decode props: " ^ message)
           | Ok build -> (
               let failed = ref false and dispose = ref ignore in
@@ -932,7 +943,10 @@ let boot entries props island =
               o.env <- Scheduler.Root (Option.value (Web.DOM.Element.getAttribute "data-ctx" island) ~default:"");
               if Dev.on then Dev.island name id o;
               if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " starts");
-              match Base.with_owner o (fun () -> Types.with_browser_ids (id ^ "-") (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build)))) with
+              match
+                Base.with_owner o (fun () ->
+                    Types.with_browser_ids (scope id island) (fun () -> Types.in_island id (fun () -> hydrate island (Kind.of_fn build))))
+              with
               | d when !failed ->
                   stop d;
                   Base.dispose_owner o;
@@ -940,10 +954,12 @@ let boot entries props island =
               | d ->
                   let d () =
                     if Dev.on && Dev.tracing () then Dev.trace ("island " ^ name ^ " #" ^ id ^ " stops");
+                    Host.set_prop island props_key Js.null;
                     d ();
                     Base.dispose_owner o
                   in
                   dispose := d;
+                  Host.set_prop island props_key (List.rev !setters);
                   Some d
               | exception e ->
                   catch e;
@@ -976,32 +992,44 @@ let schedule strategy island run =
       run ();
       ignore
 
-let stop () =
-  let pending = Host.table_values (cleanups ()) in
-  Host.table_clear (cleanups ());
-  Array.iter (fun f -> f ()) pending;
-  List.iter (fun island -> Host.set_bool island started_key false) !live_islands;
-  live_islands := [];
-  !Platform.cleared ()
-
 let cleanup_key = "__yuka_cleanup"
 
-let stop_within el =
-  let inside, outside = List.partition (fun island -> Web.DOM.Node.contains island el) !live_islands in
+let take_cleanup island =
+  match (Host.get_prop island cleanup_key : int option) with
+  | Some id -> (
+      let key = string_of_int id in
+      match Host.table_get (cleanups ()) key with
+      | Some f ->
+          Host.table_delete (cleanups ()) key;
+          Some (key, f)
+      | None -> None)
+  | None -> None
+
+let in_kept keep island = List.exists (fun k -> Web.DOM.Node.contains island k) keep
+
+let stop ?(keep = []) () =
+  let kept, stopped = List.partition (in_kept keep) !live_islands in
+  let held = List.map take_cleanup kept in
+  let pending = Host.table_values (cleanups ()) in
+  Host.table_clear (cleanups ());
+  List.iter (Option.iter (fun (key, f) -> Host.table_set (cleanups ()) key f)) held;
+  Array.iter (fun f -> f ()) pending;
+  List.iter (fun island -> Host.set_bool island started_key false) stopped;
+  live_islands := kept;
+  match keep with [] -> !Platform.cleared () | _ -> ()
+
+let stop_within ?(keep = []) el =
+  let inside, outside =
+    List.partition (fun island -> Web.DOM.Node.contains island el && not (in_kept keep island)) !live_islands
+  in
   live_islands := outside;
   List.iter
     (fun island ->
-      (match (Host.get_prop island cleanup_key : int option) with
-      | Some id -> (
-          let key = string_of_int id in
-          match Host.table_get (cleanups ()) key with
-          | Some f ->
-              Host.table_delete (cleanups ()) key;
-              f ()
-          | None -> ())
-      | None -> ());
+      Option.iter (fun (_, f) -> f ()) (take_cleanup island);
       Host.set_bool island started_key false)
     inside
+
+external attribute_text : Host.node -> string -> string = "getAttribute" [@@mel.send]
 
 let load_lazy lazies name =
   match List.find_opt (fun l -> l.lazy_name = name) lazies with
@@ -1013,6 +1041,7 @@ let load_lazy lazies name =
       Some (p, fun () -> l.loading <- None)
 
 let start_island entries lazy_entries props island =
+  let noted = attribute_text island "data-id" in
   Host.set_bool island started_key true;
   live_islands := island :: !live_islands;
   let id = register ignore in
@@ -1041,7 +1070,7 @@ let start_island entries lazy_entries props island =
   let run () =
     fired := true;
     match if known then None else load_lazy lazy_entries name with
-    | None -> finish (boot entries props island)
+    | None -> finish (boot ~id:noted entries props island)
     | Some (promise, forget) ->
         let cancelled = ref false in
         set_cleanup id (fun () ->
@@ -1056,7 +1085,7 @@ let start_island entries lazy_entries props island =
         in
         Host.promise_then
           (fun entry ->
-            if not !cancelled then finish (boot [ entry ] props island))
+            if not !cancelled then finish (boot ~id:noted [ entry ] props island))
           (fun message ->
             forget ();
             if not !cancelled then report message)
@@ -1094,7 +1123,8 @@ let swap lazies (entry : entry) loaded =
         live_islands := island :: !live_islands;
         let id = register ignore in
         Host.set_prop island cleanup_key id;
-        match boot [ entry ] props island with
+        let noted = Option.value (Web.DOM.Element.getAttribute "data-id" island) ~default:"" in
+        match boot ~id:noted [ entry ] props island with
         | Some dispose -> set_cleanup id dispose
         | None ->
             ok := false;

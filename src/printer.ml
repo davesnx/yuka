@@ -135,7 +135,7 @@ open Base
       current = None; in_fill = false; answers = []; answered = []; select_value = None; form = None;
       csrf = None; sheets = []; held = []; context = None; shared = []; contexts = 0;
       id_scope = "p-"; id_count = 0; page_scope = "p-"; page_count = 0;
-      invalid = []; invalid_focused = false; nonce = None }
+      invalid = []; invalid_focused = false; nonce = None; in_persist = None }
 
   let answer_script key json =
     "<script type=\"application/json\" data-yuka-answer=\"" ^ escape ~quote:true key ^ "\">"
@@ -465,9 +465,21 @@ open Base
           s.page_count <- s.id_count;
           s.id_scope <- scope;
           s.id_count <- count
-      | Island { name; props; render; start = strategy } ->
+      | Island { name; props; render; start = strategy; persist } ->
           s.islands <- s.islands + 1;
           let id = s.id_prefix ^ "i" ^ string_of_int s.islands in
+          (* Under the key of an island with [persist], not under the place in
+             the page, which a kept island takes from another island. [:] and
+             [/] are not in an encoded key. *)
+          let ids, inside =
+            match (persist, s.in_persist) with
+            | Some k, _ -> (persist_scope k, "")
+            | None, Some (base, n) ->
+                incr n;
+                let sc = base ^ ":" ^ string_of_int !n ^ "-" in
+                (sc, " data-scope=\"" ^ escape ~quote:true sc ^ "\"")
+            | None, None -> (id ^ "-", "")
+          in
           let direct = s.depth = 0 && not s.in_fill in
           (match s.entry with
           | Some tag ->
@@ -496,6 +508,8 @@ open Base
                | `Visible | `Lazy `Visible -> " data-start=\"visible\""
                | `Interaction | `Lazy `Interaction ->
                    " data-start=\"interaction\"")
+           ^ (match persist with None -> "" | Some k -> " data-persist=\"" ^ escape ~quote:true k ^ "\"")
+           ^ inside
            ^ (match scope with
                | [] -> ""
                | l -> " data-ctx=\"" ^ escape ~quote:true (String.concat " " (List.map (fun (n, i, _) -> n ^ "=" ^ i) l)) ^ "\"")
@@ -504,18 +518,30 @@ open Base
           let saved = snapshot s in
           s.depth <- s.depth + 1;
           s.answers <- [];
-          s.page_scope <- s.id_scope;
-          s.page_count <- s.id_count;
-          s.id_scope <- id ^ "-";
+          (match persist with
+          | Some k ->
+              s.page_scope <- persist_base k ^ "/";
+              s.page_count <- 0
+          | None ->
+              s.page_scope <- s.id_scope;
+              s.page_count <- s.id_count);
+          s.id_scope <- ids;
           s.id_count <- 0;
+          Option.iter (fun k -> s.in_persist <- Some (persist_base k, ref 0)) persist;
           let mine =
             match scoped (Scheduler.Island owner.env) (fun () -> go (render ())) with
             | () ->
                 s.depth <- s.depth - 1;
-                s.id_scope <- s.page_scope;
-                s.id_count <- s.page_count;
+                (match persist with
+                | Some _ ->
+                    s.id_scope <- saved.id_scope;
+                    s.id_count <- saved.id_count
+                | None ->
+                    s.id_scope <- s.page_scope;
+                    s.id_count <- s.page_count);
                 s.page_scope <- saved.page_scope;
                 s.page_count <- saved.page_count;
+                s.in_persist <- saved.in_persist;
                 let mine = s.answers in
                 s.answers <- saved.answers;
                 mine
@@ -633,14 +659,16 @@ open Base
           end;
           s.invalid <- outer
     and streamed ids ~blocking ~subscribe ~fill ~failed loading =
-      let inside = s.depth > 0 in
+      let inside = s.depth > 0 and in_persist = s.in_persist in
       let held f =
-        let outer = s.depth and outer_fill = s.in_fill in
+        let outer = s.depth and outer_fill = s.in_fill and outer_persist = s.in_persist in
         s.depth <- (if inside then max outer 1 else outer);
         s.in_fill <- true;
+        s.in_persist <- in_persist;
         let restore () =
           s.depth <- outer;
-          s.in_fill <- outer_fill
+          s.in_fill <- outer_fill;
+          s.in_persist <- outer_persist
         in
         match f () with
         | r ->

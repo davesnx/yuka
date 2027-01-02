@@ -15,4 +15,5 @@
   (alias melange-ids))
  (action
   (run node %{dep:out/test/ids/melange/run.js} %{dep:../native/filled.html}
-   %{dep:../native/shell.html} %{dep:../native/answer.html})))
+   %{dep:../native/shell.html} %{dep:../native/answer.html}
+   %{dep:../native/persisted.html})))

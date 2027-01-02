@@ -57,6 +57,8 @@ type render = { root : Host.node; sent : int; mutable waiting : (unit -> unit) l
 let render_key = "__yukaRender"
 let answered : (int -> navigated -> unit) ref = ref (fun _ _ -> ())
 let cleared : (unit -> unit) ref = ref ignore
+
+let fed : (string -> string -> string -> unit) ref = ref (fun _ _ _ -> ())
 let kept : string list ref = ref []
 let shown = ref ""
 let on_moved : (unit -> unit) ref = ref ignore

@@ -5,6 +5,7 @@ type entry = Island.entry = {
 
 val island :
   ?start:Types.start ->
+  ?persist:string ->
   name:string ->
   props:Json.t ->
   (unit -> Types.client Kind.element) ->
@@ -32,9 +33,12 @@ val hydrate : container -> (unit -> 'k Kind.element) -> unit -> unit
 val render_root : container * (unit -> 'k Kind.element) -> unit
 val stop_roots : unit -> unit
 val start : ?lazy_entries:lazy_entry list -> entry list -> unit
-val stop : unit -> unit
+val stop : ?keep:Host.node list -> unit -> unit
 val abort_calls : unit -> unit
-val stop_within : Host.node -> unit
+val stop_within : ?keep:Host.node list -> Host.node -> unit
+val in_kept : Host.node list -> Host.node -> bool
+val props_key : string
+
 val has_handler : Host.node -> string -> (Host.event -> unit) -> bool
 val on_error : (string -> unit) ref
 

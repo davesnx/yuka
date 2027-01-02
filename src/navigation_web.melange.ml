@@ -677,12 +677,14 @@ let copy_attributes from =
 
 (* Keeps the body element and replaces its children: the router follows a streamed full page into
    the body element it held before the swap. *)
-let swap_page text =
+let parse_body text =
   let parsed = parse_html (dom_parser ()) text in
   set_document_title global_document (document_title parsed);
   copy_attributes (root_element parsed);
-  set_inner_html document_body (inner_html (body_node parsed));
-  replace_head (query_all (head_node parsed) "[data-yuka-head]")
+  replace_head (query_all (head_node parsed) "[data-yuka-head]");
+  body_node parsed
+
+let swap_page text = set_inner_html document_body (inner_html (parse_body text))
 
 let set_head el =
   match Js.Null.toOption (query_selector el ":scope > template[data-yuka-head]") with
@@ -694,6 +696,15 @@ let set_head el =
 let set_html attributes =
   let attributes = Option.value (decode_uri_component attributes) ~default:attributes in
   copy_attributes (root_element (parse_html (dom_parser ()) ("<html" ^ attributes ^ ">")))
+
+(* Not DOMParser or <template>: they parse with scripting off, so the content
+   of a <noscript> would be elements, which load. *)
+let parse_fragment text =
+  let d = create_element global_document "div" in
+  set_inner_html d text;
+  d
+
+let parse_page text = parse_fragment (inner_html (parse_body text))
 
 let adopt_stylesheets () =
   if truthy document_body_null then (

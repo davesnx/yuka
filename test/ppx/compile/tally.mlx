@@ -1,0 +1,2 @@
+let[@client] make ~(counts : int list Yuka.State.read) ~(label : string) () =
+  <p>(Yuka.text label) (Yuka.hole (fun () -> Yuka.text (string_of_int (List.length (Yuka.State.get counts)))))</p>
